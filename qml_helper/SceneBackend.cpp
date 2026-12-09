@@ -303,13 +303,11 @@ public slots:
             });
         if (exh != nullptr) {
             int id = exh->id();
-            // A handle that still holds its fd has not been imported.  If its id is
-            // already mapped, the renderer rebuilt its swapchain (device-lost
-            // recovery, an HDR switch) and reused the id for a new image: the
-            // mapped texture is the old image, which nothing renders into any more.
+            // The mapped texture of a rebuilt swapchain's id is the old image,
+            // which nothing renders into any more.
             QSGTexture* replaced = nullptr;
             if (auto found = texs_map.find(id);
-                found != texs_map.end() && wallpaper::HoldsFd(exh->fd)) {
+                wallpaper::ReplacesImportedImage(found != texs_map.end(), *exh)) {
                 m_glex.deleteTexture(found->second.gltex);
                 replaced = found->second.qsg;
                 texs_map.erase(found);
@@ -385,12 +383,9 @@ private:
 
     ExSync& exSyncFor(wallpaper::ExHandle& handle) {
         auto [it, inserted] = m_ex_sync.try_emplace(handle.id());
-        // Semaphore fds still on a handle whose id is already imported belong to a
-        // rebuilt swapchain.  The old imports signal and wait on the replaced
-        // swapchain's semaphores, so the renderer would wait forever on the new
-        // release: swap them for the new ones.
-        if (! inserted &&
-            (wallpaper::HoldsFd(handle.render_done_fd) || wallpaper::HoldsFd(handle.release_fd))) {
+        // The old imports signal and wait on the replaced swapchain's semaphores,
+        // so the renderer would wait forever on the new release: swap them.
+        if (wallpaper::ReplacesImportedSemaphores(! inserted, handle)) {
             m_glex.deleteSemaphore(it->second.render_done);
             m_glex.deleteSemaphore(it->second.release);
             inserted = true;
