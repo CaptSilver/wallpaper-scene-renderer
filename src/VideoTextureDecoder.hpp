@@ -89,6 +89,20 @@ protected:
     bool loadFile(const std::string& path);
 };
 
+/// Plays or pauses `decoder` for this frame and returns whether to read its
+/// frames.  A video plays only while the wallpaper runs and one of its layers
+/// is visible: DRAWs can still arrive after STOP (queued behind it, or from a
+/// timer restarted by an HDR switch), and those must not play it again.
+template<typename Decoder>
+bool syncVideoPlayback(Decoder& decoder, bool visible, bool stopped) {
+    if (! visible || stopped) {
+        if (decoder.isPlaying()) decoder.pause();
+        return false;
+    }
+    if (! decoder.isPlaying()) decoder.play();
+    return true;
+}
+
 /// Pauses every decoder in `entries` that is still playing; returns how many
 /// it paused.  `entries` is any range whose elements carry a `decoder`
 /// pointer; null ones are skipped.

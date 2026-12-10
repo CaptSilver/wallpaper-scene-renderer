@@ -766,6 +766,7 @@ private:
     MHANDLER_CMD(STOP) {
         bool stop { false };
         if (msg->findBool("value", &stop)) {
+            m_stopped = stop;
             if (stop) {
                 frame_timer.Stop();
                 // Video textures are paused and resumed from DRAW, and no DRAW
@@ -1020,11 +1021,7 @@ private:
                             break;
                         }
                 }
-                if (! visible) {
-                    if (vd.decoder->isPlaying()) vd.decoder->pause();
-                    continue;
-                }
-                if (! vd.decoder->isPlaying()) vd.decoder->play();
+                if (! syncVideoPlayback(*vd.decoder, visible, m_stopped)) continue;
                 if (! vd.decoder->hasNewFrame()) continue;
                 const uint8_t* frameData = vd.decoder->acquireFrame();
                 if (! frameData) continue;
@@ -2310,6 +2307,8 @@ private:
         std::vector<SceneNode*>              ownerNodes;
     };
     std::vector<VideoDecoderEntry> m_video_decoders;
+    // Set by STOP.  DRAW keeps video textures paused while it is set.
+    bool m_stopped { false };
     // Guards m_video_decoders when read from outside the render thread
     // (SceneScript bridge methods: videoPlay / videoGetCurrentTime / ...).
     mutable std::mutex m_video_decoders_mutex;

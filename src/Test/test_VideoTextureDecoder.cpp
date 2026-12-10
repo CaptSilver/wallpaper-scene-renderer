@@ -510,3 +510,48 @@ TEST_SUITE("pausePlayingVideoDecoders") {
         CHECK(pausePlayingVideoDecoders(entries) == 0);
     }
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// syncVideoPlayback
+//
+// What DRAW does with each video texture.  The frame timer can have DRAWs
+// queued behind STOP, and a scene can load while the wallpaper is paused, so
+// DRAW itself has to keep videos paused while the wallpaper is stopped.
+// ─────────────────────────────────────────────────────────────────────────────
+TEST_SUITE("syncVideoPlayback") {
+    TEST_CASE("a visible video plays while the wallpaper runs") {
+        PauseCountingDecoder d(8, 8);
+        CHECK(syncVideoPlayback(d, /*visible=*/true, /*stopped=*/false));
+        CHECK(d.isPlaying());
+    }
+
+    TEST_CASE("a DRAW after STOP keeps a visible video paused") {
+        PauseCountingDecoder d(8, 8);
+        d.play();
+        d.pause(); // what STOP did
+
+        CHECK_FALSE(syncVideoPlayback(d, /*visible=*/true, /*stopped=*/true));
+        CHECK_FALSE(d.isPlaying());
+    }
+
+    TEST_CASE("a video that starts out playing is paused by the first DRAW while stopped") {
+        PauseCountingDecoder d(8, 8);
+        d.play(); // a freshly loaded file plays at once
+        CHECK_FALSE(syncVideoPlayback(d, /*visible=*/true, /*stopped=*/true));
+        CHECK_FALSE(d.isPlaying());
+        CHECK(d.pauses == 1);
+    }
+
+    TEST_CASE("a hidden video is paused and not read") {
+        PauseCountingDecoder d(8, 8);
+        d.play();
+        CHECK_FALSE(syncVideoPlayback(d, /*visible=*/false, /*stopped=*/false));
+        CHECK_FALSE(d.isPlaying());
+    }
+
+    TEST_CASE("a paused video stays paused without another pause() call") {
+        PauseCountingDecoder d(8, 8);
+        CHECK_FALSE(syncVideoPlayback(d, /*visible=*/false, /*stopped=*/true));
+        CHECK(d.pauses == 0);
+    }
+}
