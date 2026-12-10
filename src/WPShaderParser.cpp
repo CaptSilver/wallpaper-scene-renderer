@@ -1195,6 +1195,16 @@ std::string ShaderCacheKey(std::span<const WPShaderUnit> units, std::string_view
     return utils::genSha1(shas);
 }
 
+const std::string& PreprocessCacheSalt() {
+    static const std::string salt = [] {
+        const auto v = glslang::GetVersion();
+        return std::string(ShaderTranslatorFingerprint()) + "\nglslang " +
+               std::to_string(v.major) + "." + std::to_string(v.minor) + "." +
+               std::to_string(v.patch) + (v.flavor ? v.flavor : "");
+    }();
+    return salt;
+}
+
 std::string PreprocessCacheKey(const WPShaderUnit& unit, const Combos& combos,
                                std::string_view salt) {
     std::string key = std::to_string((int)unit.stage) + "\n" + utils::genSha1(unit.src) + "\n";

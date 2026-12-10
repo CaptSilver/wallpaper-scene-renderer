@@ -5,13 +5,16 @@
 #include <unistd.h>
 
 #include "Fs/CBinaryStream.h"
+#include <glslang/Public/ShaderLang.h>
 #include "WPShaderParser.hpp"
 #include "test_scratch.hpp"
 
 using wallpaper::Combos;
 using wallpaper::LoadPreprocessedUnit;
 using wallpaper::PreprocessCacheKey;
+using wallpaper::PreprocessCacheSalt;
 using wallpaper::SavePreprocessedUnit;
+using wallpaper::ShaderTranslatorFingerprint;
 using wallpaper::ShaderType;
 using wallpaper::WPShaderUnit;
 
@@ -48,6 +51,21 @@ TEST_SUITE("preprocessed-source cache") {
         CHECK(PreprocessCacheKey(frag, Combos { { "LIGHTING", "0" } }, "salt") != base);
         CHECK(PreprocessCacheKey(frag, Combos {}, "salt") != base);
         CHECK(PreprocessCacheKey(frag, combos, "other salt") != base);
+    }
+
+    TEST_CASE("the default salt covers the translator and the glslang that preprocesses") {
+        // glslang does the preprocessing, so a glslang upgrade that changes its
+        // output has to miss, even with every first-party file unchanged.
+        const auto        salt = PreprocessCacheSalt();
+        const auto        v    = glslang::GetVersion();
+        const std::string ver  = std::to_string(v.major) + "." + std::to_string(v.minor) + "." +
+                                std::to_string(v.patch);
+        CHECK(salt.find(ShaderTranslatorFingerprint()) != std::string::npos);
+        CHECK(salt.find(ver) != std::string::npos);
+
+        auto   unit = makeUnit(ShaderType::FRAGMENT, "void main(){}");
+        Combos combos;
+        CHECK(PreprocessCacheKey(unit, combos) == PreprocessCacheKey(unit, combos, salt));
     }
 
     TEST_CASE("a saved unit loads back unchanged") {

@@ -103,7 +103,7 @@ TEST_CASE("warm SPV cache hit still populates active_tex_slots") {
     }
 
     // The warm run can only HIT the cache if the cold run actually wrote SPV.
-    REQUIRE(CountFilesRec(cache_dir) > 0);
+    REQUIRE(CountFilesRec(cache_dir, ".spvs") > 0);
 
     // ---- Run 2: WARM (cache populated) -> HIT -> must STILL preprocess first.
     {
@@ -327,9 +327,10 @@ TEST_CASE("a truncated SPV cache entry is rejected rather than handed to the dri
 
     // Corrupt the entry the compile just wrote: keep a well-formed header, then
     // declare a payload far larger than what is actually left in the file.
+    // The SPV entry, not the preprocessed-source one next to it.
     std::string entry;
     for (auto& e : std::filesystem::recursive_directory_iterator(cache.dir))
-        if (e.is_regular_file()) entry = e.path().string();
+        if (e.is_regular_file() && e.path().extension() == ".spvs") entry = e.path().string();
     REQUIRE_FALSE(entry.empty());
     {
         std::ofstream out(entry, std::ios::binary | std::ios::trunc);
@@ -378,6 +379,7 @@ TEST_CASE("a #require line is rewritten before glslang sees it") {
     }
     // CompileToSpv defers the compile, so its return value does not say whether
     // glslang accepted the source; the SPV only reaches the cache if it did.
-    CHECK(CountFilesRec(cache_dir) > 0);
+    // Count .spvs only: the preprocessed-source entry is written either way.
+    CHECK(CountFilesRec(cache_dir, ".spvs") > 0);
     std::filesystem::remove_all(cache_dir);
 }

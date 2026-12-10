@@ -58,11 +58,15 @@ std::string_view ShaderTranslatorFingerprint();
 std::string ShaderCacheKey(std::span<const WPShaderUnit> units,
                            std::string_view              salt = ShaderTranslatorFingerprint());
 
+// Salt of the preprocessed-source cache: the translator fingerprint plus the
+// glslang version, since glslang does the preprocessing and its output is what
+// gets cached.
+const std::string& PreprocessCacheSalt();
+
 // Key of a preprocessed-source cache entry: one unit's stage and source before
-// translation, the combos it is preprocessed with, and the same translator salt
-// as ShaderCacheKey.
+// translation, the combos it is preprocessed with, and PreprocessCacheSalt().
 std::string PreprocessCacheKey(const WPShaderUnit& unit, const Combos& combos,
-                               std::string_view salt = ShaderTranslatorFingerprint());
+                               std::string_view salt = PreprocessCacheSalt());
 
 // A preprocessed unit (its source and preprocess_info) on disk.  Load returns
 // false, and leaves `unit` unchanged, for anything it cannot read in full.
