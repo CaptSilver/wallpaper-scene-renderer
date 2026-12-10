@@ -23,4 +23,16 @@ inline bool ExHandleImportable(const ExHandle& handle) {
     return HoldsFd(handle.fd) && handle.size != 0;
 }
 
+// Importing takes a handle's fds, so a handle that still holds one under an id
+// that is already imported is a new image: the renderer rebuilt its swapchain
+// (device-lost recovery, an HDR switch) and reused the id.  The old import then
+// refers to the replaced swapchain and has to go.
+inline bool ReplacesImportedImage(bool id_imported, const ExHandle& handle) {
+    return id_imported && HoldsFd(handle.fd);
+}
+
+inline bool ReplacesImportedSemaphores(bool id_imported, const ExHandle& handle) {
+    return id_imported && (HoldsFd(handle.render_done_fd) || HoldsFd(handle.release_fd));
+}
+
 } // namespace wallpaper

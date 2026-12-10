@@ -10,6 +10,8 @@ using wallpaper::CloseHeldFd;
 using wallpaper::ExHandle;
 using wallpaper::ExHandleImportable;
 using wallpaper::HoldsFd;
+using wallpaper::ReplacesImportedImage;
+using wallpaper::ReplacesImportedSemaphores;
 
 namespace
 {
@@ -88,5 +90,37 @@ TEST_SUITE("ExFd") {
         no_size.fd   = 3;
         no_size.size = 0;
         CHECK_FALSE(ExHandleImportable(no_size));
+    }
+
+    TEST_CASE("an image fd under an imported id is a rebuilt swapchain's image") {
+        ExHandle h;
+        h.fd = 0;
+        CHECK(ReplacesImportedImage(true, h));
+        CHECK_FALSE(ReplacesImportedImage(false, h)); // first import, nothing to replace
+    }
+
+    TEST_CASE("an imported image, its fd gone, replaces nothing") {
+        ExHandle h;
+        h.fd             = -1;
+        h.render_done_fd = 5; // the semaphores don't decide the image
+        CHECK_FALSE(ReplacesImportedImage(true, h));
+    }
+
+    TEST_CASE("either semaphore fd under an imported id replaces the old pair") {
+        ExHandle render_done_only;
+        render_done_only.render_done_fd = 0;
+        CHECK(ReplacesImportedSemaphores(true, render_done_only));
+
+        ExHandle release_only;
+        release_only.release_fd = 4;
+        CHECK(ReplacesImportedSemaphores(true, release_only));
+
+        CHECK_FALSE(ReplacesImportedSemaphores(false, release_only));
+    }
+
+    TEST_CASE("imported semaphores, both fds gone, replace nothing") {
+        ExHandle h;
+        h.fd = 3; // the image fd doesn't decide the semaphores
+        CHECK_FALSE(ReplacesImportedSemaphores(true, h));
     }
 }
