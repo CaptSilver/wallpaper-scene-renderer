@@ -3,6 +3,7 @@
 
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 typedef void*        EGLDisplay;
@@ -32,6 +33,11 @@ std::string hwDecodeKernelDriver(unsigned int devMajor, unsigned int devMinor,
 /// file name inside each group.  On a hybrid laptop that is the integrated GPU
 /// first, whatever order the directory lists the nodes in.
 void sortHwDecodeRenderNodes(std::vector<HwDecodeRenderNode>& nodes);
+
+/// mpv's hwdec for a node bound to `driver`: "nvdec" for the NVIDIA driver,
+/// which has no VA-API, "vaapi" for everything else.  One decoder, not a list:
+/// a list would let a failed VA-API on an iGPU wake the NVIDIA card for nvdec.
+const char* hwDecodeHwdecFor(std::string_view driver);
 
 /// The renderD* entries of `driRoot`, in the order they are tried.
 std::vector<HwDecodeRenderNode>
@@ -64,6 +70,7 @@ private:
     // The render node again, opened a second time for VA-API (see open()).
     int         m_vaFd { -1 };
     std::string m_nodePath;
+    std::string m_nodeDriver; // kernel driver of m_nodePath, picks the hwdec
 
     GLuint m_fbo { 0 };
     GLuint m_fboTex { 0 };

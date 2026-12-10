@@ -63,6 +63,10 @@ std::string hwDecodeKernelDriver(unsigned int devMajor, unsigned int devMinor,
     return target.filename().string();
 }
 
+const char* hwDecodeHwdecFor(std::string_view driver) {
+    return driver == "nvidia" ? "nvdec" : "vaapi";
+}
+
 void sortHwDecodeRenderNodes(std::vector<HwDecodeRenderNode>& nodes) {
     std::sort(nodes.begin(), nodes.end(), [](const auto& a, const auto& b) {
         const bool aNvidia = a.driver == "nvidia";
@@ -211,6 +215,7 @@ bool HWVideoTextureDecoder::initEGL(std::string* outError) {
         m_gbmDevice  = gbm;
         m_drmFd      = fd;
         m_nodePath   = node.path.string();
+        m_nodeDriver = node.driver;
         LOG_INFO("HWVideoTextureDecoder: EGL %d.%d on %s (GBM)", major, minor, node.path.c_str());
         return true;
     }
@@ -308,7 +313,11 @@ bool HWVideoTextureDecoder::open(const std::string& path, std::string* outError)
     // already runs on.  Sharing the one fd breaks decoding with Mesa iris +
     // intel-media-driver: every picture fails in vaEndPicture
     // (VA_STATUS_ERROR_DECODING_ERROR) and mpv drops to software decoding.
-    m_vaFd               = ::open(m_nodePath.c_str(), O_RDWR | O_CLOEXEC);
+    m_vaFd = ::open(m_nodePath.c_str(), O_RDWR | O_CLOEXEC);
+    if (m_vaFd < 0)
+        LOG_INFO("HWVideoTextureDecoder: reopening %s for VA-API failed (%s); sharing the EGL fd",
+                 m_nodePath.c_str(),
+                 std::strerror(errno));
     drm_params.render_fd = m_vaFd >= 0 ? m_vaFd : m_drmFd;
 
     mpv_render_param params[] = {
@@ -330,10 +339,9 @@ bool HWVideoTextureDecoder::open(const std::string& path, std::string* outError)
 
     mpv_render_context_set_update_callback(m_renderCtx, onMpvRenderUpdate, this);
 
-    // Hardware decoding now that the GL context is available: VA-API, or nvdec
-    // where the node belongs to the NVIDIA driver, which has no VA-API.  A
-    // libmpv too old for a list rejects the value and keeps initMpv's "vaapi".
-    mpv_set_property_string(m_mpv, "hwdec", "vaapi,nvdec");
+    // Hardware decoding now that the GL context is available, on the node's own
+    // decoder: VA-API, or nvdec where the node belongs to the NVIDIA driver.
+    mpv_set_property_string(m_mpv, "hwdec", hwDecodeHwdecFor(m_nodeDriver));
 
     loadFile(path);
 

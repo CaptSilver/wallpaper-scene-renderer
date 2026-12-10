@@ -260,4 +260,13 @@ TEST_SUITE("HWVideoTextureDecoder render node order") {
     TEST_CASE("listHwDecodeRenderNodes on a missing directory is empty") {
         CHECK(listHwDecodeRenderNodes("/var/empty/wekde-no-such-dri").empty());
     }
+
+    TEST_CASE("the NVIDIA driver decodes through nvdec, every other driver through VA-API") {
+        CHECK(std::string(hwDecodeHwdecFor("nvidia")) == "nvdec");
+        CHECK(std::string(hwDecodeHwdecFor("i915")) == "vaapi");
+        CHECK(std::string(hwDecodeHwdecFor("xe")) == "vaapi");
+        CHECK(std::string(hwDecodeHwdecFor("amdgpu")) == "vaapi");
+        // Unknown driver (no sysfs entry): VA-API, never a fall-through to nvdec.
+        CHECK(std::string(hwDecodeHwdecFor("")) == "vaapi");
+    }
 }
