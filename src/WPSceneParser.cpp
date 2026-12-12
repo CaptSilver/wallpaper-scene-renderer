@@ -136,6 +136,12 @@ struct ParseContext {
     // before ParseImageObj runs so group OWT walks can include
     // image-object ancestors without depending on parse order.
     std::unordered_map<i32, std::pair<i32, Eigen::Matrix4d>> id_authored_local;
+    // Each object's "attachment" name (only non-empty ones), so the authored
+    // chain walk can insert the parent puppet's bone-attachment offset.
+    std::unordered_map<i32, std::string> id_authored_attachment;
+    // Ids of group objects, whose world refreshGroupWorldTransforms derives
+    // from the authored chain.
+    std::vector<i32> group_ids;
 
     // Ids of objects that are 3D models, plus every object's declared parent.
     // A layer descending from a model lives in scene units, not screen pixels,
@@ -2179,6 +2185,8 @@ void attachMaterialAndUserBindings(ParseContext&                     context,
     context.shader_updater->SetNodeData(spImgNode.get(), svData);
 }
 
+void refreshGroupWorldTransforms(ParseContext& context);
+
 void computeWorldTransformAndAttachments(ParseContext&                 context,
                                          const wpscene::WPImageObject& wpimgobj,
                                          const SceneNode*              spImgNode,
@@ -2192,6 +2200,9 @@ void computeWorldTransformAndAttachments(ParseContext&                 context,
         // resolve attachment-name → bone index at runtime.  The parser's
         // own node_puppet map is transient; this is the runtime mirror.
         context.scene->nodePuppetMap[wpimgobj.id] = puppet->puppet;
+        // Groups rigged to one of this puppet's attachments (directly or
+        // through an ancestor) can resolve their bone offset only now.
+        refreshGroupWorldTransforms(context);
     }
 
     if (wpimgobj.parent_id >= 0) {
@@ -2387,6 +2398,25 @@ AttachmentProxyWorld attachmentProxyWorld(const ParseContext& context, i32 paren
                                  ? it->second
                                  : Eigen::Matrix4d::Identity();
     return { pworld * offset, offset };
+}
+
+// Derive every group's original world from the authored chain, inserting the
+// parent puppet's bone-attachment offset at each link whose child names an
+// attachment.  A group can rig into a puppet attachment just like an image
+// (a "hair" group riding the head bone); without the offset its children sat
+// at the parent's bind origin instead, so Kal'tsit's hair in 3462491575 hung
+// ~830px below her head.  Re-run whenever a puppet registers, because an
+// offset resolves only once its puppet has been parsed.
+void refreshGroupWorldTransforms(ParseContext& context) {
+    auto link_offset = [&context](i32 parent_id, i32 child_id) {
+        auto it = context.id_authored_attachment.find(child_id);
+        if (it == context.id_authored_attachment.end()) return Eigen::Matrix4d::Identity().eval();
+        return resolveParentAttachOffset(context, parent_id, it->second);
+    };
+    for (i32 gid : context.group_ids) {
+        context.original_world_transforms[gid] =
+            WorldFromAuthoredChain(gid, context.id_authored_local, link_offset);
+    }
 }
 
 // The parts of an effect chain that genuinely differ between an image layer
@@ -4529,8 +4559,9 @@ void prescanScripts(ParseContext& context, const nlohmann::json& json) {
 }
 
 struct GroupInfo {
-    i32 id;
-    i32 parent_id;
+    i32         id;
+    i32         parent_id;
+    std::string attachment;
 };
 
 // First pass: create group nodes (objects without image/particle/sound/light).
@@ -4563,7 +4594,7 @@ void prescanGroups(ParseContext& context, const nlohmann::json& json, fs::VFS& v
             try {
                 auto g                 = ParseGroupNode(obj);
                 context.node_map[g.id] = g.node;
-                group_infos.push_back({ g.id, g.parent_id });
+                group_infos.push_back({ g.id, g.parent_id, g.attachment });
                 if (g.hasParallaxDepth) {
                     context.group_parallax_depths[g.id] = g.parallaxDepth;
                 }
@@ -4726,6 +4757,7 @@ void computeGroupWorldTransforms(ParseContext& context, const nlohmann::json& js
     id_local.clear();
     context.model_object_ids.clear();
     context.declared_parent.clear();
+    context.id_authored_attachment.clear();
     for (auto& obj : json.at("objects")) {
         if (! obj.contains("id") || ! obj.at("id").is_number_integer()) continue;
         i32 id  = obj.at("id").get<i32>();
@@ -4741,6 +4773,10 @@ void computeGroupWorldTransforms(ParseContext& context, const nlohmann::json& js
         GET_JSON_NAME_VALUE_NOWARN(obj, "origin", origin);
         GET_JSON_NAME_VALUE_NOWARN(obj, "scale", scale);
         GET_JSON_NAME_VALUE_NOWARN(obj, "angles", angles);
+        if (obj.contains("attachment") && obj.at("attachment").is_string()) {
+            auto attachment = obj.at("attachment").get<std::string>();
+            if (! attachment.empty()) context.id_authored_attachment[id] = std::move(attachment);
+        }
         Eigen::Affine3d t = Eigen::Affine3d::Identity();
         t.prescale(Eigen::Vector3d(scale[0], scale[1], scale[2]));
         t.prerotate(Eigen::AngleAxisd(angles[0], Eigen::Vector3d::UnitX()));
@@ -4749,9 +4785,9 @@ void computeGroupWorldTransforms(ParseContext& context, const nlohmann::json& js
         t.pretranslate(Eigen::Vector3d(origin[0], origin[1], origin[2]));
         id_local[id] = { pid, t.matrix() };
     }
-    for (auto& gi : group_infos) {
-        context.original_world_transforms[gi.id] = WorldFromAuthoredChain(gi.id, id_local);
-    }
+    context.group_ids.clear();
+    for (auto& gi : group_infos) context.group_ids.push_back(gi.id);
+    refreshGroupWorldTransforms(context);
 
     // Models need the same entry.  A layer parented to a model builds its
     // composite's parent proxy from this map, and without an entry the proxy
@@ -5040,6 +5076,11 @@ void fixupDeferredGroupLinks(ParseContext& context,
         // into the re-linked group's own local — works for pure
         // scale+translate chains (solar info-panel case; no rotation).
         auto eit = context.scene->nodeEffectLayerMap.find(gi.parent_id);
+        // A group rigged into a puppet attachment is anchored through a proxy
+        // carrying parentWorld * boneOffset (anchorPlainChild below), exactly
+        // like an attached image child, so its own local stays as authored.
+        const bool bone_anchored = ! resolveParentAttachOffset(context, gi.parent_id, gi.attachment)
+                                         .isApprox(Eigen::Matrix4d::Identity());
         // Compose layers (composelayer.json) keep their world node LIVE — its MVP
         // tracks the current scripted origin/scale/angles and chains through the
         // real parent, so a child re-linked under it inherits the full transform
@@ -5048,7 +5089,7 @@ void fixupDeferredGroupLinks(ParseContext& context,
         // (puppet eyes lifting off a tilting head — 3448290956).  Only the
         // non-compose effect case needs the pre-compose, since there the world
         // node is reset to identity for the base ping-pong pass.
-        if (eit != context.scene->nodeEffectLayerMap.end() && eit->second &&
+        if (! bone_anchored && eit != context.scene->nodeEffectLayerMap.end() && eit->second &&
             ! eit->second->IsComposeLayer()) {
             auto&           finalNode = eit->second->FinalNode();
             Eigen::Vector3f parent_t  = finalNode.Translate();
@@ -5116,6 +5157,8 @@ void fixupDeferredGroupLinks(ParseContext& context,
             ++insertIdx;
         }
         parent_node->InsertChildAt(group_node, insertIdx);
+        if (bone_anchored)
+            anchorPlainChild(context, gi.id, gi.parent_id, gi.attachment, group_node);
         LOG_INFO("relinked deferred group id=%d → parent %d at idx %d (was orphaned at scene root)",
                  gi.id,
                  gi.parent_id,
@@ -6214,8 +6257,9 @@ std::shared_ptr<Scene> WPSceneParser::Parse(std::string_view scene_id, const std
     // OWT for groups was computed before wp_objs parsing via the raw-JSON
     // walk above (context.id_authored_local) — it already includes
     // image-object ancestors, so no recompute needed here.  ParseImageObj
-    // (called between the two points) only writes OWT for image objects
-    // it owns; group OWT entries are stable.
+    // (called between the two points) writes OWT for the image objects it
+    // owns, and re-derives group OWT when a puppet registers so attachment
+    // offsets reach groups rigged to it (refreshGroupWorldTransforms).
 
     registerObjectBindings(context, json, nameToObjState);
 
