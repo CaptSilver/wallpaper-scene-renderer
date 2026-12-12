@@ -2773,6 +2773,107 @@ TEST_SUITE("WPSceneParser::Parse (end-to-end)") {
         CHECK(m(1, 3) == doctest::Approx(82.0));
     }
 
+    // A group can rig into a parent puppet attachment too: Kal'tsit's "hair"
+    // group in 3462491575 rides the body puppet's head attachment, and its
+    // layers hung ~830px low (bald head, hair on the shoulders) while the group
+    // sat at the body's bind origin.  The group's world is
+    // parent(100,50) * bone(3,4) * tip(7,8) * group(10,20) = (120,82); a plain
+    // layer in it adds (1,2) through the live chain, and a layer with effects
+    // anchors its proxy on the group's recorded world.
+    static constexpr const char* kGroupOnBoneScene = R"JSON(
+{
+  "general": { "clearcolor": "0 0 0",
+               "orthogonalprojection": { "width": 1280, "height": 720 } },
+  "objects": [
+    { "id": 601, "name": "body", "image": "models/_pup.json",
+      "origin": "100 50 0", "scale": "1 1 1", "angles": "0 0 0",
+      "size": "256 256", "visible": true PARENT_EFFECTS },
+    { "id": 603, "name": "hair", "parent": 601, "attachment": "tip",
+      "origin": "10 20 0", "scale": "1 1 1", "angles": "0 0 0" },
+    { "id": 604, "name": "fringe", "parent": 603, "image": "models/_plain.json",
+      "origin": "1 2 0", "scale": "1 1 1", "angles": "0 0 0", "visible": true },
+    { "id": 605, "name": "main_hair", "parent": 603, "image": "models/_plain.json",
+      "origin": "1 2 0", "scale": "1 1 1", "angles": "0 0 0", "visible": true,
+      "effects": [ { "id": 11, "name": "tint", "visible": true,
+                     "file": "effects/tint.json" } ] }
+  ]
+}
+)JSON";
+
+    static std::shared_ptr<Scene> parseGroupOnBoneScene(bool parent_has_effects) {
+        auto        vfs  = makeAssetsVfsWith({
+            { "/models/_pup.json",
+              R"({ "material": "materials/_plain.json", "puppet": "models/_pup.mdl" })" },
+            { "/models/_pup.mdl", makeOneBonePuppetMdl() },
+            { "/effects/tint.json", kEffectFileJson },
+        });
+        std::string json = kGroupOnBoneScene;
+        json.replace(json.find("PARENT_EFFECTS"),
+                     std::string_view("PARENT_EFFECTS").size(),
+                     parent_has_effects
+                         ? R"(, "effects": [ { "id": 10, "name": "tint", "visible": true,
+                                               "file": "effects/tint.json" } ])"
+                         : "");
+        audio::SoundManager sm;
+        WPUserProperties    props {};
+        WPSceneParser       parser;
+        return parser.Parse("scene_group_on_bone", json, *vfs, sm, props);
+    }
+
+    static Eigen::Vector2d worldXY(const std::shared_ptr<Scene>& scene, i32 id) {
+        auto it = scene->nodeById.find(id);
+        REQUIRE(it != scene->nodeById.end());
+        it->second->UpdateTrans();
+        const auto& m = it->second->ModelTrans();
+        return { m(0, 3), m(1, 3) };
+    }
+
+    TEST_CASE("E2E: group rigged to a parent puppet attachment carries the bone offset") {
+        ensureGlslangInit();
+        auto scene = parseGroupOnBoneScene(false);
+        REQUIRE(scene != nullptr);
+        REQUIRE(scene->nodePuppetMap.count(601) == 1);
+
+        auto group = worldXY(scene, 603);
+        CHECK(group.x() == doctest::Approx(120.0));
+        CHECK(group.y() == doctest::Approx(82.0));
+        auto plain = worldXY(scene, 604);
+        CHECK(plain.x() == doctest::Approx(121.0));
+        CHECK(plain.y() == doctest::Approx(84.0));
+
+        // The effect layer draws through a proxy built from the group's
+        // recorded world, not through the live chain.
+        auto it = std::find_if(
+            scene->attachmentProxyLinks.begin(), scene->attachmentProxyLinks.end(), [](auto& l) {
+                return l.child_id == 605;
+            });
+        REQUIRE(it != scene->attachmentProxyLinks.end());
+        CHECK(it->parent_id == 603);
+        CHECK(it->proxy->ModelTrans()(0, 3) == doctest::Approx(120.0));
+        CHECK(it->proxy->ModelTrans()(1, 3) == doctest::Approx(82.0));
+    }
+
+    // The same group under a puppet with its own effect chain: that parent's
+    // world node is reset to identity, and the group must take the bone offset
+    // from its anchor proxy rather than the translate-only re-link (which would
+    // land it at parent + group, missing the bone).
+    TEST_CASE("E2E: group rigged to an effect puppet's attachment carries the bone offset") {
+        ensureGlslangInit();
+        auto scene = parseGroupOnBoneScene(true);
+        REQUIRE(scene != nullptr);
+        REQUIRE(scene->nodeEffectLayerMap.count(601) == 1);
+
+        auto plain = worldXY(scene, 604);
+        CHECK(plain.x() == doctest::Approx(121.0));
+        CHECK(plain.y() == doctest::Approx(84.0));
+        auto it = std::find_if(
+            scene->attachmentProxyLinks.begin(), scene->attachmentProxyLinks.end(), [](auto& l) {
+                return l.child_id == 603;
+            });
+        REQUIRE(it != scene->attachmentProxyLinks.end());
+        CHECK(it->parent_id == 601);
+    }
+
     // A package that references a puppet file it does not ship is an authoring slip and
     // reads as a note; a file that is present but unparsable is a real error.
     TEST_CASE("E2E: a missing puppet file is logged as missing, an unparsable one as a failure") {
