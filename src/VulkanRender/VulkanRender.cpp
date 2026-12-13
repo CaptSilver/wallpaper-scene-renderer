@@ -1509,6 +1509,11 @@ void VulkanRender::Impl::drawFrameOffscreen() {
         return true;
     };
 
+    // Release or a dropped frame's render-done gate everything this submit does
+    // to the image; render-done tells the consumer the image is written.
+    const auto sync =
+        PlanExSubmitSync(m_ex_swapchain->inprogressWait(), m_ex_swapchain->interopSync());
+
     bool           submitted = false;
     bool           stranded  = false;
     const VkResult cycle     = runFrameFenceCycle(
@@ -1534,10 +1539,6 @@ void VulkanRender::Impl::drawFrameOffscreen() {
                 },
             .submit =
                 [&]() {
-                    // Release or a dropped frame's render-done gate everything this submit does
-                    // to the image; render-done tells the consumer the image is written.
-                    const auto        sync     = PlanExSubmitSync(m_ex_swapchain->inprogressWait(),
-                                                                  m_ex_swapchain->interopSync());
                     const VkSemaphore wait_sem = sync.wait_release
                                                      ? m_ex_swapchain->inprogressRelease()
                                                      : m_ex_swapchain->inprogressRenderDone();
@@ -1578,12 +1579,14 @@ void VulkanRender::Impl::drawFrameOffscreen() {
         std::lock_guard<std::mutex> lock(m_pass_dump_mutex);
         need_readback |= ! m_pending_pass_dump_dir.empty();
     }
-    if (need_readback) {
+    if (need_readback || sync.finish_before_publish) {
         VVK_CHECK_DEVICE_LOST(waitFenceWithRetry(
             [&rr](uint64_t wait_ns) {
                 return rr.fence_frame.Wait(wait_ns);
             },
             vk_wait_time));
+    }
+    if (need_readback) {
         takeScreenshotIfRequested(
             image.handle, m_ex_swapchain->format(), image.extent.width, image.extent.height);
         dumpPassesIfRequested();

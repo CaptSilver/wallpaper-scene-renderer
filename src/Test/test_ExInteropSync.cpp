@@ -44,6 +44,14 @@ TEST_SUITE("ExInteropSync") {
         CHECK_FALSE(plan.wait_release);
     }
 
+    TEST_CASE("only a submit that drains render-done has to finish before its image is published") {
+        CHECK(PlanExSubmitSync(ExInprogressWait::DrainRenderDone, true).finish_before_publish);
+        CHECK_FALSE(PlanExSubmitSync(ExInprogressWait::Release, true).finish_before_publish);
+        CHECK_FALSE(PlanExSubmitSync(ExInprogressWait::None, true).finish_before_publish);
+        CHECK_FALSE(
+            PlanExSubmitSync(ExInprogressWait::DrainRenderDone, false).finish_before_publish);
+    }
+
     TEST_CASE("sync is on when GL can import semaphores and nothing turns it off") {
         CHECK(InteropSyncEnabled(true, nullptr));
         CHECK(InteropSyncEnabled(true, ""));
