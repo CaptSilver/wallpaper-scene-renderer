@@ -12,15 +12,20 @@ namespace vulkan
 // Classify the VkResult of an Acquire/Present so the swapchain owner
 // knows whether to (a) proceed normally, (b) recreate the swapchain on
 // the next frame, or (c) fail the renderer outright.
-enum class SwapResult { Ok, NeedsRecreate, Fatal };
+enum class SwapResult
+{
+    Ok,
+    NeedsRecreate,
+    Fatal
+};
 
 inline SwapResult classifySwapResult(VkResult r) noexcept {
     switch (r) {
-        case VK_SUCCESS:                return SwapResult::Ok;
-        case VK_SUBOPTIMAL_KHR:         return SwapResult::Ok;
-        case VK_ERROR_OUT_OF_DATE_KHR:  return SwapResult::NeedsRecreate;
-        case VK_ERROR_SURFACE_LOST_KHR: return SwapResult::NeedsRecreate;
-        default:                        return SwapResult::Fatal;
+    case VK_SUCCESS: return SwapResult::Ok;
+    case VK_SUBOPTIMAL_KHR: return SwapResult::Ok;
+    case VK_ERROR_OUT_OF_DATE_KHR: return SwapResult::NeedsRecreate;
+    case VK_ERROR_SURFACE_LOST_KHR: return SwapResult::NeedsRecreate;
+    default: return SwapResult::Fatal;
     }
 }
 
@@ -149,9 +154,8 @@ constexpr PresentModePolicy ToPresentModePolicy(int v) noexcept {
 // not advertise it (e.g. MAILBOX on some Wayland surfaces, IMMEDIATE on
 // frame-pacing-strict drivers).
 inline VkPresentModeKHR pickPresentMode(const std::vector<VkPresentModeKHR>& supported,
-                                        PresentModePolicy policy,
-                                        int               target_fps,
-                                        int               output_refresh_hz) {
+                                        PresentModePolicy policy, int target_fps,
+                                        int output_refresh_hz) {
     auto has = [&](VkPresentModeKHR m) {
         return std::find(supported.begin(), supported.end(), m) != supported.end();
     };
@@ -174,8 +178,7 @@ inline VkPresentModeKHR pickPresentMode(const std::vector<VkPresentModeKHR>& sup
         return has(VK_PRESENT_MODE_IMMEDIATE_KHR) ? VK_PRESENT_MODE_IMMEDIATE_KHR
                                                   : VK_PRESENT_MODE_FIFO_KHR;
     case PresentModePolicy::Fifo:
-    default:
-        return VK_PRESENT_MODE_FIFO_KHR;
+    default: return VK_PRESENT_MODE_FIFO_KHR;
     }
 }
 

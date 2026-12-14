@@ -58,7 +58,7 @@ static void processEventsFor(int ms) {
 TEST_SUITE("timer JS shim contract") {
     // Build an engine with a mock _timerBridge that records create/clear calls,
     // an `engine` object for the aliases, then the production timer shim.
-    static void setupTimerShim(QJSEngine& e) {
+    static void setupTimerShim(QJSEngine & e) {
         e.evaluate("var _created = [];\n"
                    "var _cleared = [];\n"
                    "var _fns = [];\n"
@@ -825,7 +825,7 @@ TEST_SUITE("SceneScript text update result") {
 
     // Run a one-liner `update` body and hand its return value to the same guard
     // production uses.
-    static std::optional<QString> evalUpdate(QJSEngine& engine, const char* body) {
+    static std::optional<QString> evalUpdate(QJSEngine & engine, const char* body) {
         QJSValue fn = engine.evaluate(QString("(function update(value) { %1 })").arg(body));
         REQUIRE(fn.isCallable());
         QJSValue result = fn.call({ QJSValue(QStringLiteral("CURRENT")) });
@@ -1274,11 +1274,9 @@ TEST_SUITE("SceneScript Texture Animation Bridge") {
     TEST_CASE("duration is the texture's authored cycle in seconds") {
         SpriteBridgeEnv env;
         env.engine.evaluate("var a = makeAnim('fw');");
-        CHECK(env.engine.evaluate("a.duration").toNumber() ==
-              doctest::Approx(4.53));
+        CHECK(env.engine.evaluate("a.duration").toNumber() == doctest::Approx(4.53));
         env.engine.evaluate("__sceneBridge._info.duration = 2.0;");
-        CHECK(env.engine.evaluate("a.duration").toNumber() ==
-              doctest::Approx(2.0));
+        CHECK(env.engine.evaluate("a.duration").toNumber() == doctest::Approx(2.0));
     }
 
     TEST_CASE("getFrame returns the live current frame, never a stale 0") {
@@ -1295,12 +1293,9 @@ TEST_SUITE("SceneScript Texture Animation Bridge") {
     TEST_CASE("Rella firework end-of-cycle pattern: frame===frameCount-1") {
         SpriteBridgeEnv env;
         env.engine.evaluate("var a = makeAnim('烟花1');");
-        env.engine.evaluate(
-            "__sceneBridge._info.frameCount = 151;\n"
-            "__sceneBridge._info.currentFrame = 0;\n");
-        CHECK_FALSE(env.engine.evaluate(
-                            "a.getFrame() === a.frameCount - 1")
-                        .toBool());
+        env.engine.evaluate("__sceneBridge._info.frameCount = 151;\n"
+                            "__sceneBridge._info.currentFrame = 0;\n");
+        CHECK_FALSE(env.engine.evaluate("a.getFrame() === a.frameCount - 1").toBool());
         env.engine.evaluate("__sceneBridge._info.currentFrame = 150;");
         CHECK(env.engine.evaluate("a.getFrame() === a.frameCount - 1").toBool());
     }
@@ -1309,12 +1304,9 @@ TEST_SUITE("SceneScript Texture Animation Bridge") {
         SpriteBridgeEnv env;
         env.engine.evaluate("var a = makeAnim('fw');");
         env.engine.evaluate("a.setFrame(42);");
-        CHECK(env.engine.evaluate("__sceneBridge._setCalls[0][0]").toString() ==
-              "fw");
-        CHECK(env.engine.evaluate("__sceneBridge._setCalls[0][1]").toBool() ==
-              true);
-        CHECK(env.engine.evaluate("__sceneBridge._setCalls[0][2]").toInt() ==
-              42);
+        CHECK(env.engine.evaluate("__sceneBridge._setCalls[0][0]").toString() == "fw");
+        CHECK(env.engine.evaluate("__sceneBridge._setCalls[0][1]").toBool() == true);
+        CHECK(env.engine.evaluate("__sceneBridge._setCalls[0][2]").toInt() == 42);
         // Pin reflected on next read.
         CHECK(env.engine.evaluate("a.getFrame()").toInt() == 42);
         CHECK_FALSE(env.engine.evaluate("a.isPlaying()").toBool());
@@ -1359,16 +1351,15 @@ TEST_SUITE("SceneScript Texture Animation Bridge") {
     TEST_CASE("Rella firework update() pattern: pause loop fires only at "
               "end-of-cycle, not every tick") {
         SpriteBridgeEnv env;
-        env.engine.evaluate(
-            "var triggers = 0;\n"
-            "var playing = true;\n"
-            "var a = makeAnim('fw');\n"
-            "function tick() {\n"
-            "  var frame = a.getFrame();\n"
-            "  if (playing && frame === a.frameCount - 1) {\n"
-            "    triggers++; playing = false;\n"
-            "  }\n"
-            "}");
+        env.engine.evaluate("var triggers = 0;\n"
+                            "var playing = true;\n"
+                            "var a = makeAnim('fw');\n"
+                            "function tick() {\n"
+                            "  var frame = a.getFrame();\n"
+                            "  if (playing && frame === a.frameCount - 1) {\n"
+                            "    triggers++; playing = false;\n"
+                            "  }\n"
+                            "}");
         env.engine.evaluate("__sceneBridge._info.frameCount = 151;");
         // 150 ticks at frame 0..149 — no trigger.
         for (int i = 0; i < 150; ++i) {
@@ -1627,8 +1618,8 @@ TEST_SUITE("SceneScript Layer Transform Matrix") {
         TransformEnv env;
         env.engine.evaluate("var L = makeLayer('unknown'); var m = L.getTransformMatrix();");
         // Mat4() constructor initializes to identity.
-        CHECK(env.engine.evaluate("m.m[0]").toNumber()  == doctest::Approx(1));
-        CHECK(env.engine.evaluate("m.m[5]").toNumber()  == doctest::Approx(1));
+        CHECK(env.engine.evaluate("m.m[0]").toNumber() == doctest::Approx(1));
+        CHECK(env.engine.evaluate("m.m[5]").toNumber() == doctest::Approx(1));
         CHECK(env.engine.evaluate("m.m[10]").toNumber() == doctest::Approx(1));
         CHECK(env.engine.evaluate("m.m[15]").toNumber() == doctest::Approx(1));
         CHECK(env.engine.evaluate("m.m[12]").toNumber() == doctest::Approx(0));
@@ -1637,9 +1628,8 @@ TEST_SUITE("SceneScript Layer Transform Matrix") {
     TEST_CASE("populates Mat4 from bridge 16-float array") {
         TransformEnv env;
         // Identity matrix with a translation of (200, 50, 0).
-        env.engine.evaluate(
-            "__sceneBridge._table['bg'] = "
-            "[1,0,0,0, 0,1,0,0, 0,0,1,0, 200,50,0,1];");
+        env.engine.evaluate("__sceneBridge._table['bg'] = "
+                            "[1,0,0,0, 0,1,0,0, 0,0,1,0, 200,50,0,1];");
         env.engine.evaluate("var L = makeLayer('bg'); var m = L.getTransformMatrix();");
         CHECK(env.engine.evaluate("m.m[12]").toNumber() == doctest::Approx(200.0));
         CHECK(env.engine.evaluate("m.m[13]").toNumber() == doctest::Approx(50.0));
@@ -1648,9 +1638,8 @@ TEST_SUITE("SceneScript Layer Transform Matrix") {
 
     TEST_CASE("preserves Mat4 prototype methods (translation())") {
         TransformEnv env;
-        env.engine.evaluate(
-            "__sceneBridge._table['bg'] = "
-            "[1,0,0,0, 0,1,0,0, 0,0,1,0, 7,11,13,1];");
+        env.engine.evaluate("__sceneBridge._table['bg'] = "
+                            "[1,0,0,0, 0,1,0,0, 0,0,1,0, 7,11,13,1];");
         env.engine.evaluate("var v = makeLayer('bg').getTransformMatrix().translation();");
         // Mat4.translation() with no arg returns Vec3(m[12], m[13], m[14]).
         CHECK(env.engine.evaluate("v.x").toNumber() == doctest::Approx(7.0));
@@ -1661,9 +1650,8 @@ TEST_SUITE("SceneScript Layer Transform Matrix") {
     TEST_CASE("corpus pattern: world X compared to canvas midpoint") {
         TransformEnv env;
         // Simulate canvas width 1920, layer's world X at 1300 → past midpoint.
-        env.engine.evaluate(
-            "__sceneBridge._table['heart'] = "
-            "[1,0,0,0, 0,1,0,0, 0,0,1,0, 1300,400,0,1];");
+        env.engine.evaluate("__sceneBridge._table['heart'] = "
+                            "[1,0,0,0, 0,1,0,0, 0,0,1,0, 1300,400,0,1];");
         env.engine.evaluate("var canvasW = 1920;");
         env.engine.evaluate(
             "var past = makeLayer('heart').getTransformMatrix().m[12] > canvasW / 2;");
@@ -1675,7 +1663,7 @@ TEST_SUITE("SceneScript Layer Transform Matrix") {
         env.engine.evaluate("__sceneBridge._table['bad'] = 'not-an-array';");
         env.engine.evaluate("var m = makeLayer('bad').getTransformMatrix();");
         CHECK(env.engine.evaluate("m.m[12]").toNumber() == doctest::Approx(0));
-        CHECK(env.engine.evaluate("m.m[0]").toNumber()  == doctest::Approx(1));
+        CHECK(env.engine.evaluate("m.m[0]").toNumber() == doctest::Approx(1));
     }
 } // TEST_SUITE SceneScript Layer Transform Matrix
 
@@ -1732,8 +1720,7 @@ TEST_SUITE("SceneScript Layer Bone Index") {
 
     TEST_CASE("returns 0 for missing attachment name") {
         BoneEnv env;
-        env.engine.evaluate(
-            "__sceneBridge._table['puppet1'] = { head: 3 };");
+        env.engine.evaluate("__sceneBridge._table['puppet1'] = { head: 3 };");
         env.engine.evaluate("var L = makeLayer('puppet1');");
         CHECK(env.engine.evaluate("L.getBoneIndex('foot')").toInt() == 0);
     }
@@ -1750,8 +1737,7 @@ TEST_SUITE("SceneScript Layer Bone Index") {
     TEST_CASE("integer coercion guards against bridge returning non-numeric") {
         BoneEnv env;
         // Cap-out: bridge returns a string-encoded number; |0 normalizes to int.
-        env.engine.evaluate(
-            "__sceneBridge.getBoneIndex = function(){ return '5'; };");
+        env.engine.evaluate("__sceneBridge.getBoneIndex = function(){ return '5'; };");
         env.engine.evaluate("var L = makeLayer('puppet1');");
         CHECK(env.engine.evaluate("L.getBoneIndex('head')").toInt() == 5);
     }
@@ -1763,9 +1749,8 @@ TEST_SUITE("SceneScript Layer Bone Index") {
         BoneEnv env;
         env.engine.evaluate("__sceneBridge._table['puppet1'] = { head: 1 };");
         env.engine.evaluate("var L = makeLayer('puppet1');");
-        env.engine.evaluate(
-            "var raised = false;"
-            "if (L.getBoneIndex('not_a_bone') === 0) raised = true;");
+        env.engine.evaluate("var raised = false;"
+                            "if (L.getBoneIndex('not_a_bone') === 0) raised = true;");
         CHECK(env.engine.evaluate("raised").toBool());
     }
 } // TEST_SUITE SceneScript Layer Bone Index
@@ -1812,7 +1797,8 @@ TEST_SUITE("SceneScript Material") {
 
     TEST_CASE("setValue with array forwards element-wise") {
         MaterialBridgeEnv env;
-        env.engine.evaluate("var m = _makeMaterialProxy('bg'); m.setValue('g_Tint', [1, 0, 0.25]);");
+        env.engine.evaluate(
+            "var m = _makeMaterialProxy('bg'); m.setValue('g_Tint', [1, 0, 0.25]);");
         CHECK(env.engine.evaluate("__sceneBridge._calls[0].arr.length").toInt() == 3);
         CHECK(env.engine.evaluate("__sceneBridge._calls[0].arr[2]").toNumber() ==
               doctest::Approx(0.25));
@@ -1847,8 +1833,7 @@ TEST_SUITE("SceneScript Material") {
 
     TEST_CASE("getValue returns the last set value") {
         MaterialBridgeEnv env;
-        env.engine.evaluate(
-            "var m = _makeMaterialProxy('bg'); m.setValue('g_Tint', [1, 2, 3]);");
+        env.engine.evaluate("var m = _makeMaterialProxy('bg'); m.setValue('g_Tint', [1, 2, 3]);");
         CHECK(env.engine.evaluate("m.getValue('g_Tint').length").toInt() == 3);
         CHECK(env.engine.evaluate("m.getValue('g_Tint')[1]").toNumber() == doctest::Approx(2));
     }
@@ -1909,14 +1894,13 @@ TEST_SUITE("SceneScript Material") {
         // g_TintColor for tint.frag, etc.).  Pre-this-fix the proxy hard-
         // coded "g_Color" and silently dropped on shaders using other names.
         MaterialBridgeEnv env;
-        env.engine.evaluate(
-            "var m = _makeMaterialProxy('bg'); m.color = Vec3(0.5, 0.25, 1);");
+        env.engine.evaluate("var m = _makeMaterialProxy('bg'); m.color = Vec3(0.5, 0.25, 1);");
         CHECK(env.engine.evaluate("__sceneBridge._calls.length").toInt() == 1);
         CHECK(env.engine.evaluate("__sceneBridge._calls[0].name").toString() == "color");
-        CHECK(env.engine.evaluate("__sceneBridge._calls[0].arr[0]").toNumber()
-              == doctest::Approx(0.5));
-        CHECK(env.engine.evaluate("__sceneBridge._calls[0].arr[2]").toNumber()
-              == doctest::Approx(1.0));
+        CHECK(env.engine.evaluate("__sceneBridge._calls[0].arr[0]").toNumber() ==
+              doctest::Approx(0.5));
+        CHECK(env.engine.evaluate("__sceneBridge._calls[0].arr[2]").toNumber() ==
+              doctest::Approx(1.0));
     }
 
     TEST_CASE("material.color getter reads cached value") {
@@ -1950,8 +1934,7 @@ TEST_SUITE("SceneScript Material") {
 
     TEST_CASE("direct property writes with invalid value are silently ignored") {
         MaterialBridgeEnv env;
-        env.engine.evaluate(
-            "var m = _makeMaterialProxy('bg'); m.color = 'not-a-vec';");
+        env.engine.evaluate("var m = _makeMaterialProxy('bg'); m.color = 'not-a-vec';");
         CHECK(env.engine.evaluate("__sceneBridge._calls.length").toInt() == 0);
         CHECK(env.engine.evaluate("m.color === null").toBool());
     }
@@ -1970,8 +1953,8 @@ TEST_SUITE("SceneScript Material") {
         CHECK(env.engine.evaluate("__sceneBridge._calls.length").toInt() == 1);
         CHECK(env.engine.evaluate("__sceneBridge._calls[0].effectIdx").toInt() == 2);
         CHECK(env.engine.evaluate("__sceneBridge._calls[0].name").toString() == "g_Color");
-        CHECK(env.engine.evaluate("__sceneBridge._calls[0].arr[0]").toNumber()
-              == doctest::Approx(0.8));
+        CHECK(env.engine.evaluate("__sceneBridge._calls[0].arr[0]").toNumber() ==
+              doctest::Approx(0.8));
     }
 
     TEST_CASE("effect material proxy has independent cache per effect index") {
@@ -1994,7 +1977,7 @@ TEST_SUITE("SceneScript Material") {
                             "main.color = Vec3(1, 1, 1);"
                             "eff.color  = Vec3(0, 0, 0);");
         CHECK(env.engine.evaluate("main.color[0]").toNumber() == doctest::Approx(1.0));
-        CHECK(env.engine.evaluate("eff.color[0]").toNumber()  == doctest::Approx(0.0));
+        CHECK(env.engine.evaluate("eff.color[0]").toNumber() == doctest::Approx(0.0));
     }
 }
 
@@ -2151,17 +2134,16 @@ TEST_SUITE("SceneScript engine.colorScheme") {
                 "  return Vec3(parseFloat(p[0])||0,parseFloat(p[1])||0,parseFloat(p[2])||0);"
                 "};");
             // _buildColorScheme + default bundle (mirrors production).
-            engine.evaluate(
-                "function _buildColorScheme(primary) {"
-                "  var cs = Vec3(primary.x, primary.y, primary.z);"
-                "  cs.primary      = Vec3(primary.x, primary.y, primary.z);"
-                "  cs.secondary    = Vec3(1, 1, 1);"
-                "  cs.tertiary     = Vec3(1, 1, 1);"
-                "  cs.text         = Vec3(0, 0, 0);"
-                "  cs.highContrast = Vec3(0, 0, 0);"
-                "  return cs;"
-                "}"
-                "engine.colorScheme = _buildColorScheme(Vec3(1, 1, 1));");
+            engine.evaluate("function _buildColorScheme(primary) {"
+                            "  var cs = Vec3(primary.x, primary.y, primary.z);"
+                            "  cs.primary      = Vec3(primary.x, primary.y, primary.z);"
+                            "  cs.secondary    = Vec3(1, 1, 1);"
+                            "  cs.tertiary     = Vec3(1, 1, 1);"
+                            "  cs.text         = Vec3(0, 0, 0);"
+                            "  cs.highContrast = Vec3(0, 0, 0);"
+                            "  return cs;"
+                            "}"
+                            "engine.colorScheme = _buildColorScheme(Vec3(1, 1, 1));");
         }
 
         void refresh(const QString& json) {
@@ -2273,15 +2255,20 @@ TEST_SUITE("SceneScript engine.colorScheme") {
 
     TEST_CASE("colorScheme.primary defaults to white") {
         ColorSchemeEnv env;
-        CHECK(env.engine.evaluate("engine.colorScheme.primary.x").toNumber() == doctest::Approx(1.0));
-        CHECK(env.engine.evaluate("engine.colorScheme.primary.y").toNumber() == doctest::Approx(1.0));
-        CHECK(env.engine.evaluate("engine.colorScheme.primary.z").toNumber() == doctest::Approx(1.0));
+        CHECK(env.engine.evaluate("engine.colorScheme.primary.x").toNumber() ==
+              doctest::Approx(1.0));
+        CHECK(env.engine.evaluate("engine.colorScheme.primary.y").toNumber() ==
+              doctest::Approx(1.0));
+        CHECK(env.engine.evaluate("engine.colorScheme.primary.z").toNumber() ==
+              doctest::Approx(1.0));
     }
 
     TEST_CASE("colorScheme.secondary / tertiary default to white") {
         ColorSchemeEnv env;
-        CHECK(env.engine.evaluate("engine.colorScheme.secondary.x").toNumber() == doctest::Approx(1.0));
-        CHECK(env.engine.evaluate("engine.colorScheme.tertiary.x").toNumber() == doctest::Approx(1.0));
+        CHECK(env.engine.evaluate("engine.colorScheme.secondary.x").toNumber() ==
+              doctest::Approx(1.0));
+        CHECK(env.engine.evaluate("engine.colorScheme.tertiary.x").toNumber() ==
+              doctest::Approx(1.0));
     }
 
     TEST_CASE("colorScheme.text defaults to black (light-mode contrast)") {
@@ -2293,35 +2280,41 @@ TEST_SUITE("SceneScript engine.colorScheme") {
 
     TEST_CASE("colorScheme.highContrast defaults to black") {
         ColorSchemeEnv env;
-        CHECK(env.engine.evaluate("engine.colorScheme.highContrast.x").toNumber() == doctest::Approx(0.0));
+        CHECK(env.engine.evaluate("engine.colorScheme.highContrast.x").toNumber() ==
+              doctest::Approx(0.0));
     }
 
     TEST_CASE("colorScheme.primary tracks schemecolor user property") {
         ColorSchemeEnv env;
         env.refresh(R"({"schemecolor":"0.25 0.5 0.75"})");
-        CHECK(env.engine.evaluate("engine.colorScheme.primary.x").toNumber() == doctest::Approx(0.25));
-        CHECK(env.engine.evaluate("engine.colorScheme.primary.y").toNumber() == doctest::Approx(0.5));
-        CHECK(env.engine.evaluate("engine.colorScheme.primary.z").toNumber() == doctest::Approx(0.75));
+        CHECK(env.engine.evaluate("engine.colorScheme.primary.x").toNumber() ==
+              doctest::Approx(0.25));
+        CHECK(env.engine.evaluate("engine.colorScheme.primary.y").toNumber() ==
+              doctest::Approx(0.5));
+        CHECK(env.engine.evaluate("engine.colorScheme.primary.z").toNumber() ==
+              doctest::Approx(0.75));
     }
 
     TEST_CASE("colorScheme top-level Vec3 mirrors primary (back-compat)") {
         ColorSchemeEnv env;
         env.refresh(R"({"schemecolor":"0.1 0.2 0.3"})");
         // The bare Vec3 r/g/b (no sub-property) should equal primary.x/y/z
-        CHECK(env.engine.evaluate("engine.colorScheme.x").toNumber()
-              == env.engine.evaluate("engine.colorScheme.primary.x").toNumber());
-        CHECK(env.engine.evaluate("engine.colorScheme.r").toNumber()
-              == doctest::Approx(0.1));
+        CHECK(env.engine.evaluate("engine.colorScheme.x").toNumber() ==
+              env.engine.evaluate("engine.colorScheme.primary.x").toNumber());
+        CHECK(env.engine.evaluate("engine.colorScheme.r").toNumber() == doctest::Approx(0.1));
     }
 
     TEST_CASE("colorScheme.secondary / tertiary / text / highContrast survive refresh") {
         ColorSchemeEnv env;
         env.refresh(R"({"schemecolor":"0.9 0.1 0.1"})");
         // Defaults carry through since our current plumbing only touches primary.
-        CHECK(env.engine.evaluate("engine.colorScheme.secondary.x").toNumber() == doctest::Approx(1.0));
-        CHECK(env.engine.evaluate("engine.colorScheme.tertiary.x").toNumber() == doctest::Approx(1.0));
+        CHECK(env.engine.evaluate("engine.colorScheme.secondary.x").toNumber() ==
+              doctest::Approx(1.0));
+        CHECK(env.engine.evaluate("engine.colorScheme.tertiary.x").toNumber() ==
+              doctest::Approx(1.0));
         CHECK(env.engine.evaluate("engine.colorScheme.text.x").toNumber() == doctest::Approx(0.0));
-        CHECK(env.engine.evaluate("engine.colorScheme.highContrast.x").toNumber() == doctest::Approx(0.0));
+        CHECK(env.engine.evaluate("engine.colorScheme.highContrast.x").toNumber() ==
+              doctest::Approx(0.0));
     }
 
 } // TEST_SUITE SceneScript engine.colorScheme
@@ -2398,7 +2391,8 @@ static const char* JS_WEMATH =
     "WEMath.deg2rad = Math.PI / 180;\n"
     "WEMath.rad2deg = 180 / Math.PI;\n"
     "var WEVector = {\n"
-    "  angleVector2: function(angle) { var r = angle * WEMath.deg2rad; return Vec2(Math.cos(r), Math.sin(r)); },\n"
+    "  angleVector2: function(angle) { var r = angle * WEMath.deg2rad; return Vec2(Math.cos(r), "
+    "Math.sin(r)); },\n"
     "  vectorAngle2: function(dir) { return Math.atan2(dir.y, dir.x) * WEMath.rad2deg; }\n"
     "};\n";
 
@@ -2722,43 +2716,41 @@ struct ScriptEnv {
         // injected by SceneBackend right after m_nodeNameToId is built, using
         // the same maps.  getLayerIndex here intentionally re-defines the
         // production one with the deterministic test id map.
-        engine.evaluate(
-            "thisScene.getLayerByID = function(id) {\n"
-            "  var name = _layerIdToName[id];\n"
-            "  return name ? thisScene.getLayer(name) : null;\n"
-            "};\n"
-            "thisScene.getLayerCount = function() {\n"
-            "  return Object.keys(_layerInitStates).length;\n"
-            "};\n"
-            "thisScene.getLayerIndex = function(name) {\n"
-            "  var id = _layerNameToId[name];\n"
-            "  return (typeof id === 'number') ? id : -1;\n"
-            "};\n");
+        engine.evaluate("thisScene.getLayerByID = function(id) {\n"
+                        "  var name = _layerIdToName[id];\n"
+                        "  return name ? thisScene.getLayer(name) : null;\n"
+                        "};\n"
+                        "thisScene.getLayerCount = function() {\n"
+                        "  return Object.keys(_layerInitStates).length;\n"
+                        "};\n"
+                        "thisScene.getLayerIndex = function(name) {\n"
+                        "  var id = _layerNameToId[name];\n"
+                        "  return (typeof id === 'number') ? id : -1;\n"
+                        "};\n");
 
         // Cursor globals on engine: alias the `input` sub-objects and
         // install cursorHitTest (mirrors SceneBackend after Mat3/Mat4).
-        engine.evaluate(
-            "engine.cursorWorldPosition  = input.cursorWorldPosition;\n"
-            "engine.cursorScreenPosition = input.cursorScreenPosition;\n"
-            "Object.defineProperty(engine, 'cursorLeftDown', {\n"
-            "  get: function() { return input.cursorLeftDown; },\n"
-            "  enumerable: true\n"
-            "});\n"
-            "engine.cursorHitTest = function(x, y) {\n"
-            "  if (typeof x !== 'number') x = engine.cursorWorldPosition.x;\n"
-            "  if (typeof y !== 'number') y = engine.cursorWorldPosition.y;\n"
-            "  if (typeof _layerList === 'undefined') return null;\n"
-            "  for (var i = _layerList.length - 1; i >= 0; i--) {\n"
-            "    var L = _layerList[i];\n"
-            "    if (!L || !L.visible) continue;\n"
-            "    var sz = L.size; if (!sz || !sz.x || !sz.y) continue;\n"
-            "    var o = L.origin, s = L.scale;\n"
-            "    var hw = sz.x * 0.5 * (s ? s.x : 1);\n"
-            "    var hh = sz.y * 0.5 * (s ? s.y : 1);\n"
-            "    if (Math.abs(x - o.x) <= hw && Math.abs(y - o.y) <= hh) return L;\n"
-            "  }\n"
-            "  return null;\n"
-            "};\n");
+        engine.evaluate("engine.cursorWorldPosition  = input.cursorWorldPosition;\n"
+                        "engine.cursorScreenPosition = input.cursorScreenPosition;\n"
+                        "Object.defineProperty(engine, 'cursorLeftDown', {\n"
+                        "  get: function() { return input.cursorLeftDown; },\n"
+                        "  enumerable: true\n"
+                        "});\n"
+                        "engine.cursorHitTest = function(x, y) {\n"
+                        "  if (typeof x !== 'number') x = engine.cursorWorldPosition.x;\n"
+                        "  if (typeof y !== 'number') y = engine.cursorWorldPosition.y;\n"
+                        "  if (typeof _layerList === 'undefined') return null;\n"
+                        "  for (var i = _layerList.length - 1; i >= 0; i--) {\n"
+                        "    var L = _layerList[i];\n"
+                        "    if (!L || !L.visible) continue;\n"
+                        "    var sz = L.size; if (!sz || !sz.x || !sz.y) continue;\n"
+                        "    var o = L.origin, s = L.scale;\n"
+                        "    var hw = sz.x * 0.5 * (s ? s.x : 1);\n"
+                        "    var hh = sz.y * 0.5 * (s ? s.y : 1);\n"
+                        "    if (Math.abs(x - o.x) <= hw && Math.abs(y - o.y) <= hh) return L;\n"
+                        "  }\n"
+                        "  return null;\n"
+                        "};\n");
     }
 };
 
@@ -2915,12 +2907,12 @@ TEST_SUITE("Vec3") {
     TEST_CASE("single arg broadcasts to all components") {
         // WE / GLSL vec3(s) semantics — `new Vec3(1/g_zoom)` is a uniform
         // scale.  Regressed clock text to scale (s,0,0) → zero height → hidden.
-        MathEnv  env;
+        MathEnv env;
         checkVec3(env.engine.evaluate("Vec3(5)"), 5, 5, 5);
     }
 
     TEST_CASE("two args leave z at zero") {
-        MathEnv  env;
+        MathEnv env;
         checkVec3(env.engine.evaluate("Vec3(3, 4)"), 3, 4, 0);
     }
 
@@ -3217,9 +3209,9 @@ TEST_SUITE("Mat4") {
     }
     TEST_CASE("translation(Vec3) sets m[12..14] and returns this for chaining") {
         MathEnv  env;
-        QJSValue v = env.engine.evaluate(
-            "var m = new Mat4(); var r = m.translation(Vec3(7, 8, 9));\n"
-            "[r === m, m.m[12], m.m[13], m.m[14]]");
+        QJSValue v =
+            env.engine.evaluate("var m = new Mat4(); var r = m.translation(Vec3(7, 8, 9));\n"
+                                "[r === m, m.m[12], m.m[13], m.m[14]]");
         REQUIRE(v.isArray());
         CHECK(v.property(0).toBool() == true);
         CHECK(v.property(1).toNumber() == doctest::Approx(7));
@@ -3228,9 +3220,8 @@ TEST_SUITE("Mat4") {
     }
     TEST_CASE("translation(Vec2) sets xy, zeroes z") {
         MathEnv  env;
-        QJSValue v = env.engine.evaluate(
-            "var m = new Mat4(); m.translation(Vec2(3, 4));\n"
-            "[m.m[12], m.m[13], m.m[14]]");
+        QJSValue v = env.engine.evaluate("var m = new Mat4(); m.translation(Vec2(3, 4));\n"
+                                         "[m.m[12], m.m[13], m.m[14]]");
         CHECK(v.property(0).toNumber() == doctest::Approx(3));
         CHECK(v.property(1).toNumber() == doctest::Approx(4));
         CHECK(v.property(2).toNumber() == doctest::Approx(0));
@@ -3243,14 +3234,13 @@ TEST_SUITE("Mat4") {
     }
     TEST_CASE("right/up/forward return basis vectors from the rotation block") {
         MathEnv  env;
-        QJSValue v = env.engine.evaluate(
-            "var m = new Mat4();\n"
-            "m.m[0]=1; m.m[1]=2; m.m[2]=3;   // right\n"
-            "m.m[4]=4; m.m[5]=5; m.m[6]=6;   // up\n"
-            "m.m[8]=7; m.m[9]=8; m.m[10]=9;  // forward\n"
-            "[m.right().x, m.right().y, m.right().z,\n"
-            " m.up().x,    m.up().y,    m.up().z,\n"
-            " m.forward().x, m.forward().y, m.forward().z]");
+        QJSValue v = env.engine.evaluate("var m = new Mat4();\n"
+                                         "m.m[0]=1; m.m[1]=2; m.m[2]=3;   // right\n"
+                                         "m.m[4]=4; m.m[5]=5; m.m[6]=6;   // up\n"
+                                         "m.m[8]=7; m.m[9]=8; m.m[10]=9;  // forward\n"
+                                         "[m.right().x, m.right().y, m.right().z,\n"
+                                         " m.up().x,    m.up().y,    m.up().z,\n"
+                                         " m.forward().x, m.forward().y, m.forward().z]");
         CHECK(v.property(0).toNumber() == 1);
         CHECK(v.property(1).toNumber() == 2);
         CHECK(v.property(2).toNumber() == 3);
@@ -3274,34 +3264,34 @@ TEST_SUITE("Mat3") {
     }
     TEST_CASE("translation(Vec2) sets m[6..7] and chains") {
         MathEnv  env;
-        QJSValue v = env.engine.evaluate(
-            "var m = new Mat3(); var r = m.translation(Vec2(11, 12));\n"
-            "[r === m, m.m[6], m.m[7]]");
+        QJSValue v =
+            env.engine.evaluate("var m = new Mat3(); var r = m.translation(Vec2(11, 12));\n"
+                                "[r === m, m.m[6], m.m[7]]");
         CHECK(v.property(0).toBool() == true);
         CHECK(v.property(1).toNumber() == doctest::Approx(11));
         CHECK(v.property(2).toNumber() == doctest::Approx(12));
     }
     TEST_CASE("translation() no-arg returns Vec2 from m[6..7]") {
         MathEnv  env;
-        QJSValue v = env.engine.evaluate(
-            "var m = new Mat3(); m.m[6]=3; m.m[7]=4; m.translation()");
+        QJSValue v = env.engine.evaluate("var m = new Mat3(); m.m[6]=3; m.m[7]=4; m.translation()");
         CHECK(v.property("x").toNumber() == doctest::Approx(3));
         CHECK(v.property("y").toNumber() == doctest::Approx(4));
     }
     TEST_CASE("angle() on identity is 90 degrees (atan2(1,0))") {
-        MathEnv  env;
+        MathEnv env;
         // atan2(m[0], -m[1]) = atan2(1, 0) = PI/2 → 90 deg
         double deg = env.engine.evaluate("new Mat3().angle()").toNumber();
         CHECK(deg == doctest::Approx(90.0));
     }
     TEST_CASE("angle() rotated 45 degrees") {
-        MathEnv  env;
+        MathEnv env;
         // For rotation R(45deg) with first col (cos, -sin), atan2(cos, sin) = 45deg
-        double deg = env.engine.evaluate(
-            "var m = new Mat3();\n"
-            "var c = Math.cos(Math.PI/4), s = Math.sin(Math.PI/4);\n"
-            "m.m[0] = c; m.m[1] = -s;\n"
-            "m.angle()").toNumber();
+        double deg = env.engine
+                         .evaluate("var m = new Mat3();\n"
+                                   "var c = Math.cos(Math.PI/4), s = Math.sin(Math.PI/4);\n"
+                                   "m.m[0] = c; m.m[1] = -s;\n"
+                                   "m.angle()")
+                         .toNumber();
         CHECK(deg == doctest::Approx(45.0).epsilon(1e-6));
     }
 }
@@ -3626,9 +3616,9 @@ TEST_SUITE("WEColor") {
                                    "{x:0,y:0,z:1}",
                                    "{x:0.5,y:0.3,z:0.8}",
                                    "{x:0.2,y:0.7,z:0.4}" }) {
-            QString expr = QString("(function(){ var c = %1; var h = WEColor.rgb2hsv(c);"
-                                   " var r = WEColor.hsv2rgb(h); return r; })()")
-                               .arg(color);
+            QString  expr = QString("(function(){ var c = %1; var h = WEColor.rgb2hsv(c);"
+                                    " var r = WEColor.hsv2rgb(h); return r; })()")
+                                .arg(color);
             QJSValue orig = env.engine.evaluate(QString("(%1)").arg(color));
             QJSValue rt   = env.engine.evaluate(expr);
             CHECK(rt.property("x").toNumber() ==
@@ -3739,17 +3729,16 @@ TEST_SUITE("WEVector") {
     // confusion these spread chaotically — pin the WE-correct math.
     TEST_CASE("64-bar ring uses 5.625deg increments at radius 265") {
         MathEnv env;
-        env.engine.evaluate(
-            "var pts = [];"
-            "for (var i = 0; i < 64; ++i) {"
-            "  var a = 360 * (i / 64);"
-            "  var v = WEVector.angleVector2(a);"
-            "  pts.push({ x: v.x * 265, y: v.y * 265 });"
-            "}");
+        env.engine.evaluate("var pts = [];"
+                            "for (var i = 0; i < 64; ++i) {"
+                            "  var a = 360 * (i / 64);"
+                            "  var v = WEVector.angleVector2(a);"
+                            "  pts.push({ x: v.x * 265, y: v.y * 265 });"
+                            "}");
         // All points lie on the radius-265 circle.
         for (int i = 0; i < 64; ++i) {
-            QString  expr = QString("Math.sqrt(pts[%1].x*pts[%1].x + pts[%1].y*pts[%1].y)").arg(i);
-            double   r    = env.engine.evaluate(expr).toNumber();
+            QString expr = QString("Math.sqrt(pts[%1].x*pts[%1].x + pts[%1].y*pts[%1].y)").arg(i);
+            double  r    = env.engine.evaluate(expr).toNumber();
             CHECK(r == doctest::Approx(265.0).epsilon(1e-6));
         }
         // pts[0] is on +X.
@@ -3773,67 +3762,58 @@ TEST_SUITE("WEVector") {
 // ------------------------------------------------------------------
 TEST_SUITE("_Internal") {
     TEST_CASE("updateScriptProperties writes from a JSON string") {
-        MathEnv  env;
-        env.engine.evaluate(
-            "var s = { scriptProperties: { brightness: 0.5, tag: 'old' } };\n"
-            "_Internal.updateScriptProperties(s, "
-            "'{\"brightness\":0.9,\"tag\":\"new\"}');\n");
-        CHECK(env.engine.evaluate("s.scriptProperties.brightness").toNumber()
-              == doctest::Approx(0.9));
-        CHECK(env.engine.evaluate("s.scriptProperties.tag").toString()
-              == QString("new"));
+        MathEnv env;
+        env.engine.evaluate("var s = { scriptProperties: { brightness: 0.5, tag: 'old' } };\n"
+                            "_Internal.updateScriptProperties(s, "
+                            "'{\"brightness\":0.9,\"tag\":\"new\"}');\n");
+        CHECK(env.engine.evaluate("s.scriptProperties.brightness").toNumber() ==
+              doctest::Approx(0.9));
+        CHECK(env.engine.evaluate("s.scriptProperties.tag").toString() == QString("new"));
     }
 
     TEST_CASE("updateScriptProperties accepts a parsed object too") {
-        MathEnv  env;
-        env.engine.evaluate(
-            "var s = { scriptProperties: { n: 1 } };\n"
-            "_Internal.updateScriptProperties(s, { n: 42 });\n");
+        MathEnv env;
+        env.engine.evaluate("var s = { scriptProperties: { n: 1 } };\n"
+                            "_Internal.updateScriptProperties(s, { n: 42 });\n");
         CHECK(env.engine.evaluate("s.scriptProperties.n").toInt() == 42);
     }
 
     TEST_CASE("updateScriptProperties rewraps Vec3 fields from string") {
-        MathEnv  env;
+        MathEnv env;
         env.engine.evaluate(
             "var s = { scriptProperties: { col: Vec3(0,0,0) } };\n"
             "_Internal.updateScriptProperties(s, '{\"col\":\"0.25 0.5 0.75\"}');\n");
         // Duck-typed Vec3 check — the test's closure Vec3 and production's
         // prototype Vec3 both produce {x:,y:,z:} shapes; the point is that
         // the string got parsed into component floats, not assigned raw.
-        CHECK(env.engine.evaluate("typeof s.scriptProperties.col").toString()
-              == QString("object"));
-        CHECK(env.engine.evaluate("s.scriptProperties.col.x").toNumber()
-              == doctest::Approx(0.25));
-        CHECK(env.engine.evaluate("s.scriptProperties.col.y").toNumber()
-              == doctest::Approx(0.5));
-        CHECK(env.engine.evaluate("s.scriptProperties.col.z").toNumber()
-              == doctest::Approx(0.75));
+        CHECK(env.engine.evaluate("typeof s.scriptProperties.col").toString() == QString("object"));
+        CHECK(env.engine.evaluate("s.scriptProperties.col.x").toNumber() == doctest::Approx(0.25));
+        CHECK(env.engine.evaluate("s.scriptProperties.col.y").toNumber() == doctest::Approx(0.5));
+        CHECK(env.engine.evaluate("s.scriptProperties.col.z").toNumber() == doctest::Approx(0.75));
     }
 
     TEST_CASE("updateScriptProperties ignores keys not present on script") {
-        MathEnv  env;
-        env.engine.evaluate(
-            "var s = { scriptProperties: { a: 1 } };\n"
-            "_Internal.updateScriptProperties(s, { a: 2, unknown: 99 });\n");
+        MathEnv env;
+        env.engine.evaluate("var s = { scriptProperties: { a: 1 } };\n"
+                            "_Internal.updateScriptProperties(s, { a: 2, unknown: 99 });\n");
         CHECK(env.engine.evaluate("s.scriptProperties.a").toInt() == 2);
         CHECK(env.engine.evaluate("'unknown' in s.scriptProperties").toBool() == false);
     }
 
     TEST_CASE("convertUserProperties unwraps .value for plain types") {
         MathEnv  env;
-        QJSValue r = env.engine.evaluate(
-            "_Internal.convertUserProperties('"
-            "{\"bright\":{\"type\":\"slider\",\"value\":0.7},"
-            "\"name\":{\"type\":\"text\",\"value\":\"hi\"}}')");
+        QJSValue r = env.engine.evaluate("_Internal.convertUserProperties('"
+                                         "{\"bright\":{\"type\":\"slider\",\"value\":0.7},"
+                                         "\"name\":{\"type\":\"text\",\"value\":\"hi\"}}')");
         CHECK(r.property("bright").toNumber() == doctest::Approx(0.7));
         CHECK(r.property("name").toString() == QString("hi"));
     }
 
     TEST_CASE("convertUserProperties wraps color type as Vec3") {
         MathEnv  env;
-        QJSValue r = env.engine.evaluate(
-            "_Internal.convertUserProperties('"
-            "{\"tint\":{\"type\":\"color\",\"value\":\"0.1 0.2 0.3\"}}')");
+        QJSValue r =
+            env.engine.evaluate("_Internal.convertUserProperties('"
+                                "{\"tint\":{\"type\":\"color\",\"value\":\"0.1 0.2 0.3\"}}')");
         CHECK(r.property("tint").property("x").toNumber() == doctest::Approx(0.1));
         CHECK(r.property("tint").property("y").toNumber() == doctest::Approx(0.2));
         CHECK(r.property("tint").property("z").toNumber() == doctest::Approx(0.3));
@@ -3841,21 +3821,19 @@ TEST_SUITE("_Internal") {
 
     TEST_CASE("convertUserProperties preserves usershortcut structure") {
         MathEnv  env;
-        QJSValue r = env.engine.evaluate(
-            "_Internal.convertUserProperties('"
-            "{\"k\":{\"type\":\"usershortcut\",\"isbound\":true,"
-            "\"commandtype\":\"media\",\"file\":\"x.mp3\"}}')");
+        QJSValue r = env.engine.evaluate("_Internal.convertUserProperties('"
+                                         "{\"k\":{\"type\":\"usershortcut\",\"isbound\":true,"
+                                         "\"commandtype\":\"media\",\"file\":\"x.mp3\"}}')");
         CHECK(r.property("k").property("isbound").toBool() == true);
         CHECK(r.property("k").property("commandtype").toString() == QString("media"));
         CHECK(r.property("k").property("file").toString() == QString("x.mp3"));
     }
 
     TEST_CASE("stringifyConfig honours toJSONString adapter") {
-        MathEnv  env;
-        env.engine.evaluate(
-            "var obj = { pos: { toJSONString: function() { return 'PX'; } },\n"
-            "             n:   42 };\n"
-            "var s = _Internal.stringifyConfig(obj);");
+        MathEnv env;
+        env.engine.evaluate("var obj = { pos: { toJSONString: function() { return 'PX'; } },\n"
+                            "             n:   42 };\n"
+                            "var s = _Internal.stringifyConfig(obj);");
         QJSValue s = env.engine.evaluate("s");
         CHECK(s.toString() == QString("{\"pos\":\"PX\",\"n\":42}"));
     }
@@ -3875,45 +3853,41 @@ TEST_SUITE("_applyLayerLiteral guard") {
         LayerEnv() {
             engine.evaluate(wek::qml_helper::kVecClassesJs);
             engine.evaluate(wek::qml_helper::kApplyLayerLiteralJs);
-            engine.evaluate(
-                "function _newLayer() {\n"
-                "  return { origin: Vec3(0,0,0), scale: Vec3(1,1,1),\n"
-                "           angles: Vec3(0,0,0), alpha: 1, color: Vec3(1,1,1),\n"
-                "           visible: false };\n"
-                "}\n");
+            engine.evaluate("function _newLayer() {\n"
+                            "  return { origin: Vec3(0,0,0), scale: Vec3(1,1,1),\n"
+                            "           angles: Vec3(0,0,0), alpha: 1, color: Vec3(1,1,1),\n"
+                            "           visible: false };\n"
+                            "}\n");
         }
     };
 
     TEST_CASE("string asset path doesn't throw and forces visible=true") {
         LayerEnv env;
-        QJSValue r = env.engine.evaluate(
-            "var L = _newLayer();\n"
-            "_applyLayerLiteral(L, 'models/bar.json');\n"
-            "L;\n");
+        QJSValue r = env.engine.evaluate("var L = _newLayer();\n"
+                                         "_applyLayerLiteral(L, 'models/bar.json');\n"
+                                         "L;\n");
         REQUIRE(! r.isError());
         CHECK(r.property("visible").toBool() == true);
     }
 
     TEST_CASE("asset descriptor with __asset is treated as opaque handle") {
         LayerEnv env;
-        QJSValue r = env.engine.evaluate(
-            "var L = _newLayer();\n"
-            "var asset = { __asset: 'models/bar.json' };\n"
-            "_applyLayerLiteral(L, asset);\n"
-            "L;\n");
+        QJSValue r = env.engine.evaluate("var L = _newLayer();\n"
+                                         "var asset = { __asset: 'models/bar.json' };\n"
+                                         "_applyLayerLiteral(L, asset);\n"
+                                         "L;\n");
         REQUIRE(! r.isError());
         CHECK(r.property("visible").toBool() == true);
     }
 
     TEST_CASE("object literal applies origin/scale/angles overrides") {
         LayerEnv env;
-        QJSValue r = env.engine.evaluate(
-            "var L = _newLayer();\n"
-            "_applyLayerLiteral(L, { origin: Vec3(10,20,30),\n"
-            "                         scale:  Vec3(2,3,4),\n"
-            "                         angles: Vec3(0,0,90),\n"
-            "                         visible: true });\n"
-            "L;\n");
+        QJSValue r = env.engine.evaluate("var L = _newLayer();\n"
+                                         "_applyLayerLiteral(L, { origin: Vec3(10,20,30),\n"
+                                         "                         scale:  Vec3(2,3,4),\n"
+                                         "                         angles: Vec3(0,0,90),\n"
+                                         "                         visible: true });\n"
+                                         "L;\n");
         REQUIRE(! r.isError());
         CHECK(r.property("origin").property("x").toNumber() == doctest::Approx(10));
         CHECK(r.property("origin").property("y").toNumber() == doctest::Approx(20));
@@ -3925,47 +3899,42 @@ TEST_SUITE("_applyLayerLiteral guard") {
 
     TEST_CASE("object literal honors visible:false") {
         LayerEnv env;
-        QJSValue r = env.engine.evaluate(
-            "var L = _newLayer();\n"
-            "_applyLayerLiteral(L, { visible: false });\n"
-            "L;\n");
+        QJSValue r = env.engine.evaluate("var L = _newLayer();\n"
+                                         "_applyLayerLiteral(L, { visible: false });\n"
+                                         "L;\n");
         REQUIRE(! r.isError());
         CHECK(r.property("visible").toBool() == false);
     }
 
     TEST_CASE("missing visible key defaults to true") {
         LayerEnv env;
-        QJSValue r = env.engine.evaluate(
-            "var L = _newLayer();\n"
-            "_applyLayerLiteral(L, { origin: Vec3(1,2,3) });\n"
-            "L;\n");
+        QJSValue r = env.engine.evaluate("var L = _newLayer();\n"
+                                         "_applyLayerLiteral(L, { origin: Vec3(1,2,3) });\n"
+                                         "L;\n");
         REQUIRE(! r.isError());
         CHECK(r.property("visible").toBool() == true);
     }
 
     TEST_CASE("alpha:0 is honored (uses 'in' check, not truthiness)") {
         LayerEnv env;
-        QJSValue r = env.engine.evaluate(
-            "var L = _newLayer();\n"
-            "_applyLayerLiteral(L, { alpha: 0 });\n"
-            "L;\n");
+        QJSValue r = env.engine.evaluate("var L = _newLayer();\n"
+                                         "_applyLayerLiteral(L, { alpha: 0 });\n"
+                                         "L;\n");
         REQUIRE(! r.isError());
         CHECK(r.property("alpha").toNumber() == doctest::Approx(0));
     }
 
     TEST_CASE("null/undefined asset just sets visible=true") {
         LayerEnv env;
-        QJSValue r1 = env.engine.evaluate(
-            "var L = _newLayer();\n"
-            "_applyLayerLiteral(L, null);\n"
-            "L;\n");
+        QJSValue r1 = env.engine.evaluate("var L = _newLayer();\n"
+                                          "_applyLayerLiteral(L, null);\n"
+                                          "L;\n");
         REQUIRE(! r1.isError());
         CHECK(r1.property("visible").toBool() == true);
 
-        QJSValue r2 = env.engine.evaluate(
-            "var L2 = _newLayer();\n"
-            "_applyLayerLiteral(L2, undefined);\n"
-            "L2;\n");
+        QJSValue r2 = env.engine.evaluate("var L2 = _newLayer();\n"
+                                          "_applyLayerLiteral(L2, undefined);\n"
+                                          "L2;\n");
         REQUIRE(! r2.isError());
         CHECK(r2.property("visible").toBool() == true);
     }
@@ -4224,8 +4193,7 @@ TEST_SUITE("SceneScript Globals") {
         ScriptEnv env;
         env.engine.evaluate("engine.frameCount = 125");
         CHECK(env.engine.evaluate("engine.frameCount % 60").toInt() == 5);
-        CHECK(env.engine.evaluate("engine.timeOfDay < 1.0 && engine.timeOfDay >= 0.0")
-                  .toBool());
+        CHECK(env.engine.evaluate("engine.timeOfDay < 1.0 && engine.timeOfDay >= 0.0").toBool());
     }
 
     // ---- Script identity (scriptId / scriptName / getScriptHash) --------
@@ -4236,15 +4204,13 @@ TEST_SUITE("SceneScript Globals") {
 
     TEST_CASE("engine.scriptId is a number") {
         ScriptEnv env;
-        CHECK(env.engine.evaluate("typeof engine.scriptId").toString()
-              == QString("number"));
+        CHECK(env.engine.evaluate("typeof engine.scriptId").toString() == QString("number"));
         CHECK(env.engine.evaluate("engine.scriptId").toInt() == 12345);
     }
 
     TEST_CASE("engine.scriptName is a string") {
         ScriptEnv env;
-        CHECK(env.engine.evaluate("engine.scriptName").toString()
-              == QString("scene"));
+        CHECK(env.engine.evaluate("engine.scriptName").toString() == QString("scene"));
     }
 
     TEST_CASE("engine.getScriptHash returns a non-empty string") {
@@ -4256,17 +4222,15 @@ TEST_SUITE("SceneScript Globals") {
 
     TEST_CASE("getScriptHash is stable across calls within a session") {
         ScriptEnv env;
-        CHECK(env.engine.evaluate("engine.getScriptHash() === engine.getScriptHash()")
-                  .toBool());
+        CHECK(env.engine.evaluate("engine.getScriptHash() === engine.getScriptHash()").toBool());
     }
 
     TEST_CASE("script identity can key a localStorage entry") {
         // Usage pattern: scripts build per-scene keys by appending
         // getScriptHash() so stale data from a different scene doesn't leak.
         ScriptEnv env;
-        env.engine.evaluate(
-            "var key = 'prefs_' + engine.getScriptHash();\n"
-            "var hashPart = key.substring(6);");
+        env.engine.evaluate("var key = 'prefs_' + engine.getScriptHash();\n"
+                            "var hashPart = key.substring(6);");
         CHECK(env.engine.evaluate("hashPart").toString() == QString("3039"));
     }
 
@@ -4278,22 +4242,20 @@ TEST_SUITE("SceneScript Globals") {
 
     TEST_CASE("engine.cursorWorldPosition is an alias of input.cursorWorldPosition") {
         ScriptEnv env;
-        env.engine.evaluate(
-            "input.cursorWorldPosition.x = 123;\n"
-            "input.cursorWorldPosition.y = 456;");
-        CHECK(env.engine.evaluate("engine.cursorWorldPosition.x").toNumber()
-              == doctest::Approx(123));
-        CHECK(env.engine.evaluate("engine.cursorWorldPosition.y").toNumber()
-              == doctest::Approx(456));
+        env.engine.evaluate("input.cursorWorldPosition.x = 123;\n"
+                            "input.cursorWorldPosition.y = 456;");
+        CHECK(env.engine.evaluate("engine.cursorWorldPosition.x").toNumber() ==
+              doctest::Approx(123));
+        CHECK(env.engine.evaluate("engine.cursorWorldPosition.y").toNumber() ==
+              doctest::Approx(456));
     }
 
     TEST_CASE("engine.cursorScreenPosition is an alias of input.cursorScreenPosition") {
         ScriptEnv env;
-        env.engine.evaluate(
-            "input.cursorScreenPosition.x = 10;\n"
-            "input.cursorScreenPosition.y = 20;");
-        CHECK(env.engine.evaluate("engine.cursorScreenPosition.x").toNumber()
-              == doctest::Approx(10));
+        env.engine.evaluate("input.cursorScreenPosition.x = 10;\n"
+                            "input.cursorScreenPosition.y = 20;");
+        CHECK(env.engine.evaluate("engine.cursorScreenPosition.x").toNumber() ==
+              doctest::Approx(10));
     }
 
     TEST_CASE("engine.cursorLeftDown reads through to input") {
@@ -4308,7 +4270,7 @@ TEST_SUITE("SceneScript Globals") {
         // Place cursor far outside any layer bounds.
         ScriptEnv env;
         env.engine.evaluate(
-            "thisScene.getLayer('bg');\n"  // materialise proxy so it enters _layerList
+            "thisScene.getLayer('bg');\n" // materialise proxy so it enters _layerList
             "input.cursorWorldPosition.x = 99999;\n"
             "input.cursorWorldPosition.y = 99999;");
         CHECK(env.engine.evaluate("engine.cursorHitTest() === null").toBool());
@@ -4318,10 +4280,9 @@ TEST_SUITE("SceneScript Globals") {
         // bg is centered at (100,200) with size 1920x1080 so a cursor at
         // (100,200) is dead-center inside the AABB.
         ScriptEnv env;
-        env.engine.evaluate(
-            "thisScene.getLayer('bg');\n"
-            "input.cursorWorldPosition.x = 100;\n"
-            "input.cursorWorldPosition.y = 200;");
+        env.engine.evaluate("thisScene.getLayer('bg');\n"
+                            "input.cursorWorldPosition.x = 100;\n"
+                            "input.cursorWorldPosition.y = 200;");
         QJSValue hit = env.engine.evaluate("engine.cursorHitTest()");
         REQUIRE(hit.isObject());
         CHECK(hit.property("name").toString() == QString("bg"));
@@ -4331,10 +4292,9 @@ TEST_SUITE("SceneScript Globals") {
         // fg has v:false in the fixture — shouldn't be selected even with
         // cursor inside its AABB.
         ScriptEnv env;
-        env.engine.evaluate(
-            "thisScene.getLayer('fg');\n"
-            "input.cursorWorldPosition.x = 0;\n"
-            "input.cursorWorldPosition.y = 0;");
+        env.engine.evaluate("thisScene.getLayer('fg');\n"
+                            "input.cursorWorldPosition.x = 0;\n"
+                            "input.cursorWorldPosition.y = 0;");
         CHECK(env.engine.evaluate("engine.cursorHitTest() === null").toBool());
     }
 
@@ -4622,7 +4582,7 @@ TEST_SUITE("Layer Proxy") {
         ScriptEnv env;
         QJSValue  r = env.engine.evaluate(
             "var o = thisScene.getLayer('bg').origin;\n"
-             "typeof o.subtract + ',' + typeof o.lengthSqr + ',' + typeof o.length;\n");
+            "typeof o.subtract + ',' + typeof o.lengthSqr + ',' + typeof o.length;\n");
         CHECK(r.toString() == "function,function,function");
     }
 
@@ -4682,12 +4642,11 @@ TEST_SUITE("Layer Proxy") {
     TEST_CASE("origin setter — same Vec3 assigned to multiple layers yields independent state") {
         // Direct reproduction of the visualizer's per-bar update pattern.
         ScriptEnv env;
-        env.engine.evaluate(
-            "var l1 = thisScene.getLayer('bg');\n"
-            "var l2 = thisScene.getLayer('fg');\n"
-            "var origin = Vec3(0, 0, 0);\n"
-            "origin.x = 30; l1.origin = origin;\n"
-            "origin.x = 60; l2.origin = origin;\n");
+        env.engine.evaluate("var l1 = thisScene.getLayer('bg');\n"
+                            "var l2 = thisScene.getLayer('fg');\n"
+                            "var origin = Vec3(0, 0, 0);\n"
+                            "origin.x = 30; l1.origin = origin;\n"
+                            "origin.x = 60; l2.origin = origin;\n");
         CHECK(env.engine.evaluate("thisScene.getLayer('bg').origin.x").toNumber() ==
               doctest::Approx(30));
         CHECK(env.engine.evaluate("thisScene.getLayer('fg').origin.x").toNumber() ==
@@ -4876,20 +4835,19 @@ TEST_SUITE("Layer Proxy") {
         // Without copy-on-set on pool slots, all 64 bars share one Vec3 ref
         // and pile up at the last loop iteration.
         ScriptEnv env;
-        env.engine.evaluate(
-            "_layerInitStates['__pool_bar_0'] = { o: [0,0,0], s: [1,1,1],\n"
-            "  a: [0,0,0], sz: [4,4], v: false };\n"
-            "_layerInitStates['__pool_bar_1'] = { o: [0,0,0], s: [1,1,1],\n"
-            "  a: [0,0,0], sz: [4,4], v: false };\n"
-            "_layerInitStates['__pool_bar_2'] = { o: [0,0,0], s: [1,1,1],\n"
-            "  a: [0,0,0], sz: [4,4], v: false };\n"
-            "var b0 = thisScene.getLayer('__pool_bar_0');\n"
-            "var b1 = thisScene.getLayer('__pool_bar_1');\n"
-            "var b2 = thisScene.getLayer('__pool_bar_2');\n"
-            "var origin = Vec3(0, 100, 0);\n"
-            "origin.x = 30; b0.origin = origin;\n"
-            "origin.x = 60; b1.origin = origin;\n"
-            "origin.x = 90; b2.origin = origin;\n");
+        env.engine.evaluate("_layerInitStates['__pool_bar_0'] = { o: [0,0,0], s: [1,1,1],\n"
+                            "  a: [0,0,0], sz: [4,4], v: false };\n"
+                            "_layerInitStates['__pool_bar_1'] = { o: [0,0,0], s: [1,1,1],\n"
+                            "  a: [0,0,0], sz: [4,4], v: false };\n"
+                            "_layerInitStates['__pool_bar_2'] = { o: [0,0,0], s: [1,1,1],\n"
+                            "  a: [0,0,0], sz: [4,4], v: false };\n"
+                            "var b0 = thisScene.getLayer('__pool_bar_0');\n"
+                            "var b1 = thisScene.getLayer('__pool_bar_1');\n"
+                            "var b2 = thisScene.getLayer('__pool_bar_2');\n"
+                            "var origin = Vec3(0, 100, 0);\n"
+                            "origin.x = 30; b0.origin = origin;\n"
+                            "origin.x = 60; b1.origin = origin;\n"
+                            "origin.x = 90; b2.origin = origin;\n");
         CHECK(env.engine.evaluate("thisScene.getLayer('__pool_bar_0').origin.x").toNumber() ==
               doctest::Approx(30));
         CHECK(env.engine.evaluate("thisScene.getLayer('__pool_bar_1').origin.x").toNumber() ==
@@ -4900,17 +4858,16 @@ TEST_SUITE("Layer Proxy") {
 
     TEST_CASE("pool layer scale/angles also copy on assign") {
         ScriptEnv env;
-        env.engine.evaluate(
-            "_layerInitStates['__pool_z_0'] = { o: [0,0,0], s: [1,1,1],\n"
-            "  a: [0,0,0], sz: [4,4], v: false };\n"
-            "_layerInitStates['__pool_z_1'] = { o: [0,0,0], s: [1,1,1],\n"
-            "  a: [0,0,0], sz: [4,4], v: false };\n"
-            "var z0 = thisScene.getLayer('__pool_z_0');\n"
-            "var z1 = thisScene.getLayer('__pool_z_1');\n"
-            "var s = Vec3(2, 3, 4);\n"
-            "z0.scale = s;\n"
-            "s.y = 99;\n"
-            "z1.scale = s;\n");
+        env.engine.evaluate("_layerInitStates['__pool_z_0'] = { o: [0,0,0], s: [1,1,1],\n"
+                            "  a: [0,0,0], sz: [4,4], v: false };\n"
+                            "_layerInitStates['__pool_z_1'] = { o: [0,0,0], s: [1,1,1],\n"
+                            "  a: [0,0,0], sz: [4,4], v: false };\n"
+                            "var z0 = thisScene.getLayer('__pool_z_0');\n"
+                            "var z1 = thisScene.getLayer('__pool_z_1');\n"
+                            "var s = Vec3(2, 3, 4);\n"
+                            "z0.scale = s;\n"
+                            "s.y = 99;\n"
+                            "z1.scale = s;\n");
         CHECK(env.engine.evaluate("thisScene.getLayer('__pool_z_0').scale.y").toNumber() ==
               doctest::Approx(3));
         CHECK(env.engine.evaluate("thisScene.getLayer('__pool_z_1').scale.y").toNumber() ==
@@ -5556,8 +5513,7 @@ TEST_SUITE("Layer Proxy") {
 
     TEST_CASE("getLayerByID returns same proxy as getLayer(name) (cached)") {
         ScriptEnv env;
-        CHECK(env.engine.evaluate(
-                     "thisScene.getLayerByID(11) === thisScene.getLayer('fg')")
+        CHECK(env.engine.evaluate("thisScene.getLayerByID(11) === thisScene.getLayer('fg')")
                   .toBool());
     }
 
@@ -5574,8 +5530,7 @@ TEST_SUITE("Layer Proxy") {
 
     TEST_CASE("getLayerByID then getLayerIndex round-trips") {
         ScriptEnv env;
-        CHECK(env.engine.evaluate(
-                     "thisScene.getLayerIndex(thisScene.getLayerByID(7).name) === 7")
+        CHECK(env.engine.evaluate("thisScene.getLayerIndex(thisScene.getLayerByID(7).name) === 7")
                   .toBool());
     }
 
@@ -5598,21 +5553,19 @@ TEST_SUITE("Layer Proxy") {
     TEST_CASE("isObjectValid survives re-validation (create/destroy cycle)") {
         // Production createLayer resets _destroyed on pool re-use.  Simulate.
         ScriptEnv env;
-        env.engine.evaluate(
-            "var L = thisScene.getLayer('bg');\n"
-            "L._destroyed = true;\n"
-            "var stale = L.isObjectValid();\n"
-            "L._destroyed = false;\n"
-            "var revived = L.isObjectValid();");
+        env.engine.evaluate("var L = thisScene.getLayer('bg');\n"
+                            "L._destroyed = true;\n"
+                            "var stale = L.isObjectValid();\n"
+                            "L._destroyed = false;\n"
+                            "var revived = L.isObjectValid();");
         CHECK_FALSE(env.engine.evaluate("stale").toBool());
         CHECK(env.engine.evaluate("revived").toBool());
     }
 
     TEST_CASE("isObjectValid is a function (callable shape)") {
         ScriptEnv env;
-        CHECK(env.engine.evaluate("typeof thisScene.getLayer('bg').isObjectValid")
-                  .toString()
-              == QString("function"));
+        CHECK(env.engine.evaluate("typeof thisScene.getLayer('bg').isObjectValid").toString() ==
+              QString("function"));
     }
 
     // ---- getInitialLayerConfig ------------------------------------------
@@ -5623,7 +5576,7 @@ TEST_SUITE("Layer Proxy") {
     TEST_CASE("getInitialLayerConfig returns origin/scale/angles from init") {
         ScriptEnv env;
         // fixture's bg has o=[100,200,0], s=[1,1,1], a=[0,0,45]
-        QJSValue  c = env.engine.evaluate("thisScene.getLayer('bg').getInitialLayerConfig()");
+        QJSValue c = env.engine.evaluate("thisScene.getLayer('bg').getInitialLayerConfig()");
         CHECK(c.property("origin").property("x").toNumber() == doctest::Approx(100));
         CHECK(c.property("origin").property("y").toNumber() == doctest::Approx(200));
         CHECK(c.property("angles").property("z").toNumber() == doctest::Approx(45));
@@ -5646,10 +5599,9 @@ TEST_SUITE("Layer Proxy") {
         // (origin/scale/angles are fresh Vec3s; the snapshot object itself
         // is a new object every call).
         ScriptEnv env;
-        env.engine.evaluate(
-            "var L = thisScene.getLayer('bg');\n"
-            "var snap = L.getInitialLayerConfig();\n"
-            "L.origin = Vec3(999, 999, 999);");
+        env.engine.evaluate("var L = thisScene.getLayer('bg');\n"
+                            "var snap = L.getInitialLayerConfig();\n"
+                            "L.origin = Vec3(999, 999, 999);");
         QJSValue v = env.engine.evaluate("snap.origin.x");
         // The snapshot's origin was 100 (from fixture), mutating layer.origin
         // must not retroactively change snap.origin.
@@ -5824,11 +5776,10 @@ TEST_SUITE("Scene Event Bus") {
 
     TEST_CASE("applyGeneralSettings is independent of applyUserProperties") {
         ScriptEnv env;
-        env.engine.evaluate(
-            "var userCalls = 0;"
-            "var genCalls  = 0;"
-            "scene.on('applyUserProperties', function() { userCalls++; });"
-            "scene.on('applyGeneralSettings', function() { genCalls++; });");
+        env.engine.evaluate("var userCalls = 0;"
+                            "var genCalls  = 0;"
+                            "scene.on('applyUserProperties', function() { userCalls++; });"
+                            "scene.on('applyGeneralSettings', function() { genCalls++; });");
         env.engine.evaluate("_fireSceneEvent('applyGeneralSettings', {})");
         CHECK(env.engine.evaluate("userCalls").toInt() == 0);
         CHECK(env.engine.evaluate("genCalls").toInt() == 1);
@@ -5857,8 +5808,8 @@ TEST_SUITE("Dirty Layer Collection") {
         //  text, cmds, efx].  One dirty layer -> length 17.  flags carries the
         // F_ORIGIN bit (1).
         CHECK(r.property("length").toInt() == 17);
-        CHECK(r.property(0).toInt() == 7);       // bg's resolved id
-        CHECK((r.property(1).toInt() & 1) != 0); // F_ORIGIN
+        CHECK(r.property(0).toInt() == 7);                       // bg's resolved id
+        CHECK((r.property(1).toInt() & 1) != 0);                 // F_ORIGIN
         CHECK(r.property(2).toNumber() == doctest::Approx(1.0)); // ox
         CHECK(r.property(3).toNumber() == doctest::Approx(2.0)); // oy
         CHECK(r.property(4).toNumber() == doctest::Approx(3.0)); // oz
@@ -6235,9 +6186,9 @@ TEST_SUITE("Script Compilation") {
     TEST_CASE("exports.update extracted from text IIFE") {
         ScriptEnv env;
         QString   script = QString("%1  exports.update = function(v){ return v + '!'; };\n%2")
-                             .arg(TEXT_IIFE_PRE)
-                             .arg(TEXT_IIFE_POST);
-        QJSValue r = env.engine.evaluate(script);
+                               .arg(TEXT_IIFE_PRE)
+                               .arg(TEXT_IIFE_POST);
+        QJSValue  r      = env.engine.evaluate(script);
         CHECK(r.property("update").isCallable());
         CHECK(r.property("update").call({ QJSValue("hi") }).toString() == "hi!");
     }
@@ -6245,9 +6196,9 @@ TEST_SUITE("Script Compilation") {
     TEST_CASE("bare function update extracted") {
         ScriptEnv env;
         QString   script = QString("%1  function update(v){ return v + '?'; }\n%2")
-                             .arg(TEXT_IIFE_PRE)
-                             .arg(TEXT_IIFE_POST);
-        QJSValue r = env.engine.evaluate(script);
+                               .arg(TEXT_IIFE_PRE)
+                               .arg(TEXT_IIFE_POST);
+        QJSValue  r      = env.engine.evaluate(script);
         CHECK(r.property("update").isCallable());
         CHECK(r.property("update").call({ QJSValue("hi") }).toString() == "hi?");
     }
@@ -6263,9 +6214,9 @@ TEST_SUITE("Script Compilation") {
         ScriptEnv env;
         QString   script = QString("%1  exports.init = function(v){ return 'init'; };\n"
                                    "  exports.update = function(v){ return v; };\n%2")
-                             .arg(TEXT_IIFE_PRE)
-                             .arg(TEXT_IIFE_POST);
-        QJSValue r = env.engine.evaluate(script);
+                               .arg(TEXT_IIFE_PRE)
+                               .arg(TEXT_IIFE_POST);
+        QJSValue  r      = env.engine.evaluate(script);
         CHECK(r.property("init").isCallable());
         CHECK(r.property("update").isCallable());
     }
@@ -6278,9 +6229,9 @@ TEST_SUITE("Script Compilation") {
         ScriptEnv env;
         QString   script = QString("%1  exports.update = function(v){ return v; };\n"
                                    "  exports.applyUserProperties = function(p){};\n%2")
-                             .arg(TEXT_IIFE_PRE)
-                             .arg(TEXT_IIFE_POST);
-        QJSValue r = env.engine.evaluate(script);
+                               .arg(TEXT_IIFE_PRE)
+                               .arg(TEXT_IIFE_POST);
+        QJSValue  r      = env.engine.evaluate(script);
         CHECK(r.property("update").isCallable());
         CHECK(r.property("applyUserProperties").isCallable());
     }
@@ -6289,9 +6240,9 @@ TEST_SUITE("Script Compilation") {
         ScriptEnv env;
         QString   script = QString("%1  function update(v){ return v; }\n"
                                    "  function applyUserProperties(p){}\n%2")
-                             .arg(TEXT_IIFE_PRE)
-                             .arg(TEXT_IIFE_POST);
-        QJSValue r = env.engine.evaluate(script);
+                               .arg(TEXT_IIFE_PRE)
+                               .arg(TEXT_IIFE_POST);
+        QJSValue  r      = env.engine.evaluate(script);
         CHECK(r.property("applyUserProperties").isCallable());
     }
 
@@ -6317,8 +6268,8 @@ TEST_SUITE("Script Compilation") {
                                    "  exports.mediaTimelineChanged = function(e){};\n"
                                    "  exports.mediaStatusChanged = function(e){};\n"
                                    "%1")
-                             .arg(PROP_IIFE_POST);
-        QJSValue r = env.engine.evaluate(script);
+                               .arg(PROP_IIFE_POST);
+        QJSValue  r      = env.engine.evaluate(script);
         CHECK(r.property("update").isCallable());
         CHECK(r.property("init").isCallable());
         CHECK(r.property("cursorClick").isCallable());
@@ -6344,8 +6295,8 @@ TEST_SUITE("Script Compilation") {
                                    "  var exports = {};\n"
                                    "  exports.update = function(v){ throw new Error('boom'); };\n"
                                    "%1")
-                             .arg(PROP_IIFE_POST);
-        QJSValue r = env.engine.evaluate(script);
+                               .arg(PROP_IIFE_POST);
+        QJSValue  r      = env.engine.evaluate(script);
         CHECK(r.property("update").isCallable());
         // Should return the input value (42) instead of throwing
         QJSValue result = r.property("update").call({ QJSValue(42) });
@@ -6354,14 +6305,14 @@ TEST_SUITE("Script Compilation") {
 
     TEST_CASE("property IIFE init wrapped in try-catch") {
         ScriptEnv env;
-        QString   script = QString("(function() {\n"
-                                   "  'use strict';\n"
-                                   "  var exports = {};\n"
-                                   "  exports.init = function(v){ throw new Error('init boom'); };\n"
-                                   "  exports.update = function(v){ return v; };\n"
-                                   "%1")
-                             .arg(PROP_IIFE_POST);
-        QJSValue r = env.engine.evaluate(script);
+        QString  script = QString("(function() {\n"
+                                  "  'use strict';\n"
+                                  "  var exports = {};\n"
+                                  "  exports.init = function(v){ throw new Error('init boom'); };\n"
+                                  "  exports.update = function(v){ return v; };\n"
+                                  "%1")
+                              .arg(PROP_IIFE_POST);
+        QJSValue r      = env.engine.evaluate(script);
         CHECK(r.property("init").isCallable());
         // Should not propagate the error
         QJSValue result = r.property("init").call({ QJSValue(0) });
@@ -6782,8 +6733,8 @@ TEST_SUITE("Script Compilation") {
                                    "    _captured = props.speed;\n"
                                    "  };\n"
                                    "%1")
-                             .arg(PROP_IIFE_POST);
-        QJSValue r = env.engine.evaluate(script);
+                               .arg(PROP_IIFE_POST);
+        QJSValue  r      = env.engine.evaluate(script);
         CHECK(r.property("applyUserProperties").isCallable());
         // Simulate property update
         r.property("applyUserProperties").call({ env.engine.evaluate("({speed: 42})") });
@@ -6802,8 +6753,8 @@ TEST_SUITE("Script Compilation") {
                                    "    _captured = props.theme;\n"
                                    "  }\n"
                                    "%1")
-                             .arg(PROP_IIFE_POST);
-        QJSValue r = env.engine.evaluate(script);
+                               .arg(PROP_IIFE_POST);
+        QJSValue  r      = env.engine.evaluate(script);
         CHECK(r.property("applyUserProperties").isCallable());
         r.property("applyUserProperties").call({ env.engine.evaluate("({theme: 'dark'})") });
         CHECK(r.property("update").call({ QJSValue(0) }).toString() == "dark");
@@ -6816,24 +6767,24 @@ TEST_SUITE("Script Compilation") {
                                    "  var exports = {};\n"
                                    "  exports.update = function(v){ return v; };\n"
                                    "%1")
-                             .arg(PROP_IIFE_POST);
-        QJSValue r = env.engine.evaluate(script);
+                               .arg(PROP_IIFE_POST);
+        QJSValue  r      = env.engine.evaluate(script);
         CHECK_FALSE(r.property("applyUserProperties").isCallable());
     }
 
     TEST_CASE("destroy extracted from exports") {
         ScriptEnv env;
         env.engine.evaluate("var _destroyCalled = false;");
-        QString script = QString("(function() {\n"
-                                 "  'use strict';\n"
-                                 "  var exports = {};\n"
-                                 "  exports.update = function(v){ return v; };\n"
-                                 "  exports.destroy = function(){\n"
-                                 "    _destroyCalled = true;\n"
-                                 "  };\n"
-                                 "%1")
-                             .arg(PROP_IIFE_POST);
-        QJSValue r = env.engine.evaluate(script);
+        QString  script = QString("(function() {\n"
+                                  "  'use strict';\n"
+                                  "  var exports = {};\n"
+                                  "  exports.update = function(v){ return v; };\n"
+                                  "  exports.destroy = function(){\n"
+                                  "    _destroyCalled = true;\n"
+                                  "  };\n"
+                                  "%1")
+                              .arg(PROP_IIFE_POST);
+        QJSValue r      = env.engine.evaluate(script);
         CHECK(r.property("destroy").isCallable());
         r.property("destroy").call({});
         CHECK(env.engine.evaluate("_destroyCalled").toBool());
@@ -6842,14 +6793,14 @@ TEST_SUITE("Script Compilation") {
     TEST_CASE("destroy bare function form") {
         ScriptEnv env;
         env.engine.evaluate("var _destroyCount = 0;");
-        QString script = QString("(function() {\n"
-                                 "  'use strict';\n"
-                                 "  var exports = {};\n"
-                                 "  exports.update = function(v){ return v; };\n"
-                                 "  function destroy() { _destroyCount++; }\n"
-                                 "%1")
-                             .arg(PROP_IIFE_POST);
-        QJSValue r = env.engine.evaluate(script);
+        QString  script = QString("(function() {\n"
+                                  "  'use strict';\n"
+                                  "  var exports = {};\n"
+                                  "  exports.update = function(v){ return v; };\n"
+                                  "  function destroy() { _destroyCount++; }\n"
+                                  "%1")
+                              .arg(PROP_IIFE_POST);
+        QJSValue r      = env.engine.evaluate(script);
         CHECK(r.property("destroy").isCallable());
         r.property("destroy").call({});
         r.property("destroy").call({});
@@ -6863,24 +6814,24 @@ TEST_SUITE("Script Compilation") {
                                    "  var exports = {};\n"
                                    "  exports.update = function(v){ return v; };\n"
                                    "%1")
-                             .arg(PROP_IIFE_POST);
-        QJSValue r = env.engine.evaluate(script);
+                               .arg(PROP_IIFE_POST);
+        QJSValue  r      = env.engine.evaluate(script);
         CHECK_FALSE(r.property("destroy").isCallable());
     }
 
     TEST_CASE("resizeScreen extracted from exports") {
         ScriptEnv env;
         env.engine.evaluate("var _resizeW = 0; var _resizeH = 0;");
-        QString script = QString("(function() {\n"
-                                 "  'use strict';\n"
-                                 "  var exports = {};\n"
-                                 "  exports.update = function(v){ return v; };\n"
-                                 "  exports.resizeScreen = function(w, h){\n"
-                                 "    _resizeW = w; _resizeH = h;\n"
-                                 "  };\n"
-                                 "%1")
-                             .arg(PROP_IIFE_POST);
-        QJSValue r = env.engine.evaluate(script);
+        QString  script = QString("(function() {\n"
+                                  "  'use strict';\n"
+                                  "  var exports = {};\n"
+                                  "  exports.update = function(v){ return v; };\n"
+                                  "  exports.resizeScreen = function(w, h){\n"
+                                  "    _resizeW = w; _resizeH = h;\n"
+                                  "  };\n"
+                                  "%1")
+                              .arg(PROP_IIFE_POST);
+        QJSValue r      = env.engine.evaluate(script);
         CHECK(r.property("resizeScreen").isCallable());
         r.property("resizeScreen").call({ QJSValue(2560), QJSValue(1440) });
         CHECK(env.engine.evaluate("_resizeW").toInt() == 2560);
@@ -6890,14 +6841,14 @@ TEST_SUITE("Script Compilation") {
     TEST_CASE("resizeScreen bare function form") {
         ScriptEnv env;
         env.engine.evaluate("var _resizeArea = 0;");
-        QString script = QString("(function() {\n"
-                                 "  'use strict';\n"
-                                 "  var exports = {};\n"
-                                 "  exports.update = function(v){ return v; };\n"
-                                 "  function resizeScreen(w, h) { _resizeArea = w * h; }\n"
-                                 "%1")
-                             .arg(PROP_IIFE_POST);
-        QJSValue r = env.engine.evaluate(script);
+        QString  script = QString("(function() {\n"
+                                  "  'use strict';\n"
+                                  "  var exports = {};\n"
+                                  "  exports.update = function(v){ return v; };\n"
+                                  "  function resizeScreen(w, h) { _resizeArea = w * h; }\n"
+                                  "%1")
+                              .arg(PROP_IIFE_POST);
+        QJSValue r      = env.engine.evaluate(script);
         CHECK(r.property("resizeScreen").isCallable());
         r.property("resizeScreen").call({ QJSValue(1920), QJSValue(1080) });
         CHECK(env.engine.evaluate("_resizeArea").toInt() == 1920 * 1080);
@@ -6910,8 +6861,8 @@ TEST_SUITE("Script Compilation") {
                                    "  var exports = {};\n"
                                    "  exports.update = function(v){ return v; };\n"
                                    "%1")
-                             .arg(PROP_IIFE_POST);
-        QJSValue r = env.engine.evaluate(script);
+                               .arg(PROP_IIFE_POST);
+        QJSValue  r      = env.engine.evaluate(script);
         CHECK_FALSE(r.property("resizeScreen").isCallable());
     }
 
@@ -6922,8 +6873,8 @@ TEST_SUITE("Script Compilation") {
                                    "  var exports = {};\n"
                                    "  exports.applyUserProperties = function(p){};\n"
                                    "%1")
-                             .arg(PROP_IIFE_POST);
-        QJSValue r = env.engine.evaluate(script);
+                               .arg(PROP_IIFE_POST);
+        QJSValue  r      = env.engine.evaluate(script);
         // Should not be null/undefined — script has a callable handler
         CHECK_FALSE(r.isNull());
         CHECK_FALSE(r.isUndefined());
@@ -6940,8 +6891,8 @@ TEST_SUITE("Script Compilation") {
                                    "  var exports = {};\n"
                                    "  exports.destroy = function(){};\n"
                                    "%1")
-                             .arg(PROP_IIFE_POST);
-        QJSValue r = env.engine.evaluate(script);
+                               .arg(PROP_IIFE_POST);
+        QJSValue  r      = env.engine.evaluate(script);
         CHECK_FALSE(r.isNull());
         CHECK(r.property("destroy").isCallable());
     }
@@ -6988,18 +6939,18 @@ TEST_SUITE("Script Compilation") {
     TEST_CASE("mediaThumbnailChanged receives Vec3 colors") {
         ScriptEnv env;
         env.engine.evaluate("var _hasThumbnail = false; var _primaryR = 0;");
-        QString script = QString("(function() {\n"
-                                 "  'use strict';\n"
-                                 "  var exports = {};\n"
-                                 "  exports.update = function(v){ return v; };\n"
-                                 "  exports.mediaThumbnailChanged = function(e){\n"
-                                 "    _hasThumbnail = e.hasThumbnail;\n"
-                                 "    _primaryR = e.primaryColor.r;\n"
-                                 "  };\n"
-                                 "%1")
-                             .arg(PROP_IIFE_POST);
-        QJSValue r     = env.engine.evaluate(script);
-        QJSValue event = env.engine.newObject();
+        QString  script = QString("(function() {\n"
+                                  "  'use strict';\n"
+                                  "  var exports = {};\n"
+                                  "  exports.update = function(v){ return v; };\n"
+                                  "  exports.mediaThumbnailChanged = function(e){\n"
+                                  "    _hasThumbnail = e.hasThumbnail;\n"
+                                  "    _primaryR = e.primaryColor.r;\n"
+                                  "  };\n"
+                                  "%1")
+                              .arg(PROP_IIFE_POST);
+        QJSValue r      = env.engine.evaluate(script);
+        QJSValue event  = env.engine.newObject();
         event.setProperty("hasThumbnail", true);
         QJSValue vec3Fn = env.engine.globalObject().property("Vec3");
         event.setProperty("primaryColor",
@@ -7054,8 +7005,8 @@ TEST_SUITE("Script Compilation") {
                                    "  var exports = {};\n"
                                    "  exports.update = function(v){ return v; };\n"
                                    "%1")
-                             .arg(PROP_IIFE_POST);
-        QJSValue r = env.engine.evaluate(script);
+                               .arg(PROP_IIFE_POST);
+        QJSValue  r      = env.engine.evaluate(script);
         CHECK_FALSE(r.property("mediaPlaybackChanged").isCallable());
         CHECK_FALSE(r.property("mediaPropertiesChanged").isCallable());
         CHECK_FALSE(r.property("mediaThumbnailChanged").isCallable());
@@ -7938,29 +7889,29 @@ TEST_SUITE("Scene Camera") {
 
     TEST_CASE("getCameraTransforms returns view + projection Mat4s") {
         ScenePropertyEnv env;
-        QJSValue t = env.engine.evaluate("thisScene.getCameraTransforms()");
+        QJSValue         t = env.engine.evaluate("thisScene.getCameraTransforms()");
         REQUIRE(t.isObject());
         CHECK(t.property("view").property("m").property(15).toNumber() == doctest::Approx(1));
         // Projection w = 0 (perspective), w-row receives -1 at m[11]
-        CHECK(t.property("projection").property("m").property(11).toNumber() == doctest::Approx(-1));
+        CHECK(t.property("projection").property("m").property(11).toNumber() ==
+              doctest::Approx(-1));
     }
 
     TEST_CASE("getCameraTransforms.view reflects current eye position") {
         ScenePropertyEnv env;
-        env.engine.evaluate(
-            "thisScene.cameraEye    = { x: 10, y: 0,  z: 5 };\n"
-            "thisScene.cameraCenter = { x: 0,  y: 0,  z: 0 };\n"
-            "thisScene.cameraUp     = { x: 0,  y: 1,  z: 0 };\n");
+        env.engine.evaluate("thisScene.cameraEye    = { x: 10, y: 0,  z: 5 };\n"
+                            "thisScene.cameraCenter = { x: 0,  y: 0,  z: 0 };\n"
+                            "thisScene.cameraUp     = { x: 0,  y: 1,  z: 0 };\n");
         QJSValue t = env.engine.evaluate("thisScene.getCameraTransforms()");
         // view * eye_world ≈ 0 — translation encodes -R*eye in view space.
         // With eye at (10,0,5) looking at origin, forward = -eye/|eye|.
         // The view matrix's bottom-row translation (m[12..14]) should be
         // -(right.eye, up.eye, -fwd.eye).  Sanity: length(translation) roughly
         // matches eye distance from center.
-        double tx = t.property("view").property("m").property(12).toNumber();
-        double ty = t.property("view").property("m").property(13).toNumber();
-        double tz = t.property("view").property("m").property(14).toNumber();
-        double len = std::sqrt(tx*tx + ty*ty + tz*tz);
+        double tx  = t.property("view").property("m").property(12).toNumber();
+        double ty  = t.property("view").property("m").property(13).toNumber();
+        double tz  = t.property("view").property("m").property(14).toNumber();
+        double len = std::sqrt(tx * tx + ty * ty + tz * tz);
         CHECK(len == doctest::Approx(std::sqrt(125.0)).epsilon(0.02));
     }
 
@@ -7968,7 +7919,7 @@ TEST_SUITE("Scene Camera") {
         ScenePropertyEnv env;
         // canvasSize x=1920, y=1080 → aspect ≈ 16/9. proj.m[0] = f/aspect,
         // proj.m[5] = f. Ratio m[5]/m[0] should equal aspect.
-        QJSValue t = env.engine.evaluate("thisScene.getCameraTransforms().projection.m");
+        QJSValue t  = env.engine.evaluate("thisScene.getCameraTransforms().projection.m");
         double   m0 = t.property(0).toNumber();
         double   m5 = t.property(5).toNumber();
         CHECK((m5 / m0) == doctest::Approx(1920.0 / 1080.0).epsilon(1e-6));
@@ -7976,8 +7927,7 @@ TEST_SUITE("Scene Camera") {
 
     TEST_CASE("setCameraTransforms writes eye through high-level field") {
         ScenePropertyEnv env;
-        env.engine.evaluate(
-            "thisScene.setCameraTransforms({ eye: { x: 100, y: 200, z: 300 } });");
+        env.engine.evaluate("thisScene.setCameraTransforms({ eye: { x: 100, y: 200, z: 300 } });");
         CHECK(env.engine.evaluate("thisScene.cameraEye.x").toNumber() == doctest::Approx(100));
         CHECK(env.engine.evaluate("thisScene.cameraEye.z").toNumber() == doctest::Approx(300));
         // Dirty flag flipped so the render path picks up the change.
@@ -7987,10 +7937,9 @@ TEST_SUITE("Scene Camera") {
 
     TEST_CASE("setCameraTransforms with .view decomposes translation to eye") {
         ScenePropertyEnv env;
-        env.engine.evaluate(
-            "var v = new Mat4();\n"
-            "v.m[12] = -7; v.m[13] = -8; v.m[14] = 9;\n"
-            "thisScene.setCameraTransforms({ view: v });");
+        env.engine.evaluate("var v = new Mat4();\n"
+                            "v.m[12] = -7; v.m[13] = -8; v.m[14] = 9;\n"
+                            "thisScene.setCameraTransforms({ view: v });");
         CHECK(env.engine.evaluate("thisScene.cameraEye.x").toNumber() == doctest::Approx(7));
         CHECK(env.engine.evaluate("thisScene.cameraEye.y").toNumber() == doctest::Approx(8));
         CHECK(env.engine.evaluate("thisScene.cameraEye.z").toNumber() == doctest::Approx(9));
@@ -8004,19 +7953,18 @@ TEST_SUITE("Scene Camera") {
 
     TEST_CASE("setCameraTransforms(null) is a no-op") {
         ScenePropertyEnv env;
-        QJSValue  r = env.engine.evaluate("thisScene.setCameraTransforms(null)");
+        QJSValue         r = env.engine.evaluate("thisScene.setCameraTransforms(null)");
         CHECK_FALSE(r.isError());
     }
 
     TEST_CASE("getCameraTransforms → setCameraTransforms round-trips eye") {
         ScenePropertyEnv env;
-        env.engine.evaluate(
-            "thisScene.cameraEye    = { x: 3, y: 4, z: 5 };\n"
-            "thisScene.cameraCenter = { x: 3, y: 4, z: 0 };\n"  // forward = -Z
-            "thisScene.cameraUp     = { x: 0, y: 1, z: 0 };\n"
-            "var t = thisScene.getCameraTransforms();\n"
-            "thisScene.cameraEye = { x: 0, y: 0, z: 0 };\n"  // scrub
-            "thisScene.setCameraTransforms({ view: t.view });");
+        env.engine.evaluate("thisScene.cameraEye    = { x: 3, y: 4, z: 5 };\n"
+                            "thisScene.cameraCenter = { x: 3, y: 4, z: 0 };\n" // forward = -Z
+                            "thisScene.cameraUp     = { x: 0, y: 1, z: 0 };\n"
+                            "var t = thisScene.getCameraTransforms();\n"
+                            "thisScene.cameraEye = { x: 0, y: 0, z: 0 };\n" // scrub
+                            "thisScene.setCameraTransforms({ view: t.view });");
         // The naive decomposition extracts eye from view.m[12..14] which
         // for an axis-aligned lookAt roughly recovers the original eye.
         QJSValue ex = env.engine.evaluate("thisScene.cameraEye.x");
@@ -8193,12 +8141,12 @@ TEST_SUITE("Cursor hit-test") {
     TEST_CASE("hit inside centered AABB") {
         QJSEngine engine;
         QJSValue  proxy = makeMockProxy(engine,
-                                       /*origin*/ 100,
-                                       200,
-                                       /*scale*/ 1,
-                                       1,
-                                       /*size*/ 80,
-                                       40);
+                                        /*origin*/ 100,
+                                        200,
+                                        /*scale*/ 1,
+                                        1,
+                                        /*size*/ 80,
+                                        40);
         CHECK(hitTestLayerProxy(proxy, 100.0f, 200.0f)); // exact center
         CHECK(hitTestLayerProxy(proxy, 139.0f, 219.0f)); // just inside corner
     }
@@ -8352,12 +8300,12 @@ TEST_SUITE("Cursor hit-test") {
         // nothing.  This test locks the bounding box the fix establishes.
         QJSEngine engine;
         QJSValue  proxy = makeMockProxy(engine,
-                                       /*origin*/ 2510.94,
-                                       939.83,
-                                       /*scale*/ 1.0,
-                                       1.0,
-                                       /*size*/ 931.0,
-                                       153.0);
+                                        /*origin*/ 2510.94,
+                                        939.83,
+                                        /*scale*/ 1.0,
+                                        1.0,
+                                        /*size*/ 931.0,
+                                        153.0);
         // Center click → hit.
         CHECK(hitTestLayerProxy(proxy, 2510.94f, 939.83f));
         // Click 400 px to the right (within halfW=465.5) → hit.
@@ -9150,7 +9098,7 @@ namespace
 // a Vec3 factory and the tables/partition markers the loop consults.
 static void setupDispatchEngine(QJSEngine& engine) {
     engine.evaluate(JS_VEC3_AND_UTILS);
-        engine.evaluate(wek::qml_helper::kVecClassesJs);
+    engine.evaluate(wek::qml_helper::kVecClassesJs);
     engine.evaluate(wek::qml_helper::kVecClassesJs);
     engine.evaluate(wek::qml_helper::kPropertyScriptDispatchJs);
     engine.evaluate("var thisLayer = null;");
@@ -9704,10 +9652,10 @@ TEST_SUITE("WEColor shim") {
         e.evaluate(wek::qml_helper::kWEColorJs);
         QJSValue h2r = e.evaluate("WEColor.hsv2rgb");
         QJSValue r2h = e.evaluate("WEColor.rgb2hsv");
-        struct Hsv { double h, s, v; };
-        for (auto in : { Hsv{ 0.10, 0.6, 0.8 },
-                         Hsv{ 0.50, 0.4, 0.9 },
-                         Hsv{ 0.83, 0.9, 0.5 } }) {
+        struct Hsv {
+            double h, s, v;
+        };
+        for (auto in : { Hsv { 0.10, 0.6, 0.8 }, Hsv { 0.50, 0.4, 0.9 }, Hsv { 0.83, 0.9, 0.5 } }) {
             QJSValue rgb  = h2r.call({ makeVec3(e, in.h, in.s, in.v) });
             QJSValue back = r2h.call({ rgb });
             CHECK(back.property("x").toNumber() == doctest::Approx(in.h).epsilon(1e-4));
@@ -9733,7 +9681,7 @@ TEST_SUITE("WEColor shim") {
 
 TEST_SUITE("engine.registerAudioBuffers shim") {
     // Helper: install the JS shim onto a fresh engine with an `engine` global.
-    static QJSValue installRegisterFn(QJSEngine& e) {
+    static QJSValue installRegisterFn(QJSEngine & e) {
         e.evaluate("var engine = {};");
         QJSValue regFn = e.evaluate(wek::qml_helper::kRegisterAudioBuffersJs);
         e.globalObject().property("engine").setProperty("registerAudioBuffers", regFn);
@@ -9744,8 +9692,7 @@ TEST_SUITE("engine.registerAudioBuffers shim") {
         for (int n : { 16, 32, 64 }) {
             QJSEngine e;
             installRegisterFn(e);
-            QJSValue buf =
-                e.evaluate(QString("engine.registerAudioBuffers(%1)").arg(n));
+            QJSValue buf = e.evaluate(QString("engine.registerAudioBuffers(%1)").arg(n));
             REQUIRE(buf.isObject());
             CHECK(buf.property("resolution").toInt() == n);
             CHECK(buf.property("left").property("length").toInt() == n);
@@ -9763,22 +9710,20 @@ TEST_SUITE("engine.registerAudioBuffers shim") {
         QJSEngine e;
         installRegisterFn(e);
         // <=24 → 16; <=48 → 32; otherwise → 64.  Above-64 also clamps to 64.
-        struct Case { int in, out; };
-        for (auto c : { Case{ 8, 16 },
-                        Case{ 16, 16 },
-                        Case{ 24, 16 },
-                        Case{ 25, 32 },
-                        Case{ 48, 32 },
-                        Case{ 49, 64 },
-                        Case{ 64, 64 },
-                        Case{ 100, 64 } }) {
-            QJSValue buf =
-                e.evaluate(QString("engine.registerAudioBuffers(%1)").arg(c.in));
-            CHECK_MESSAGE(buf.property("resolution").toInt() == c.out,
-                          "input ",
-                          c.in,
-                          " expected ",
-                          c.out);
+        struct Case {
+            int in, out;
+        };
+        for (auto c : { Case { 8, 16 },
+                        Case { 16, 16 },
+                        Case { 24, 16 },
+                        Case { 25, 32 },
+                        Case { 48, 32 },
+                        Case { 49, 64 },
+                        Case { 64, 64 },
+                        Case { 100, 64 } }) {
+            QJSValue buf = e.evaluate(QString("engine.registerAudioBuffers(%1)").arg(c.in));
+            CHECK_MESSAGE(
+                buf.property("resolution").toInt() == c.out, "input ", c.in, " expected ", c.out);
         }
     }
 
@@ -9823,33 +9768,31 @@ namespace
 // ('bg', 'fg').  Adds 'child' (parent='bg') and 'grandchild' (parent='child').
 // Materializes each proxy and runs _linkupHierarchy.
 void setupHierarchyFixture(ScriptEnv& env) {
-    env.engine.evaluate(
-        "_layerInitStates['child'] = { o:[0,0,0], s:[1,1,1], a:[0,0,0], "
-        "                              sz:[10,10], v:true, pn:'bg' };\n"
-        "_layerInitStates['grandchild'] = { o:[0,0,0], s:[1,1,1], a:[0,0,0], "
-        "                                   sz:[5,5], v:true, pn:'child' };\n"
-        "_layerNameToId['child'] = 101;\n"
-        "_layerNameToId['grandchild'] = 102;\n"
-        "_layerIdToName['101'] = 'child';\n"
-        "_layerIdToName['102'] = 'grandchild';\n"
-        // Materialize each proxy so _layerCache is populated, then linkup.
-        "thisScene.getLayer('bg');\n"
-        "thisScene.getLayer('fg');\n"
-        "thisScene.getLayer('child');\n"
-        "thisScene.getLayer('grandchild');\n"
-        "_linkupHierarchy();\n");
+    env.engine.evaluate("_layerInitStates['child'] = { o:[0,0,0], s:[1,1,1], a:[0,0,0], "
+                        "                              sz:[10,10], v:true, pn:'bg' };\n"
+                        "_layerInitStates['grandchild'] = { o:[0,0,0], s:[1,1,1], a:[0,0,0], "
+                        "                                   sz:[5,5], v:true, pn:'child' };\n"
+                        "_layerNameToId['child'] = 101;\n"
+                        "_layerNameToId['grandchild'] = 102;\n"
+                        "_layerIdToName['101'] = 'child';\n"
+                        "_layerIdToName['102'] = 'grandchild';\n"
+                        // Materialize each proxy so _layerCache is populated, then linkup.
+                        "thisScene.getLayer('bg');\n"
+                        "thisScene.getLayer('fg');\n"
+                        "thisScene.getLayer('child');\n"
+                        "thisScene.getLayer('grandchild');\n"
+                        "_linkupHierarchy();\n");
 }
 
 // Install a stub __sceneBridge that records setParent invocations into a
 // JS-side array `__bridgeCalls` for assertion.
 void installBridgeStub(ScriptEnv& env) {
-    env.engine.evaluate(
-        "var __bridgeCalls = [];\n"
-        "var __sceneBridge = {\n"
-        "  setLayerParent: function(childId, parentId) {\n"
-        "    __bridgeCalls.push([childId, parentId]);\n"
-        "  }\n"
-        "};\n");
+    env.engine.evaluate("var __bridgeCalls = [];\n"
+                        "var __sceneBridge = {\n"
+                        "  setLayerParent: function(childId, parentId) {\n"
+                        "    __bridgeCalls.push([childId, parentId]);\n"
+                        "  }\n"
+                        "};\n");
 }
 
 } // anonymous namespace
@@ -9886,14 +9829,12 @@ TEST_SUITE("SceneScript Hierarchy Fields") {
         // The fixture queries 'bg' before 'child'.  Verify the reverse order
         // still wires up via the deferred linkup.
         ScriptEnv env;
-        env.engine.evaluate(
-            "_layerInitStates['kid'] = { o:[0,0,0], s:[1,1,1], a:[0,0,0], "
-            "                            sz:[10,10], v:true, pn:'bg' };\n"
-            "thisScene.getLayer('kid');\n"     // child first
-            "thisScene.getLayer('bg');\n"      // parent later
-            "_linkupHierarchy();\n");
-        CHECK(env.engine.evaluate(
-                       "thisScene.getLayer('kid')._parent === thisScene.getLayer('bg')")
+        env.engine.evaluate("_layerInitStates['kid'] = { o:[0,0,0], s:[1,1,1], a:[0,0,0], "
+                            "                            sz:[10,10], v:true, pn:'bg' };\n"
+                            "thisScene.getLayer('kid');\n" // child first
+                            "thisScene.getLayer('bg');\n"  // parent later
+                            "_linkupHierarchy();\n");
+        CHECK(env.engine.evaluate("thisScene.getLayer('kid')._parent === thisScene.getLayer('bg')")
                   .toBool());
     }
 
@@ -9922,9 +9863,8 @@ TEST_SUITE("SceneScript Hierarchy Read-Only Methods") {
     TEST_CASE("getChildren returns defensive copy — mutating doesn't leak back") {
         ScriptEnv env;
         setupHierarchyFixture(env);
-        env.engine.evaluate(
-            "var k = thisScene.getLayer('bg').getChildren();\n"
-            "k.push('garbage');\n");
+        env.engine.evaluate("var k = thisScene.getLayer('bg').getChildren();\n"
+                            "k.push('garbage');\n");
         CHECK(env.engine.evaluate("thisScene.getLayer('bg').getChildren().length").toInt() == 1);
     }
 
@@ -9948,8 +9888,8 @@ TEST_SUITE("SceneScript Hierarchy Read-Only Methods") {
 
     TEST_CASE("getRoot returns self when orphan / no parent") {
         ScriptEnv env;
-        QJSValue  ret = env.engine.evaluate(
-            "thisScene.getLayer('bg').getRoot() === thisScene.getLayer('bg')");
+        QJSValue  ret =
+            env.engine.evaluate("thisScene.getLayer('bg').getRoot() === thisScene.getLayer('bg')");
         CHECK(ret.toBool());
     }
 
@@ -9974,22 +9914,19 @@ TEST_SUITE("SceneScript Hierarchy Read-Only Methods") {
     TEST_CASE("isAncestorOf self returns false (strict ancestor)") {
         ScriptEnv env;
         CHECK_FALSE(
-            env.engine
-                .evaluate("thisScene.getLayer('bg').isAncestorOf(thisScene.getLayer('bg'))")
+            env.engine.evaluate("thisScene.getLayer('bg').isAncestorOf(thisScene.getLayer('bg'))")
                 .toBool());
     }
 
     TEST_CASE("isAncestorOf null returns false") {
         ScriptEnv env;
-        CHECK_FALSE(
-            env.engine.evaluate("thisScene.getLayer('bg').isAncestorOf(null)").toBool());
+        CHECK_FALSE(env.engine.evaluate("thisScene.getLayer('bg').isAncestorOf(null)").toBool());
     }
 
     TEST_CASE("isAncestorOf non-layer object returns false") {
         ScriptEnv env;
-        CHECK_FALSE(env.engine
-                        .evaluate("thisScene.getLayer('bg').isAncestorOf({junk:true})")
-                        .toBool());
+        CHECK_FALSE(
+            env.engine.evaluate("thisScene.getLayer('bg').isAncestorOf({junk:true})").toBool());
     }
 
     TEST_CASE("getDepth root=0, child=1, grandchild=2") {
@@ -10005,18 +9942,15 @@ TEST_SUITE("SceneScript Hierarchy setParent") {
     TEST_CASE("setParent updates _parent reference") {
         ScriptEnv env;
         installBridgeStub(env);
-        env.engine.evaluate(
-            "thisScene.getLayer('fg').setParent(thisScene.getLayer('bg'));");
-        CHECK(env.engine
-                  .evaluate("thisScene.getLayer('fg')._parent === thisScene.getLayer('bg')")
+        env.engine.evaluate("thisScene.getLayer('fg').setParent(thisScene.getLayer('bg'));");
+        CHECK(env.engine.evaluate("thisScene.getLayer('fg')._parent === thisScene.getLayer('bg')")
                   .toBool());
     }
 
     TEST_CASE("setParent adds to new parent's _children") {
         ScriptEnv env;
         installBridgeStub(env);
-        env.engine.evaluate(
-            "thisScene.getLayer('fg').setParent(thisScene.getLayer('bg'));");
+        env.engine.evaluate("thisScene.getLayer('fg').setParent(thisScene.getLayer('bg'));");
         CHECK(env.engine.evaluate("thisScene.getLayer('bg')._children.length").toInt() == 1);
         CHECK(env.engine
                   .evaluate("thisScene.getLayer('bg')._children[0] === thisScene.getLayer('fg')")
@@ -10028,8 +9962,7 @@ TEST_SUITE("SceneScript Hierarchy setParent") {
         installBridgeStub(env);
         setupHierarchyFixture(env);
         // Reparent 'child' from 'bg' to 'fg'.
-        env.engine.evaluate(
-            "thisScene.getLayer('child').setParent(thisScene.getLayer('fg'));");
+        env.engine.evaluate("thisScene.getLayer('child').setParent(thisScene.getLayer('fg'));");
         CHECK(env.engine.evaluate("thisScene.getLayer('bg')._children.length").toInt() == 0);
         CHECK(env.engine.evaluate("thisScene.getLayer('fg')._children.length").toInt() == 1);
     }
@@ -10046,17 +9979,16 @@ TEST_SUITE("SceneScript Hierarchy setParent") {
     TEST_CASE("setParent returns this for chaining") {
         ScriptEnv env;
         installBridgeStub(env);
-        QJSValue  ret = env.engine.evaluate(
-            "thisScene.getLayer('fg').setParent(thisScene.getLayer('bg')) "
-             "=== thisScene.getLayer('fg')");
+        QJSValue ret =
+            env.engine.evaluate("thisScene.getLayer('fg').setParent(thisScene.getLayer('bg')) "
+                                "=== thisScene.getLayer('fg')");
         CHECK(ret.toBool());
     }
 
     TEST_CASE("setParent invokes __sceneBridge.setParent exactly once") {
         ScriptEnv env;
         installBridgeStub(env);
-        env.engine.evaluate(
-            "thisScene.getLayer('fg').setParent(thisScene.getLayer('bg'));");
+        env.engine.evaluate("thisScene.getLayer('fg').setParent(thisScene.getLayer('bg'));");
         CHECK(env.engine.evaluate("__bridgeCalls.length").toInt() == 1);
         CHECK(env.engine.evaluate("__bridgeCalls[0][0]").toInt() == 11); // fg id
         CHECK(env.engine.evaluate("__bridgeCalls[0][1]").toInt() == 7);  // bg id
@@ -10087,8 +10019,7 @@ TEST_SUITE("SceneScript Hierarchy Cycle Prevention") {
     TEST_CASE("setParent(self) is a no-op — no _parent change, no bridge call") {
         ScriptEnv env;
         installBridgeStub(env);
-        env.engine.evaluate(
-            "thisScene.getLayer('bg').setParent(thisScene.getLayer('bg'));");
+        env.engine.evaluate("thisScene.getLayer('bg').setParent(thisScene.getLayer('bg'));");
         CHECK(env.engine.evaluate("thisScene.getLayer('bg')._parent").isNull());
         CHECK(env.engine.evaluate("__bridgeCalls.length").toInt() == 0);
     }
@@ -10121,8 +10052,7 @@ TEST_SUITE("SceneScript Hierarchy Cycle Prevention") {
     TEST_CASE("setParent(non-layer object) is a no-op + warning") {
         ScriptEnv env;
         installBridgeStub(env);
-        env.engine.evaluate(
-            "thisScene.getLayer('bg').setParent({randomObject: true});");
+        env.engine.evaluate("thisScene.getLayer('bg').setParent({randomObject: true});");
         CHECK(env.engine.evaluate("thisScene.getLayer('bg')._parent").isNull());
         CHECK(env.engine.evaluate("__bridgeCalls.length").toInt() == 0);
     }
@@ -10132,10 +10062,10 @@ TEST_SUITE("SceneScript Hierarchy Sound Stubs") {
     TEST_CASE("setParent on sound layer is no-op + warning") {
         ScriptEnv env;
         installBridgeStub(env);
-        QJSValue ret = env.engine.evaluate(
-            "var s = thisScene.getLayer('music.mp3');\n"
-            "s.setParent(thisScene.getLayer('bg'));\n"
-            "s === s.setParent(null) && __bridgeCalls.length === 0;");
+        QJSValue ret =
+            env.engine.evaluate("var s = thisScene.getLayer('music.mp3');\n"
+                                "s.setParent(thisScene.getLayer('bg'));\n"
+                                "s === s.setParent(null) && __bridgeCalls.length === 0;");
         CHECK(ret.toBool());
     }
 
@@ -10146,8 +10076,8 @@ TEST_SUITE("SceneScript Hierarchy Sound Stubs") {
 
     TEST_CASE("getChildren on sound layer returns empty array") {
         ScriptEnv env;
-        CHECK(env.engine.evaluate("thisScene.getLayer('music.mp3').getChildren().length")
-                  .toInt() == 0);
+        CHECK(env.engine.evaluate("thisScene.getLayer('music.mp3').getChildren().length").toInt() ==
+              0);
     }
 
     TEST_CASE("isAncestorOf on sound layer always returns false") {
@@ -10171,9 +10101,8 @@ TEST_SUITE("SceneScript Hierarchy Sound Stubs") {
 
     TEST_CASE("removeFromParent on sound layer returns this") {
         ScriptEnv env;
-        QJSValue  ret = env.engine.evaluate(
-            "var s = thisScene.getLayer('music.mp3');"
-            "s.removeFromParent() === s;");
+        QJSValue  ret = env.engine.evaluate("var s = thisScene.getLayer('music.mp3');"
+                                            "s.removeFromParent() === s;");
         CHECK(ret.toBool());
     }
 } // SceneScript Hierarchy Sound Stubs
@@ -10188,42 +10117,41 @@ TEST_SUITE("SceneScript Hierarchy Sound Stubs") {
 namespace
 {
 void setupPoolFixture(ScriptEnv& env) {
-    env.engine.evaluate(
-        "_layerInitStates['__pool_fx_0'] = { o:[0,0,0], s:[1,1,1], a:[0,0,0],\n"
-        "                                    sz:[10,10], v:false };\n"
-        "_layerInitStates['__pool_fx_1'] = { o:[0,0,0], s:[1,1,1], a:[0,0,0],\n"
-        "                                    sz:[10,10], v:false };\n"
-        "_layerNameToId['__pool_fx_0'] = 200;\n"
-        "_layerNameToId['__pool_fx_1'] = 201;\n"
-        "engine._assetPools = { 'fx': ['__pool_fx_0','__pool_fx_1'] };\n"
-        "engine._assetLive  = { 'fx': [] };\n"
-        "engine.registerAsset = function(path) { return { __asset: path }; };\n"
-        "thisScene.createLayer = function(asset) {\n"
-        "  var path = asset && asset.__asset;\n"
-        "  var pool = path && engine._assetPools[path];\n"
-        "  if (pool && pool.length > 0) {\n"
-        "    var name = pool.shift();\n"
-        "    var layer = thisScene.getLayer(name);\n"
-        "    if (layer) {\n"
-        "      layer.__asset = path;\n"
-        "      layer.visible = true;\n"
-        "      engine._assetLive[path].push(name);\n"
-        "      return layer;\n"
-        "    }\n"
-        "  }\n"
-        "  return { __stub: true };\n"
-        "};\n"
-        // Mock destroyLayer reuses the shared _detachLayerHierarchy helper.
-        "thisScene.destroyLayer = function(layer) {\n"
-        "  if (!layer || layer.__stub) return;\n"
-        "  layer.visible = false;\n"
-        "  layer._destroyed = true;\n"
-        "  _detachLayerHierarchy(layer);\n"
-        "  var path = layer.__asset;\n"
-        "  if (path && engine._assetPools[path] && layer.name) {\n"
-        "    engine._assetPools[path].push(layer.name);\n"
-        "  }\n"
-        "};\n");
+    env.engine.evaluate("_layerInitStates['__pool_fx_0'] = { o:[0,0,0], s:[1,1,1], a:[0,0,0],\n"
+                        "                                    sz:[10,10], v:false };\n"
+                        "_layerInitStates['__pool_fx_1'] = { o:[0,0,0], s:[1,1,1], a:[0,0,0],\n"
+                        "                                    sz:[10,10], v:false };\n"
+                        "_layerNameToId['__pool_fx_0'] = 200;\n"
+                        "_layerNameToId['__pool_fx_1'] = 201;\n"
+                        "engine._assetPools = { 'fx': ['__pool_fx_0','__pool_fx_1'] };\n"
+                        "engine._assetLive  = { 'fx': [] };\n"
+                        "engine.registerAsset = function(path) { return { __asset: path }; };\n"
+                        "thisScene.createLayer = function(asset) {\n"
+                        "  var path = asset && asset.__asset;\n"
+                        "  var pool = path && engine._assetPools[path];\n"
+                        "  if (pool && pool.length > 0) {\n"
+                        "    var name = pool.shift();\n"
+                        "    var layer = thisScene.getLayer(name);\n"
+                        "    if (layer) {\n"
+                        "      layer.__asset = path;\n"
+                        "      layer.visible = true;\n"
+                        "      engine._assetLive[path].push(name);\n"
+                        "      return layer;\n"
+                        "    }\n"
+                        "  }\n"
+                        "  return { __stub: true };\n"
+                        "};\n"
+                        // Mock destroyLayer reuses the shared _detachLayerHierarchy helper.
+                        "thisScene.destroyLayer = function(layer) {\n"
+                        "  if (!layer || layer.__stub) return;\n"
+                        "  layer.visible = false;\n"
+                        "  layer._destroyed = true;\n"
+                        "  _detachLayerHierarchy(layer);\n"
+                        "  var path = layer.__asset;\n"
+                        "  if (path && engine._assetPools[path] && layer.name) {\n"
+                        "    engine._assetPools[path].push(layer.name);\n"
+                        "  }\n"
+                        "};\n");
 }
 } // anonymous namespace
 
@@ -10232,9 +10160,8 @@ TEST_SUITE("SceneScript Hierarchy Pool Layers") {
         ScriptEnv env;
         installBridgeStub(env);
         setupPoolFixture(env);
-        QJSValue layer = env.engine.evaluate(
-            "var fxAsset = engine.registerAsset('fx');\n"
-            "thisScene.createLayer(fxAsset);");
+        QJSValue layer = env.engine.evaluate("var fxAsset = engine.registerAsset('fx');\n"
+                                             "thisScene.createLayer(fxAsset);");
         CHECK(layer.property("_parent").isNull());
         CHECK(layer.property("_children").isArray());
         CHECK(layer.property("_children").property("length").toInt() == 0);
@@ -10244,10 +10171,9 @@ TEST_SUITE("SceneScript Hierarchy Pool Layers") {
         ScriptEnv env;
         installBridgeStub(env);
         setupPoolFixture(env);
-        env.engine.evaluate(
-            "var fxAsset = engine.registerAsset('fx');\n"
-            "var fx = thisScene.createLayer(fxAsset);\n"
-            "fx.setParent(thisScene.getLayer('bg'));");
+        env.engine.evaluate("var fxAsset = engine.registerAsset('fx');\n"
+                            "var fx = thisScene.createLayer(fxAsset);\n"
+                            "fx.setParent(thisScene.getLayer('bg'));");
         // bg now has fx as a child; fx._parent is bg.
         CHECK(env.engine.evaluate("thisScene.getLayer('bg')._children.length").toInt() == 1);
         CHECK(env.engine
@@ -10260,10 +10186,9 @@ TEST_SUITE("SceneScript Hierarchy Pool Layers") {
         ScriptEnv env;
         installBridgeStub(env);
         setupPoolFixture(env);
-        env.engine.evaluate(
-            "var fxAsset = engine.registerAsset('fx');\n"
-            "var anchor = thisScene.createLayer(fxAsset);\n"
-            "thisScene.getLayer('fg').setParent(anchor);");
+        env.engine.evaluate("var fxAsset = engine.registerAsset('fx');\n"
+                            "var anchor = thisScene.createLayer(fxAsset);\n"
+                            "thisScene.getLayer('fg').setParent(anchor);");
         CHECK(env.engine
                   .evaluate("thisScene.getLayer('fg')._parent && "
                             "thisScene.getLayer('fg')._parent.__asset === 'fx'")
@@ -10274,11 +10199,10 @@ TEST_SUITE("SceneScript Hierarchy Pool Layers") {
         ScriptEnv env;
         installBridgeStub(env);
         setupPoolFixture(env);
-        env.engine.evaluate(
-            "var fxAsset = engine.registerAsset('fx');\n"
-            "var a = thisScene.createLayer(fxAsset);\n"
-            "var b = thisScene.createLayer(fxAsset);\n"
-            "a.setParent(b);");
+        env.engine.evaluate("var fxAsset = engine.registerAsset('fx');\n"
+                            "var a = thisScene.createLayer(fxAsset);\n"
+                            "var b = thisScene.createLayer(fxAsset);\n"
+                            "a.setParent(b);");
         CHECK(env.engine.evaluate("a._parent === b").toBool());
         CHECK(env.engine.evaluate("b._children.length").toInt() == 1);
     }
@@ -10289,11 +10213,10 @@ TEST_SUITE("SceneScript Hierarchy destroyLayer Reset") {
         ScriptEnv env;
         installBridgeStub(env);
         setupPoolFixture(env);
-        env.engine.evaluate(
-            "var fxAsset = engine.registerAsset('fx');\n"
-            "var fx = thisScene.createLayer(fxAsset);\n"
-            "fx.setParent(thisScene.getLayer('bg'));\n"
-            "thisScene.destroyLayer(fx);");
+        env.engine.evaluate("var fxAsset = engine.registerAsset('fx');\n"
+                            "var fx = thisScene.createLayer(fxAsset);\n"
+                            "fx.setParent(thisScene.getLayer('bg'));\n"
+                            "thisScene.destroyLayer(fx);");
         CHECK(env.engine.evaluate("thisScene.getLayer('bg')._children.length").toInt() == 0);
     }
 
@@ -10301,11 +10224,10 @@ TEST_SUITE("SceneScript Hierarchy destroyLayer Reset") {
         ScriptEnv env;
         installBridgeStub(env);
         setupPoolFixture(env);
-        env.engine.evaluate(
-            "var fxAsset = engine.registerAsset('fx');\n"
-            "var fx = thisScene.createLayer(fxAsset);\n"
-            "fx.setParent(thisScene.getLayer('bg'));\n"
-            "thisScene.destroyLayer(fx);");
+        env.engine.evaluate("var fxAsset = engine.registerAsset('fx');\n"
+                            "var fx = thisScene.createLayer(fxAsset);\n"
+                            "fx.setParent(thisScene.getLayer('bg'));\n"
+                            "thisScene.destroyLayer(fx);");
         CHECK(env.engine.evaluate("fx._parent").isNull());
     }
 
@@ -10313,12 +10235,11 @@ TEST_SUITE("SceneScript Hierarchy destroyLayer Reset") {
         ScriptEnv env;
         installBridgeStub(env);
         setupPoolFixture(env);
-        env.engine.evaluate(
-            "var fxAsset = engine.registerAsset('fx');\n"
-            "var fx = thisScene.createLayer(fxAsset);\n"
-            "fx.setParent(thisScene.getLayer('bg'));\n"
-            "__bridgeCalls.length = 0;\n" // clear setParent's earlier call
-            "thisScene.destroyLayer(fx);");
+        env.engine.evaluate("var fxAsset = engine.registerAsset('fx');\n"
+                            "var fx = thisScene.createLayer(fxAsset);\n"
+                            "fx.setParent(thisScene.getLayer('bg'));\n"
+                            "__bridgeCalls.length = 0;\n" // clear setParent's earlier call
+                            "thisScene.destroyLayer(fx);");
         QJSValue calls = env.engine.evaluate("__bridgeCalls");
         REQUIRE(calls.property("length").toInt() >= 1);
         CHECK(env.engine.evaluate("__bridgeCalls[0][0]").toInt() == 200); // fx_0 id
@@ -10329,11 +10250,10 @@ TEST_SUITE("SceneScript Hierarchy destroyLayer Reset") {
         ScriptEnv env;
         installBridgeStub(env);
         setupPoolFixture(env);
-        env.engine.evaluate(
-            "var fxAsset = engine.registerAsset('fx');\n"
-            "var anchor = thisScene.createLayer(fxAsset);\n"
-            "thisScene.getLayer('fg').setParent(anchor);\n"
-            "thisScene.destroyLayer(anchor);");
+        env.engine.evaluate("var fxAsset = engine.registerAsset('fx');\n"
+                            "var anchor = thisScene.createLayer(fxAsset);\n"
+                            "thisScene.getLayer('fg').setParent(anchor);\n"
+                            "thisScene.destroyLayer(anchor);");
         CHECK(env.engine.evaluate("thisScene.getLayer('fg')._parent").isNull());
     }
 } // SceneScript Hierarchy destroyLayer Reset
@@ -10635,16 +10555,17 @@ TEST_SUITE("shader-value script init seed") {
         QJSValue vec = engine.evaluate(shaderValueInitExpr({ 0.35f, 0.35f, 0.35f }, 3));
         REQUIRE_FALSE(vec.isError());
         CHECK(vec.property("x").toNumber() == doctest::Approx(0.35));
-        CHECK(engine.evaluate(
-                       QStringLiteral("(%1).hasOwnProperty('x')")
-                           .arg(shaderValueInitExpr({ 0.35f, 0.35f, 0.35f }, 3)))
+        CHECK(engine
+                  .evaluate(QStringLiteral("(%1).hasOwnProperty('x')")
+                                .arg(shaderValueInitExpr({ 0.35f, 0.35f, 0.35f }, 3)))
                   .toBool() == true);
 
         QJSValue scalar = engine.evaluate(shaderValueInitExpr({ 0.5f }, 1));
         REQUIRE_FALSE(scalar.isError());
         CHECK(scalar.toNumber() == doctest::Approx(0.5));
-        CHECK(engine.evaluate(QStringLiteral("(%1).hasOwnProperty('x')")
-                                  .arg(shaderValueInitExpr({ 0.5f }, 1)))
+        CHECK(engine
+                  .evaluate(QStringLiteral("(%1).hasOwnProperty('x')")
+                                .arg(shaderValueInitExpr({ 0.5f }, 1)))
                   .toBool() == false);
     }
 } // TEST_SUITE shader-value script init seed
@@ -10696,10 +10617,9 @@ TEST_SUITE("JsSyntaxNormalize") {
     // End-to-end against the real engine: the bare `catch {}` is a SyntaxError
     // in QJSEngine/V4 (whole compile fails); after normalization it runs.
     TEST_CASE("normalized optional catch compiles and runs in QJSEngine") {
-        const QString body = QStringLiteral(
-            "var hit = 0;\n"
-            "try { throw new Error('x'); } catch { hit = 1; }\n"
-            "hit;");
+        const QString body = QStringLiteral("var hit = 0;\n"
+                                            "try { throw new Error('x'); } catch { hit = 1; }\n"
+                                            "hit;");
 
         QJSEngine engine;
         QJSValue  raw = engine.evaluate(body);
@@ -10747,8 +10667,7 @@ TEST_SUITE("JsSyntaxNormalize") {
 
         int retries = 0;
         for (; r.isError() && retries < 3; ++retries) {
-            if (! wek::qml_helper::dropOneTrailingBrace(body))
-                break;
+            if (! wek::qml_helper::dropOneTrailingBrace(body)) break;
             r = engine.evaluate(wrap(body));
         }
         CHECK_FALSE(r.isError());
@@ -10883,17 +10802,20 @@ TEST_SUITE("Cached Vec ctor handle equivalence") {
 
     TEST_CASE("Vec3 cached-handle call equals evaluate(\"Vec3(...)\") for representative triples") {
         MathEnv  env;
-        QJSValue vec3Fn = env.engine.globalObject().property("Vec3"); // cached once, as production does
+        QJSValue vec3Fn =
+            env.engine.globalObject().property("Vec3"); // cached once, as production does
         REQUIRE(vec3Fn.isCallable());
 
-        struct T { double x, y, z; };
+        struct T {
+            double x, y, z;
+        };
         // Negatives, zero, one, and an exactly-'g',8-representable high-precision value.
-        const T cases[] = { { 0, 0, 0 },     { 1, 2, 3 },     { -0.5, 0.25, -1.75 },
-                            { 0.12345678, 0.5, 0.001 } };
+        const T cases[] = {
+            { 0, 0, 0 }, { 1, 2, 3 }, { -0.5, 0.25, -1.75 }, { 0.12345678, 0.5, 0.001 }
+        };
         for (const T& c : cases) {
             QJSValue viaCall = vec3Fn.call({ QJSValue(c.x), QJSValue(c.y), QJSValue(c.z) });
-            QString  src =
-                QString("Vec3(%1,%2,%3)").arg(g8(c.x)).arg(g8(c.y)).arg(g8(c.z));
+            QString  src     = QString("Vec3(%1,%2,%3)").arg(g8(c.x)).arg(g8(c.y)).arg(g8(c.z));
             QJSValue viaEval = env.engine.evaluate(src);
             REQUIRE(viaCall.isObject());
             REQUIRE(viaEval.isObject());
@@ -10965,7 +10887,8 @@ TEST_SUITE("Cached Vec ctor handle equivalence") {
         CHECK(v.property("z").toNumber() == doctest::Approx(0.0));
     }
 
-    TEST_CASE("DOCUMENTED behavior change: .call keeps full precision; 'g',8 string path truncated") {
+    TEST_CASE(
+        "DOCUMENTED behavior change: .call keeps full precision; 'g',8 string path truncated") {
         // The OLD path serialised the double with 'g',8 then re-parsed it, which
         // truncates values carrying >8 significant decimal digits.  The NEW path
         // passes the raw double.  This is intentional (the truncation was a string
@@ -10973,11 +10896,11 @@ TEST_SUITE("Cached Vec ctor handle equivalence") {
         // color (>0.001f) and shader-value (>0.0001f) change-detection thresholds,
         // so no renderer dispatch decision changes.  This case PINS the new
         // behavior so the divergence reads as deliberate, not a regression.
-        MathEnv        env;
-        QJSValue       vec3Fn = env.engine.globalObject().property("Vec3");
-        const double   third  = 1.0 / 3.0; // 0.3333333333333333, needs >8 sig figs
-        QJSValue       viaCall = vec3Fn.call({ QJSValue(third), QJSValue(0.0), QJSValue(0.0) });
-        QJSValue       viaEval = env.engine.evaluate(QString("Vec3(%1,0,0)").arg(g8(third)));
+        MathEnv      env;
+        QJSValue     vec3Fn  = env.engine.globalObject().property("Vec3");
+        const double third   = 1.0 / 3.0; // 0.3333333333333333, needs >8 sig figs
+        QJSValue     viaCall = vec3Fn.call({ QJSValue(third), QJSValue(0.0), QJSValue(0.0) });
+        QJSValue     viaEval = env.engine.evaluate(QString("Vec3(%1,0,0)").arg(g8(third)));
         // .call preserves the full double exactly.
         CHECK(viaCall.property("x").toNumber() == third);
         // The old 'g',8 string path did NOT (it stored ~0.33333333).
@@ -11021,10 +10944,9 @@ TEST_SUITE("Cached engine/input global handle aliasing") {
             engine.globalObject().setProperty("engine", engineObj);
 
             // Install 'input' + cursorWorldPosition exactly as the JS eval does.
-            engine.evaluate(
-                "var input = { cursorWorldPosition: new Vec2(0,0), "
-                "              cursorScreenPosition: new Vec2(0,0), "
-                "              cursorLeftDown: false };");
+            engine.evaluate("var input = { cursorWorldPosition: new Vec2(0,0), "
+                            "              cursorScreenPosition: new Vec2(0,0), "
+                            "              cursorLeftDown: false };");
         }
     };
 
@@ -11077,17 +10999,16 @@ TEST_SUITE("Cached engine/input global handle aliasing") {
         // input.cursorWorldPosition.add(...) must keep working after the cached
         // handle writes .x/.y.  Prove the prototype is intact after a write.
         EngineInputEnv env;
-        QJSValue m_inputObj = env.engine.globalObject().property("input");
-        QJSValue m_cwpObj   = m_inputObj.property("cursorWorldPosition");
+        QJSValue       m_inputObj = env.engine.globalObject().property("input");
+        QJSValue       m_cwpObj   = m_inputObj.property("cursorWorldPosition");
 
         m_cwpObj.setProperty("x", 3.0);
         m_cwpObj.setProperty("y", 4.0);
 
         // .add() is a Vec2 prototype method; if setProperty broke the prototype
         // link, the call would throw.
-        QJSValue addResult =
-            env.engine.evaluate("input.cursorWorldPosition.add({x:1,y:0}).x");
-        CHECK(!addResult.isError());
+        QJSValue addResult = env.engine.evaluate("input.cursorWorldPosition.add({x:1,y:0}).x");
+        CHECK(! addResult.isError());
         CHECK(addResult.toNumber() == doctest::Approx(4.0));
     }
 
@@ -11118,18 +11039,18 @@ TEST_SUITE("Cached engine/input global handle aliasing") {
         // plus again in the sound-state block.  Prove repeated mutation through
         // one cached handle is visible, not shadowed.
         EngineInputEnv env;
-        QJSValue m_engineObj = env.engine.globalObject().property("engine");
+        QJSValue       m_engineObj = env.engine.globalObject().property("engine");
 
         // Simulate multi-property tick update.
-        m_engineObj.setProperty("runtime",    1.0);
-        m_engineObj.setProperty("frametime",  0.008);
-        m_engineObj.setProperty("fps",        60.0);
+        m_engineObj.setProperty("runtime", 1.0);
+        m_engineObj.setProperty("frametime", 0.008);
+        m_engineObj.setProperty("fps", 60.0);
         m_engineObj.setProperty("frameCount", 42.0);
 
         QJSValue live = env.engine.globalObject().property("engine");
-        CHECK(live.property("runtime").toNumber()    == doctest::Approx(1.0));
-        CHECK(live.property("frametime").toNumber()  == doctest::Approx(0.008));
-        CHECK(live.property("fps").toNumber()        == doctest::Approx(60.0));
+        CHECK(live.property("runtime").toNumber() == doctest::Approx(1.0));
+        CHECK(live.property("frametime").toNumber() == doctest::Approx(0.008));
+        CHECK(live.property("fps").toNumber() == doctest::Approx(60.0));
         CHECK(live.property("frameCount").toNumber() == doctest::Approx(42.0));
     }
 } // TEST_SUITE Cached engine/input global handle aliasing
@@ -11296,10 +11217,8 @@ TEST_SUITE("callWithInstance binds `this` to the proxy") {
 
         // Both bindings survive: this === proxy (callWithInstance contract)
         // AND thisLayer === free-var lookup (global setProperty contract).
-        CHECK(engine.globalObject().property("__cwiThisName").toString()
-              == "proxy-bound-this");
-        CHECK(engine.globalObject().property("__cwiLayerName").toString()
-              == "globally-installed");
+        CHECK(engine.globalObject().property("__cwiThisName").toString() == "proxy-bound-this");
+        CHECK(engine.globalObject().property("__cwiLayerName").toString() == "globally-installed");
     }
 } // TEST_SUITE callWithInstance binds `this` to the proxy
 
@@ -11321,14 +11240,13 @@ TEST_SUITE("Audio buffer handle aliasing") {
             // Install a minimal engine._audioRegs array matching the
             // shape refreshAudioBuffers reads: an array of buf objects
             // with resolution, left[], right[], average[] properties.
-            engine.evaluate(
-                "var engine = {};\n"
-                "engine._audioRegs = [\n"
-                "  { resolution: 16,\n"
-                "    left:    new Array(16).fill(0.0),\n"
-                "    right:   new Array(16).fill(0.0),\n"
-                "    average: new Array(16).fill(0.0) }\n"
-                "];\n");
+            engine.evaluate("var engine = {};\n"
+                            "engine._audioRegs = [\n"
+                            "  { resolution: 16,\n"
+                            "    left:    new Array(16).fill(0.0),\n"
+                            "    right:   new Array(16).fill(0.0),\n"
+                            "    average: new Array(16).fill(0.0) }\n"
+                            "];\n");
         }
     };
 
@@ -11338,11 +11256,11 @@ TEST_SUITE("Audio buffer handle aliasing") {
         REQUIRE(audioRegs.isArray());
         REQUIRE(audioRegs.property("length").toInt() == 1);
 
-        QJSValue buf     = audioRegs.property(0);
+        QJSValue buf = audioRegs.property(0);
         // Simulate the lazy-populate grab (first call through de-dup gate).
-        QJSValue leftArr = buf.property("left");
+        QJSValue leftArr  = buf.property("left");
         QJSValue rightArr = buf.property("right");
-        QJSValue avgArr  = buf.property("average");
+        QJSValue avgArr   = buf.property("average");
 
         // Write through the cached handles (as the hot path does).
         leftArr.setProperty(0, 0.5);
@@ -11451,9 +11369,7 @@ TEST_SUITE("Cached console object handle") {
         engine.evaluate("console.log('test');");
 
         QJSValue via_cached     = m_consoleObj.property("_buf");
-        QJSValue via_two_lookup = engine.globalObject()
-                                      .property("console")
-                                      .property("_buf");
+        QJSValue via_two_lookup = engine.globalObject().property("console").property("_buf");
         // Both are arrays; first element is the same string.
         REQUIRE(via_cached.isArray());
         REQUIRE(via_two_lookup.isArray());
@@ -11487,19 +11403,17 @@ TEST_SUITE("timeOfDay 1-second throttle gate") {
         qint64 m_lastTimeOfDayMs = -1;
         qint64 nowMs             = 100; // any positive value
 
-        bool shouldRefresh = (m_cachedTimeOfDay < 0.0 ||
-                              nowMs - m_lastTimeOfDayMs >= 1000);
+        bool shouldRefresh = (m_cachedTimeOfDay < 0.0 || nowMs - m_lastTimeOfDayMs >= 1000);
         CHECK(shouldRefresh);
     }
 
     TEST_CASE("no refresh within 1 second of last refresh") {
-        double m_cachedTimeOfDay = 0.5;   // previously cached value
-        qint64 m_lastTimeOfDayMs = 5000;  // last refresh at 5000ms
-        qint64 nowMs             = 5999;  // 999ms later — below threshold
+        double m_cachedTimeOfDay = 0.5;  // previously cached value
+        qint64 m_lastTimeOfDayMs = 5000; // last refresh at 5000ms
+        qint64 nowMs             = 5999; // 999ms later — below threshold
 
-        bool shouldRefresh = (m_cachedTimeOfDay < 0.0 ||
-                              nowMs - m_lastTimeOfDayMs >= 1000);
-        CHECK(!shouldRefresh);
+        bool shouldRefresh = (m_cachedTimeOfDay < 0.0 || nowMs - m_lastTimeOfDayMs >= 1000);
+        CHECK(! shouldRefresh);
     }
 
     TEST_CASE("refresh fires at exactly 1000ms elapsed") {
@@ -11507,17 +11421,16 @@ TEST_SUITE("timeOfDay 1-second throttle gate") {
         qint64 m_lastTimeOfDayMs = 5000;
         qint64 nowMs             = 6000; // exactly 1000ms later
 
-        bool shouldRefresh = (m_cachedTimeOfDay < 0.0 ||
-                              nowMs - m_lastTimeOfDayMs >= 1000);
+        bool shouldRefresh = (m_cachedTimeOfDay < 0.0 || nowMs - m_lastTimeOfDayMs >= 1000);
         CHECK(shouldRefresh);
     }
 
     TEST_CASE("timeOfDay formula maps midnight to 0.0, noon to ~0.5, 23:59:59 to <1.0") {
         // The formula itself: no cache involved, just correctness.
-        CHECK(computeTimeOfDay(QTime(0,  0,  0)) == doctest::Approx(0.0));
-        CHECK(computeTimeOfDay(QTime(12, 0,  0)) == doctest::Approx(0.5));
-        CHECK(computeTimeOfDay(QTime(23, 59, 59))  >  0.9999);
-        CHECK(computeTimeOfDay(QTime(23, 59, 59))  <  1.0);
+        CHECK(computeTimeOfDay(QTime(0, 0, 0)) == doctest::Approx(0.0));
+        CHECK(computeTimeOfDay(QTime(12, 0, 0)) == doctest::Approx(0.5));
+        CHECK(computeTimeOfDay(QTime(23, 59, 59)) > 0.9999);
+        CHECK(computeTimeOfDay(QTime(23, 59, 59)) < 1.0);
     }
 
     TEST_CASE("cached value is unchanged across sub-1s ticks") {
@@ -11527,9 +11440,8 @@ TEST_SUITE("timeOfDay 1-second throttle gate") {
         double snapshot          = m_cachedTimeOfDay;
 
         for (int tick = 1; tick <= 50; tick++) {
-            qint64 nowMs = tick * 8; // 8ms per property tick, total 400ms < 1000ms
-            bool shouldRefresh = (m_cachedTimeOfDay < 0.0 ||
-                                  nowMs - m_lastTimeOfDayMs >= 1000);
+            qint64 nowMs         = tick * 8; // 8ms per property tick, total 400ms < 1000ms
+            bool   shouldRefresh = (m_cachedTimeOfDay < 0.0 || nowMs - m_lastTimeOfDayMs >= 1000);
             if (shouldRefresh) {
                 m_cachedTimeOfDay = computeTimeOfDay(QTime::currentTime());
                 m_lastTimeOfDayMs = nowMs;
@@ -11547,7 +11459,6 @@ TEST_SUITE("timeOfDay 1-second throttle gate") {
 // particleSubByNodeId must switch to weak_ptr or coordinated-erase before
 // landing the change that broke it (see Scene.h LIFETIME INVARIANT block).
 TEST_SUITE("ParticleSubByNodeId Lifetime") {
-
     // (1) destroyLayer JS shim source must not reach the C++ side.  The
     // shim is included verbatim into the production engine via
     // wek::qml_helper::kLayerRuntimeJs (SceneScriptShimsJs.hpp); a text
@@ -11577,7 +11488,7 @@ TEST_SUITE("ParticleSubByNodeId Lifetime") {
     // surface here once the simulated cycle is updated to invoke it.
     TEST_CASE("particleSubByNodeId raw pointers stable across cycles") {
         // 3 stable subsystem-pointer slots backed by owned storage.
-        std::vector<int>             subsystemStorage(3, 0);
+        std::vector<int>              subsystemStorage(3, 0);
         std::unordered_map<int, int*> map;
         map[100]        = &subsystemStorage[0];
         map[200]        = &subsystemStorage[1];
@@ -11629,7 +11540,7 @@ TEST_SUITE("SceneBackend dirty-layer readback bulk") {
                    "          1, 0.5, 0, 0,"
                    "          2, -1.25, 2.5, 3.75,"
                    "          3, 4.5, 0, 0];");
-        QJSValue out = e.evaluate("out");
+        QJSValue  out   = e.evaluate("out");
         const int total = out.property("length").toInt();
         REQUIRE(total == 16);
 
@@ -11675,10 +11586,10 @@ TEST_SUITE("SceneBackend dirty-layer readback bulk") {
         // coerced) into the Visible slot; both predicates must agree.
         QJSEngine e;
         e.evaluate("var out = [0, 0, 0, 0,"   // visible = 0 -> false
-                   "          1, 1, 0, 0,"   // visible = 1 -> true
+                   "          1, 1, 0, 0,"    // visible = 1 -> true
                    "          2, true, 0, 0," // bool coerced
                    "          3, false, 0, 0];");
-        QJSValue out = e.evaluate("out");
+        QJSValue  out   = e.evaluate("out");
         const int total = out.property("length").toInt();
         REQUIRE(total == 16);
 
@@ -11718,7 +11629,7 @@ TEST_SUITE("SceneBackend dirty-layer readback bulk") {
                    "          1, 1.5, 0, 0,"
                    "          5, 5.5, 0, 0,"
                    "          3, 3.5, 0, 0];");
-        QJSValue out = e.evaluate("out");
+        QJSValue           out  = e.evaluate("out");
         const QVariantList list = out.toVariant().toList();
         REQUIRE((int)list.size() == 16);
 
@@ -11743,12 +11654,11 @@ TEST_SUITE("SceneBackend dirty-layer readback bulk") {
         // needs to round-trip back through QJSValue.
         QJSEngine e;
         // 20 stride-4 entries = 80 slots = a realistic per-tick load.
-        QString gen =
-            "var out = [];"
-            "for (var i = 0; i < 20; ++i) {"
-            "    out.push(i, i * 0.5, i * 1.5, i * 2.5);"
-            "}"
-            "out";
+        QString  gen = "var out = [];"
+                       "for (var i = 0; i < 20; ++i) {"
+                       "    out.push(i, i * 0.5, i * 1.5, i * 2.5);"
+                       "}"
+                       "out";
         QJSValue out = e.evaluate(gen);
         REQUIRE(out.property("length").toInt() == 80);
 
@@ -11766,10 +11676,10 @@ TEST_SUITE("SceneBackend dirty-layer readback bulk") {
         // Stride-4 sample: idx slot, plus three value slots, decoded
         // with the same casts the drain does.
         for (int base = 0; base < 80; base += 4) {
-            const int idx = (int)list[base].toDouble();
-            const float a = (float)list[base + 1].toDouble();
-            const float b = (float)list[base + 2].toDouble();
-            const float c = (float)list[base + 3].toDouble();
+            const int   idx = (int)list[base].toDouble();
+            const float a   = (float)list[base + 1].toDouble();
+            const float b   = (float)list[base + 2].toDouble();
+            const float c   = (float)list[base + 3].toDouble();
             CHECK(idx == base / 4);
             CHECK(a == doctest::Approx((float)(idx * 0.5)));
             CHECK(b == doctest::Approx((float)(idx * 1.5)));

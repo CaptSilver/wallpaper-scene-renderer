@@ -14,9 +14,9 @@
 #include "Utils/Hash.h"
 #include "include/Vulkan/Parameters.hpp"
 #include "vvk/vulkan_wrapper.hpp"
-#include "TexFormatVk.hpp" // ToVkType(TextureFormat) — testable mapping (BC1 1-bit alpha)
+#include "TexFormatVk.hpp"        // ToVkType(TextureFormat) — testable mapping (BC1 1-bit alpha)
 #include "TextureCacheDetail.hpp" // MEM4: mipOffsets / packedTotalBytes / bytesPerBlockForFormat
-#include "ImagePayload.h"  // mayReleaseDecodedPayload / releaseDecodedPayload
+#include "ImagePayload.h"         // mayReleaseDecodedPayload / releaseDecodedPayload
 
 #include <cstdio>
 #include <cstdlib>
@@ -50,23 +50,23 @@ VkFilter ToVkType(wallpaper::TextureFilter sam) {
 }
 
 VkSamplerCreateInfo GenDepthSamplerInfo() {
-    VkSamplerCreateInfo info { .sType            = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
-                               .pNext            = nullptr,
-                               .flags            = 0,
-                               .magFilter        = VK_FILTER_NEAREST,
-                               .minFilter        = VK_FILTER_NEAREST,
-                               .mipmapMode       = VK_SAMPLER_MIPMAP_MODE_NEAREST,
-                               .addressModeU     = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-                               .addressModeV     = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-                               .addressModeW     = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
-                               .mipLodBias       = 0.0f,
-                               .anisotropyEnable = VK_FALSE,
-                               .maxAnisotropy    = 1.0f,
-                               .compareEnable    = VK_FALSE,
-                               .compareOp        = VK_COMPARE_OP_NEVER,
-                               .minLod           = 0.0f,
-                               .maxLod           = 0.0f,
-                               .borderColor      = VK_BORDER_COLOR_INT_OPAQUE_BLACK,
+    VkSamplerCreateInfo info { .sType                   = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO,
+                               .pNext                   = nullptr,
+                               .flags                   = 0,
+                               .magFilter               = VK_FILTER_NEAREST,
+                               .minFilter               = VK_FILTER_NEAREST,
+                               .mipmapMode              = VK_SAMPLER_MIPMAP_MODE_NEAREST,
+                               .addressModeU            = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                               .addressModeV            = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                               .addressModeW            = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE,
+                               .mipLodBias              = 0.0f,
+                               .anisotropyEnable        = VK_FALSE,
+                               .maxAnisotropy           = 1.0f,
+                               .compareEnable           = VK_FALSE,
+                               .compareOp               = VK_COMPARE_OP_NEVER,
+                               .minLod                  = 0.0f,
+                               .maxLod                  = 0.0f,
+                               .borderColor             = VK_BORDER_COLOR_INT_OPAQUE_BLACK,
                                .unnormalizedCoordinates = VK_FALSE };
     return info;
 }
@@ -294,19 +294,19 @@ std::optional<ExImageParameters> CreateExImage(uint32_t width, uint32_t height, 
                                                  .handleTypes =
                                                      VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT };
         VkImageCreateInfo          info {
-                     .sType       = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
-                     .pNext       = &ex_info,
-                     .imageType   = VK_IMAGE_TYPE_2D,
-                     .format      = format,
-                     .extent      = VkExtent3D { .width = width, .height = height, .depth = 1 },
-                     .mipLevels   = 1,
-                     .arrayLayers = 1,
-                     .samples     = VK_SAMPLE_COUNT_1_BIT,
-                     .tiling      = tiling,
-                     .usage       = usage,
-                     .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
-                     .queueFamilyIndexCount = 0,
-                     .initialLayout         = VK_IMAGE_LAYOUT_UNDEFINED,
+            .sType                 = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+            .pNext                 = &ex_info,
+            .imageType             = VK_IMAGE_TYPE_2D,
+            .format                = format,
+            .extent                = VkExtent3D { .width = width, .height = height, .depth = 1 },
+            .mipLevels             = 1,
+            .arrayLayers           = 1,
+            .samples               = VK_SAMPLE_COUNT_1_BIT,
+            .tiling                = tiling,
+            .usage                 = usage,
+            .sharingMode           = VK_SHARING_MODE_EXCLUSIVE,
+            .queueFamilyIndexCount = 0,
+            .initialLayout         = VK_IMAGE_LAYOUT_UNDEFINED,
         };
         image.extent = info.extent;
 
@@ -424,8 +424,7 @@ CreateImage(const Device& device, VkExtent3D extent, u32 miplevel, VkFormat form
                         .layerCount     = 1,
                     },
             };
-            VVK_CHECK_ACT(break,
-                          device.handle().CreateImageView(createinfo, image.mip0_view));
+            VVK_CHECK_ACT(break, device.handle().CreateImageView(createinfo, image.mip0_view));
         }
         // No CreateSampler here — `sampler` was resolved by the caller via
         // TextureCache::GetOrCreateSampler so identical configs reuse one
@@ -442,12 +441,11 @@ CreateImage(const Device& device, VkExtent3D extent, u32 miplevel, VkFormat form
 // VkBufferImageCopy::bufferOffset values must be multiples of the
 // format's texel block size — see bytesPerBlockForFormat() in
 // Vulkan/TextureCacheDetail.hpp.
-inline VkResult CopyImageDataWithOffsets(const BufferParameters&        staging,
-                                         std::span<const std::size_t>   mip_offsets,
-                                         std::span<const VkExtent3D>    in_exts,
-                                         const vvk::Queue&              queue,
-                                         vvk::CommandBuffer&            cmd,
-                                         const ImageParameters&         image) {
+inline VkResult CopyImageDataWithOffsets(const BufferParameters&      staging,
+                                         std::span<const std::size_t> mip_offsets,
+                                         std::span<const VkExtent3D>  in_exts,
+                                         const vvk::Queue& queue, vvk::CommandBuffer& cmd,
+                                         const ImageParameters& image) {
     VkResult result;
     do {
         result = cmd.Begin(VkCommandBufferBeginInfo {
@@ -642,15 +640,15 @@ std::optional<ExImageParameters> TextureCache::CreateExTex(uint32_t width, uint3
     };
 
     VkSampler shared_sampler = GetOrCreateSampler(sampler_info);
-    auto      opt            = CreateExImage(width,
-                             height,
-                             format,
-                             tiling,
-                             shared_sampler,
-                             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-                                 VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                             m_device.device(),
-                             m_device.gpu());
+    auto      opt = CreateExImage(width,
+                                  height,
+                                  format,
+                                  tiling,
+                                  shared_sampler,
+                                  VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                                      VK_IMAGE_USAGE_TRANSFER_DST_BIT,
+                                  m_device.device(),
+                                  m_device.gpu());
     if (opt.has_value()) {
         const auto& eximg = opt.value();
 
@@ -777,12 +775,8 @@ ImageSlotsRef TextureCache::CreateTex(Image& image) {
             extents.push_back(VkExtent3D { (u32)mip.width, (u32)mip.height, 1 });
         }
 
-        CopyImageDataWithOffsets(staging,
-                                 offsets,
-                                 extents,
-                                 m_device.graphics_queue().handle,
-                                 m_tex_cmd,
-                                 image_paras);
+        CopyImageDataWithOffsets(
+            staging, offsets, extents, m_device.graphics_queue().handle, m_tex_cmd, image_paras);
 
         m_device.handle().WaitIdle();
         ++slots_built;
@@ -1139,8 +1133,7 @@ bool TextureCache::ReuploadTex(const std::string& key, Image& image) {
             auto&      buf     = stage_bufs[j];
             VkResult   map_res = VK_SUCCESS;
             const auto mapped  = detail::acquireMappedStaging(
-                stagingBufferReusable(
-                    static_cast<bool>(buf.handle), buf.req_size, image_data.size),
+                stagingBufferReusable(static_cast<bool>(buf.handle), buf.req_size, image_data.size),
                 [&] {
                     // Only adopt the new buffer once it exists, so a transient
                     // OOM leaves last frame's buffer in place to retry with.

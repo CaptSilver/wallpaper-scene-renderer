@@ -29,11 +29,11 @@ json buildAndParseInitJson(const std::vector<std::pair<std::string, std::string>
     // don't wire parents yet.  Cache shared_ptrs so pass 2 can attach them.
     std::unordered_map<std::string, std::shared_ptr<SceneNode>> nodes;
     for (const auto& [name, _parent] : parents) {
-        auto n  = std::make_shared<SceneNode>();
-        n->ID() = next_id;
-        nodes[name] = n;
-        s.nodeNameToId[name] = next_id;
-        s.nodeById[next_id]  = n.get();
+        auto n                     = std::make_shared<SceneNode>();
+        n->ID()                    = next_id;
+        nodes[name]                = n;
+        s.nodeNameToId[name]       = next_id;
+        s.nodeById[next_id]        = n.get();
         s.layerInitialStates[name] = Scene::LayerInitialState {};
         ++next_id;
     }
@@ -71,10 +71,10 @@ TEST_SUITE("WPSceneInitJson.Hierarchy") {
         // attach to sceneGraph).  Constructed manually because the helper
         // always attaches.
         Scene s;
-        auto  n = std::make_shared<SceneNode>();
-        n->ID() = 1;
-        s.nodeNameToId["orphan"] = 1;
-        s.nodeById[1]            = n.get();
+        auto  n                        = std::make_shared<SceneNode>();
+        n->ID()                        = 1;
+        s.nodeNameToId["orphan"]       = 1;
+        s.nodeById[1]                  = n.get();
         s.layerInitialStates["orphan"] = Scene::LayerInitialState {};
         // Deliberately do NOT call sceneGraph->AppendChild(n).
         auto j = json::parse(s.SerializeLayerInitialStates());
@@ -95,10 +95,10 @@ TEST_SUITE("WPSceneInitJson.Hierarchy") {
     // the clock computed NaN -> "aN:aN:aN".
     TEST_CASE("text layer emits its static text in the init state") {
         Scene s;
-        auto  n = std::make_shared<SceneNode>();
-        n->ID() = 42;
-        s.nodeNameToId["Time Difference 1"] = 42;
-        s.nodeById[42]                      = n.get();
+        auto  n                                   = std::make_shared<SceneNode>();
+        n->ID()                                   = 42;
+        s.nodeNameToId["Time Difference 1"]       = 42;
+        s.nodeById[42]                            = n.get();
         s.layerInitialStates["Time Difference 1"] = Scene::LayerInitialState {};
         s.sceneGraph->AppendChild(n);
         TextLayerInfo tl;
@@ -116,10 +116,10 @@ TEST_SUITE("WPSceneInitJson.Hierarchy") {
         // An empty seed is identical to the proxy's '' default, so don't bloat
         // the JSON with it (matches the halign/valign/font non-empty gating).
         Scene s;
-        auto  n = std::make_shared<SceneNode>();
-        n->ID() = 43;
-        s.nodeNameToId["Blank"] = 43;
-        s.nodeById[43]          = n.get();
+        auto  n                       = std::make_shared<SceneNode>();
+        n->ID()                       = 43;
+        s.nodeNameToId["Blank"]       = 43;
+        s.nodeById[43]                = n.get();
         s.layerInitialStates["Blank"] = Scene::LayerInitialState {};
         s.sceneGraph->AppendChild(n);
         TextLayerInfo tl;
@@ -144,15 +144,15 @@ TEST_SUITE("WPSceneInitJson.Hierarchy") {
         Scene s;
         // Build three nodes; "parent" is at the scene root, "child" lives
         // under an unnamed intermediate (mimicking effect-RT wrapper).
-        auto unnamed_intermediate = std::make_shared<SceneNode>();
-        auto parent_node          = std::make_shared<SceneNode>();
-        auto child_node           = std::make_shared<SceneNode>();
-        parent_node->ID() = 100;
-        child_node->ID()  = 200;
-        s.nodeNameToId["parent"] = 100;
-        s.nodeNameToId["child"]  = 200;
-        s.nodeById[100]          = parent_node.get();
-        s.nodeById[200]          = child_node.get();
+        auto unnamed_intermediate      = std::make_shared<SceneNode>();
+        auto parent_node               = std::make_shared<SceneNode>();
+        auto child_node                = std::make_shared<SceneNode>();
+        parent_node->ID()              = 100;
+        child_node->ID()               = 200;
+        s.nodeNameToId["parent"]       = 100;
+        s.nodeNameToId["child"]        = 200;
+        s.nodeById[100]                = parent_node.get();
+        s.nodeById[200]                = child_node.get();
         s.layerInitialStates["parent"] = Scene::LayerInitialState {};
         s.layerInitialStates["child"]  = Scene::LayerInitialState {};
         // Live hierarchy: child → unnamed_intermediate → sceneGraph.  Parent
@@ -175,15 +175,15 @@ TEST_SUITE("WPSceneInitJson.Hierarchy") {
         // Parent() upward, skipping unnamed intermediates to find the
         // nearest named ancestor.
         Scene s;
-        auto wrapper      = std::make_shared<SceneNode>();
-        auto named_parent = std::make_shared<SceneNode>();
-        auto child        = std::make_shared<SceneNode>();
-        named_parent->ID() = 11;
-        child->ID()        = 22;
-        s.nodeNameToId["namedParent"] = 11;
-        s.nodeNameToId["child"]       = 22;
-        s.nodeById[11]                = named_parent.get();
-        s.nodeById[22]                = child.get();
+        auto  wrapper                       = std::make_shared<SceneNode>();
+        auto  named_parent                  = std::make_shared<SceneNode>();
+        auto  child                         = std::make_shared<SceneNode>();
+        named_parent->ID()                  = 11;
+        child->ID()                         = 22;
+        s.nodeNameToId["namedParent"]       = 11;
+        s.nodeNameToId["child"]             = 22;
+        s.nodeById[11]                      = named_parent.get();
+        s.nodeById[22]                      = child.get();
         s.layerInitialStates["namedParent"] = Scene::LayerInitialState {};
         s.layerInitialStates["child"]       = Scene::LayerInitialState {};
         // child → wrapper → named_parent → sceneGraph

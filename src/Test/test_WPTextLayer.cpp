@@ -304,7 +304,8 @@ TEST_SUITE("WPTextObject.originIsScripted") {
         nlohmann::json        j = {
             { "id", 2 },
             { "origin",
-              { { "script", "export function update(v){ v.x = 0.5 * engine.canvasSize.x; return v; }" },
+              { { "script",
+                  "export function update(v){ v.x = 0.5 * engine.canvasSize.x; return v; }" },
                 { "value", "-488 108 0" } } }
         };
         REQUIRE(obj.FromJson(j, vfs));

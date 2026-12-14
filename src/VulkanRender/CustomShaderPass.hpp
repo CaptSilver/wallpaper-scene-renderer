@@ -32,8 +32,7 @@ namespace vulkan
 // Index buffers arrive either packed two-per-slot (16-bit) or one-per-slot
 // (32-bit).  The array carries the tag; this maps it to what the bind wants.
 inline VkIndexType ToVkIndexType(SceneIndexArray::IndexWidth width) {
-    return width == SceneIndexArray::IndexWidth::U32 ? VK_INDEX_TYPE_UINT32
-                                                     : VK_INDEX_TYPE_UINT16;
+    return width == SceneIndexArray::IndexWidth::U32 ? VK_INDEX_TYPE_UINT32 : VK_INDEX_TYPE_UINT16;
 }
 
 // vkCmdBindIndexBuffer requires the buffer offset be a multiple of the index
@@ -48,7 +47,7 @@ inline VkDeviceSize IndexAlignmentFor(VkIndexType type) {
 // hemispheres — wasted fill on opaque meshes, and doubled compositing on
 // translucent shells such as a cloud or atmosphere layer.
 inline VkCullModeFlags CullModeFor(std::string_view cullmode, bool flip) {
-    const bool cull_back = (cullmode == "normal" || cullmode == "back");
+    const bool cull_back  = (cullmode == "normal" || cullmode == "back");
     const bool cull_front = (cullmode == "front");
     if (! cull_back && ! cull_front) return VK_CULL_MODE_NONE;
 
@@ -62,8 +61,7 @@ inline VkCullModeFlags CullModeFor(std::string_view cullmode, bool flip) {
 // Otherwise returns LOAD.  Pure on its two inputs — no Vulkan state.
 inline VkAttachmentLoadOp SelectOutputLoadOp(bool force_clear, bool rt_already_cleared) {
     if (force_clear) return VK_ATTACHMENT_LOAD_OP_CLEAR;
-    return rt_already_cleared ? VK_ATTACHMENT_LOAD_OP_LOAD
-                              : VK_ATTACHMENT_LOAD_OP_CLEAR;
+    return rt_already_cleared ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR;
 }
 
 // Can a pass whose node is hidden drop its whole execute() — no render pass
@@ -530,10 +528,10 @@ public:
         // samples (nullptr for bitmap textures, the depth alias and unbound
         // slots).  Set in prepare(); the handle copies below are refreshed
         // from them by rebindImages().
-        RtSlot*                  out_slot { nullptr };
-        std::vector<RtSlot*>     in_slots;
-        sprite_map_t             sprites_map;
-        std::string              camera_override; // use named camera instead of node's
+        RtSlot*              out_slot { nullptr };
+        std::vector<RtSlot*> in_slots;
+        sprite_map_t         sprites_map;
+        std::string          camera_override; // use named camera instead of node's
 
         // Reflection rendering overrides
         bool disableDepth { false };       // skip depth test/write
@@ -613,17 +611,17 @@ public:
         bool                  hasDepth { false };
         VkImageView           depthView { VK_NULL_HANDLE };
         VkImage               depthImage { VK_NULL_HANDLE };
-        std::shared_ptr<void> depthOwner;     // prevent shared depth image from being freed
+        std::shared_ptr<void> depthOwner; // prevent shared depth image from being freed
         // Typed (not shared_ptr<void>) so the barrier-emit site can read the
         // first-use latch (VmaImageParameters::initial_layout_transitioned)
         // without a static_cast.  The latch lives with the owning resource
         // so it dies when the VkImage dies — recycled handles can't fool a
         // stale tracker.  See barrier-emit site in CustomShaderPass.cpp.
         std::shared_ptr<VmaImageParameters> msaaColorOwner;
-        vvk::Framebuffer      fb;
+        vvk::Framebuffer                    fb;
         std::uint32_t                       fb_generation { 0 };
-        PipelineParameters    pipeline;
-        u32                   draw_count { 0 };
+        PipelineParameters                  pipeline;
+        u32                                 draw_count { 0 };
 
         // Whether this pass records its draw inside its own render pass
         // instance or shares one with the neighbours that write the same
@@ -697,7 +695,7 @@ public:
     bool outputSkipsRecord() const;
     // The per-frame half of this pass's demand, built from frameHideable().
     PassDemandFrame demandFrame() const override;
-    void setCanCache(bool v) { m_can_cache = v; }
+    void            setCanCache(bool v) { m_can_cache = v; }
     // True for a frame in which a slot this pass samples has no image.  The
     // pass then takes the hidden path: nothing draws from a slot with no image.
     void setBlockedThisFrame(bool b) { m_blocked_frame = b; }
@@ -807,12 +805,12 @@ private:
     std::uint32_t                     m_cached_output_generation { 0 };
     // Scratch for frameHideable(), which only the render looper calls (demandFrame and
     // execute), so no lock.
-    mutable std::vector<bool>         m_chain_scratch;
-    bool                              m_can_cache { false };
-    bool                              m_uses_time_uniforms { false };
-    bool                              m_samples_mutable_texture { false };
-    bool                              m_fb_failure_logged { false };
-    FramebufferRetirer                m_fb_retirer;
+    mutable std::vector<bool> m_chain_scratch;
+    bool                      m_can_cache { false };
+    bool                      m_uses_time_uniforms { false };
+    bool                      m_samples_mutable_texture { false };
+    bool                      m_fb_failure_logged { false };
+    FramebufferRetirer        m_fb_retirer;
 
     // Per-pass scratch storage reused across execute() calls.
     //

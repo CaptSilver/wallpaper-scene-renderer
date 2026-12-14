@@ -22,8 +22,8 @@ struct TextCanvasSize {
 // glyphs instead of the authored box.
 inline TextCanvasSize ResolveTextCanvasSize(float size_w, float size_h, float maxwidth,
                                             float pointsize, float dpi_scale) {
-    i32       texW                 = static_cast<i32>(size_w);
-    i32       texH                 = static_cast<i32>(size_h);
+    i32       texW                  = static_cast<i32>(size_w);
+    i32       texH                  = static_cast<i32>(size_h);
     const i32 placeholder_threshold = 8;
 
     // One line of this text, in the same units the authored box is in.  A box

@@ -2777,7 +2777,7 @@ TEST_SUITE("WPSceneParser::Parse (end-to-end)") {
     // reads as a note; a file that is present but unparsable is a real error.
     TEST_CASE("E2E: a missing puppet file is logged as missing, an unparsable one as a failure") {
         ensureGlslangInit();
-        auto        vfs        = makeAssetsVfsWith({
+        auto        vfs    = makeAssetsVfsWith({
             { "/models/_gone.json",
               R"({ "material": "materials/_plain.json", "puppet": "models/gone.mdl" })" },
             { "/models/_bad.json",
@@ -5110,9 +5110,9 @@ void main() {
 
     TEST_CASE("E2E: hide-pattern hides a matching image object by any comma-separated needle") {
         ensureGlslangInit();
-        LogCapture  log;
-        auto        vfs        = makeAssetsVfsWith({});
-        const char* kSceneJson = R"JSON(
+        LogCapture          log;
+        auto                vfs        = makeAssetsVfsWith({});
+        const char*         kSceneJson = R"JSON(
         {
           "general": { "clearcolor": "0 0 0",
                        "orthogonalprojection": { "width": 1280, "height": 720 } },
@@ -5155,8 +5155,8 @@ void main() {
 
     TEST_CASE("E2E: an alpha animation plays unless the author marked it paused") {
         ensureGlslangInit();
-        auto        vfs        = makeAssetsVfsWith({});
-        const char* kSceneJson = R"JSON(
+        auto                vfs        = makeAssetsVfsWith({});
+        const char*         kSceneJson = R"JSON(
         {
           "general": { "clearcolor": "0 0 0",
                        "orthogonalprojection": { "width": 1280, "height": 720 } },
@@ -5899,7 +5899,7 @@ TEST_SUITE("WPSceneParser trail and rope particle meshes") {
 
     RendererLayout parseRendererLayout(const char* rendererName) {
         ensureGlslangInit();
-        auto vfs = makeUbVfs({
+        auto vfs   = makeUbVfs({
             { "/shaders/genericropeparticle.vert", kTrivialVert },
             { "/shaders/genericropeparticle.frag", kTrivialFrag },
             { "/particle/p.json",
@@ -5945,7 +5945,7 @@ TEST_SUITE("WPSceneParser asset pools and parent links") {
     constexpr const char* kSceneHead = R"({"general":{"clearcolor":"0 0 0",
         "orthogonalprojection":{"width":1280,"height":720}},"objects":[)";
 
-    std::shared_ptr<Scene> parseScene(fs::VFS& vfs, const std::string& objects) {
+    std::shared_ptr<Scene> parseScene(fs::VFS & vfs, const std::string& objects) {
         ensureGlslangInit();
         audio::SoundManager sm;
         WPUserProperties    props {};
@@ -5965,7 +5965,7 @@ TEST_SUITE("WPSceneParser asset pools and parent links") {
     }
 
     TEST_CASE("an asset missing from its bare path is found under the script's workshop folder") {
-        auto vfs = makeAssetsVfsWith({
+        auto vfs   = makeAssetsVfsWith({
             { "/models/workshop/777/coin.json", wek::test::kPlainImageJson },
             { "/models/_plain.json", wek::test::kPlainImageJson },
         });
@@ -5976,7 +5976,7 @@ TEST_SUITE("WPSceneParser asset pools and parent links") {
     }
 
     TEST_CASE("an asset missing from both its bare path and the workshop folder gets no pool") {
-        auto vfs = makeAssetsVfsWith({
+        auto vfs   = makeAssetsVfsWith({
             { "/models/_plain.json", wek::test::kPlainImageJson },
         });
         auto scene = parseScene(*vfs, poolHost("models/coin.json", "var __workshopId = '777';"));
@@ -5985,7 +5985,7 @@ TEST_SUITE("WPSceneParser asset pools and parent links") {
     }
 
     TEST_CASE("an asset present at its bare path is pooled without consulting the workshop") {
-        auto vfs = makeAssetsVfsWith({
+        auto vfs   = makeAssetsVfsWith({
             { "/models/coin.json", wek::test::kPlainImageJson },
             { "/models/_plain.json", wek::test::kPlainImageJson },
         });
@@ -6004,7 +6004,7 @@ TEST_SUITE("WPSceneParser asset pools and parent links") {
     }
 
     TEST_CASE("an effect image drops its parent's transform, a plain image keeps it") {
-        auto vfs = makeAssetsVfsWith({
+        auto vfs   = makeAssetsVfsWith({
             { "/models/_plain.json", wek::test::kPlainImageJson },
             { "/effects/tint.json", wek::test::kEffectFileJson },
         });
@@ -6029,13 +6029,12 @@ TEST_SUITE("WPSceneParser asset pools and parent links") {
     }
 
     TEST_CASE("a group parented to an effect image takes on that image's authored transform") {
-        auto vfs = makeAssetsVfsWith({
+        auto vfs   = makeAssetsVfsWith({
             { "/models/_plain.json", wek::test::kPlainImageJson },
             { "/effects/tint.json", wek::test::kEffectFileJson },
         });
-        auto scene = parseScene(
-            *vfs,
-            R"({"id": 20, "name": "parent", "image": "models/_plain.json",
+        auto scene = parseScene(*vfs,
+                                R"({"id": 20, "name": "parent", "image": "models/_plain.json",
                 "origin": "100 50 0", "scale": "2 2 1", "angles": "0 0 0",
                 "effects": [{"id": 5, "name": "tint", "visible": true,
                              "file": "effects/tint.json"}]},
@@ -6061,7 +6060,7 @@ TEST_SUITE("WPSceneParser particle slot reuse") {
     // rope keeps its live particles together; other renderers refill whichever slot died first.
     bool leavesDeadParticleBetweenLiveOnes(const char* rendererName) {
         ensureGlslangInit();
-        auto vfs = makeUbVfs({
+        auto vfs   = makeUbVfs({
             { "/shaders/genericropeparticle.vert", kTrivialVert },
             { "/shaders/genericropeparticle.frag", kTrivialFrag },
             { "/particle/p.json",
@@ -6122,8 +6121,8 @@ TEST_SUITE("CreatePhysicalFs") {
     }
 
     TEST_CASE("a missing directory without create=true yields no filesystem") {
-        const auto dir = std::filesystem::path(wallpaper::test::ScratchDir("physfs", ::getpid())) /
-                         "never_made";
+        const auto dir =
+            std::filesystem::path(wallpaper::test::ScratchDir("physfs", ::getpid())) / "never_made";
         std::filesystem::remove_all(dir);
         CHECK(fs::CreatePhysicalFs(dir.string(), false) == nullptr);
         CHECK_FALSE(std::filesystem::exists(dir));

@@ -727,7 +727,6 @@ function _linkupHierarchy() {
 }
 )JS";
 
-
 // =====================================================================
 // Layer-proxy + thisScene block.  Builds the per-script layer-proxy
 // factories and the `thisScene` object that every SceneScript sees.

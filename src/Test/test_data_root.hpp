@@ -18,7 +18,8 @@
 #include <filesystem>
 #include <string>
 
-namespace wallpaper::test {
+namespace wallpaper::test
+{
 
 inline std::filesystem::path test_data_root() {
     if (auto* env = std::getenv("WEK_TEST_DATA_ROOT"); env && *env)
@@ -27,10 +28,9 @@ inline std::filesystem::path test_data_root() {
     return std::filesystem::path(WEK_TEST_DATA_ROOT);
 #else
     namespace fs = std::filesystem;
-    auto p = fs::current_path();
+    auto p       = fs::current_path();
     for (int i = 0; i < 8; ++i) {
-        if (fs::exists(p / "tests" / "fixtures"))
-            return p / "tests" / "fixtures";
+        if (fs::exists(p / "tests" / "fixtures")) return p / "tests" / "fixtures";
         if (! p.has_parent_path()) break;
         p = p.parent_path();
     }

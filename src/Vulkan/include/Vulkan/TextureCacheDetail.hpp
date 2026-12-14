@@ -69,8 +69,7 @@ inline std::size_t bytesPerBlockForFormat(VkFormat fmt) {
     case VK_FORMAT_BC1_RGBA_UNORM_BLOCK:
     case VK_FORMAT_BC1_RGBA_SRGB_BLOCK:
     case VK_FORMAT_BC4_UNORM_BLOCK:
-    case VK_FORMAT_BC4_SNORM_BLOCK:
-        return 8;
+    case VK_FORMAT_BC4_SNORM_BLOCK: return 8;
     case VK_FORMAT_BC2_UNORM_BLOCK:
     case VK_FORMAT_BC2_SRGB_BLOCK:
     case VK_FORMAT_BC3_UNORM_BLOCK:
@@ -80,10 +79,8 @@ inline std::size_t bytesPerBlockForFormat(VkFormat fmt) {
     case VK_FORMAT_BC6H_UFLOAT_BLOCK:
     case VK_FORMAT_BC6H_SFLOAT_BLOCK:
     case VK_FORMAT_BC7_UNORM_BLOCK:
-    case VK_FORMAT_BC7_SRGB_BLOCK:
-        return 16;
-    default:
-        return 1;
+    case VK_FORMAT_BC7_SRGB_BLOCK: return 16;
+    default: return 1;
     }
 }
 
@@ -94,8 +91,7 @@ inline std::size_t bytesPerBlockForFormat(VkFormat fmt) {
 //
 // Callers pass dst as a pre-sized buffer (at least packedTotalBytes() bytes).
 inline void packMipsIntoBuffer(std::span<const std::pair<const std::uint8_t*, std::size_t>> mips,
-                               std::span<const std::size_t>                                 offsets,
-                               std::uint8_t*                                                dst) {
+                               std::span<const std::size_t> offsets, std::uint8_t* dst) {
     for (std::size_t j = 0; j < mips.size(); ++j) {
         std::memcpy(dst + offsets[j], mips[j].first, mips[j].second);
     }
@@ -191,8 +187,7 @@ inline bool shouldLogUploadFailure(std::uint64_t prior_failures) {
 // `env` mirrors std::getenv()'s return shape (NUL-terminated cstr or
 // nullptr); pass a closure in tests, std::getenv in production.
 inline std::uint32_t parseQueryCapEnv(const char* env, std::uint32_t default_cap,
-                                      std::uint32_t min_cap = 8,
-                                      std::uint32_t max_cap = 4096) {
+                                      std::uint32_t min_cap = 8, std::uint32_t max_cap = 4096) {
     if (env == nullptr || env[0] == '\0') return default_cap;
     char*               endp = nullptr;
     const unsigned long val  = std::strtoul(env, &endp, 10);
@@ -218,8 +213,8 @@ inline bool queryPoolOverCap(std::size_t size, std::size_t soft_cap) { return si
 // touched; if every entry is persist=true, the result is empty and the pool
 // stays above the cap (intentional — the cap is soft).
 inline std::vector<std::size_t> selectEvictionVictims(std::span<const std::uint64_t> lru_ticks,
-                                                     std::span<const std::uint8_t>  persist,
-                                                     std::size_t soft_cap) {
+                                                      std::span<const std::uint8_t>  persist,
+                                                      std::size_t                    soft_cap) {
     if (lru_ticks.size() <= soft_cap) return {};
     if (lru_ticks.size() != persist.size()) return {};
 
@@ -237,8 +232,8 @@ inline std::vector<std::size_t> selectEvictionVictims(std::span<const std::uint6
         return a.first < b.first;
     });
 
-    const std::size_t       overflow = lru_ticks.size() - soft_cap;
-    const std::size_t       take     = std::min(overflow, cold.size());
+    const std::size_t        overflow = lru_ticks.size() - soft_cap;
+    const std::size_t        take     = std::min(overflow, cold.size());
     std::vector<std::size_t> victims;
     victims.reserve(take);
     for (std::size_t i = 0; i < take; ++i) victims.push_back(cold[i].second);
@@ -264,7 +259,8 @@ inline std::vector<std::uint8_t> effectiveEvictionPersist(std::span<const std::u
     if (persist.size() != last_gen.size()) return {};
     std::vector<std::uint8_t> out(persist.size());
     for (std::size_t i = 0; i < persist.size(); ++i) {
-        out[i] = (persist[i] || last_gen[i] == current_gen) ? std::uint8_t { 1 } : std::uint8_t { 0 };
+        out[i] =
+            (persist[i] || last_gen[i] == current_gen) ? std::uint8_t { 1 } : std::uint8_t { 0 };
     }
     return out;
 }

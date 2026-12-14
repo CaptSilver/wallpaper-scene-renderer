@@ -67,7 +67,7 @@ struct TextLayerInfo {
     // change at runtime (SceneScript thisLayer.horizontalalign/verticalalign/font/alignment).
     // Cleared once the re-rasterized bitmap has actually reached the GPU; a refused
     // upload leaves it set so the next frame retries.
-    bool        textStyleDirty { false };
+    bool textStyleDirty { false };
 };
 
 struct SceneColorScript {
@@ -89,12 +89,12 @@ struct SceneColorScript {
 // the same (nodeId, effectIdx, uniformName, floats) wire as
 // thisLayer.getEffect(...).getMaterial().setValue(...).
 struct SceneShaderValueScript {
-    i32                id { -1 };         // owning layer id (Scene::nodeNameToId)
-    i32                effectIdx { 0 };   // index into effects[] (0-based)
-    std::string        uniformName;       // author-facing name (alias-resolved at drain)
-    std::string        script;            // JavaScript source
-    std::string        scriptProperties;  // JSON-serialized initial scriptProperties
-    std::vector<float> initialValue;      // parsed scene.json `value` (scalar or vec)
+    i32                id { -1 };        // owning layer id (Scene::nodeNameToId)
+    i32                effectIdx { 0 };  // index into effects[] (0-based)
+    std::string        uniformName;      // author-facing name (alias-resolved at drain)
+    std::string        script;           // JavaScript source
+    std::string        scriptProperties; // JSON-serialized initial scriptProperties
+    std::vector<float> initialValue;     // parsed scene.json `value` (scalar or vec)
     // Hint to the dispatch loop: the script's update(value) wants its arg
     // shaped as scalar (1), Vec2 (2), Vec3 (3), or Vec4 (4).  Inferred from
     // initialValue size; lets the dispatch present `update` with the right
@@ -336,7 +336,7 @@ public:
 
         const u64 pixels = (u64)out_w * (u64)out_h;
         const u64 total  = pixels + concurrent_pixels;
-        const u32 tier = total <= kMsaa4xMaxPixels ? 4u : (total <= kMsaa2xMaxPixels ? 2u : 1u);
+        const u32 tier   = total <= kMsaa4xMaxPixels ? 4u : (total <= kMsaa2xMaxPixels ? 2u : 1u);
 
         u32 samples = requested < tier ? requested : tier;
         if (samples > 1 && pixels * (u64)pass_count * samples > kMsaaResolveBudget) samples = 1u;
@@ -385,7 +385,7 @@ public:
     // density modulator (a later integration step may plug it through, or
     // remove the field if no source surfaces).
     struct VolumetricsConfig {
-        bool  enabled                 { false };
+        bool  enabled { false };
         float globalDensityMultiplier { 1.0f };
         // QUALITY combo emitted into the per-light volumetric materials,
         // sourced from the per-wallpaper post-processing tier.  Default 2
@@ -408,7 +408,7 @@ public:
             std::shared_ptr<SceneNode> fullscreen_node;
             bool                       is_inside_this_frame { false };
         };
-        std::vector<PerLight>      per_light;
+        std::vector<PerLight> per_light;
         // Global single-instance nodes for the post-per-light chain stages.
         std::shared_ptr<SceneNode> blur_h_node;
         std::shared_ptr<SceneNode> blur_v_node;
@@ -429,7 +429,7 @@ public:
     // non-reactive scenes without re-scanning particleSubByNodeId.
     bool hasAudioReactiveParticles { false };
 
-    std::vector<TextLayerInfo>         textLayers;
+    std::vector<TextLayerInfo> textLayers;
     // Transform-only helper nodes (no mesh, never traversed) that carry a
     // baked world transform so a non-effect child can recover its parent's
     // position after that parent's live node was reset to identity for its own
@@ -447,11 +447,11 @@ public:
     // `offset` is the constant `boneWorld * attachment` factor (identity when
     // the child has no bone attachment).
     struct AttachmentProxyLink {
-        SceneNode*      proxy { nullptr };  // proxy whose world is refreshed
-        i32             parent_id { -1 };   // live parent to read the world from
-        i32             child_id { -1 };    // child node (to re-dirty its subtree)
+        SceneNode*      proxy { nullptr }; // proxy whose world is refreshed
+        i32             parent_id { -1 };  // live parent to read the world from
+        i32             child_id { -1 };   // child node (to re-dirty its subtree)
         Eigen::Matrix4d offset { Eigen::Matrix4d::Identity() };
-        int             depth { 0 };        // parent-chain depth; refresh parents first
+        int             depth { 0 }; // parent-chain depth; refresh parents first
     };
     std::vector<AttachmentProxyLink> attachmentProxyLinks;
 
@@ -598,7 +598,7 @@ public:
     // when this is false.  Sticky-on within a scene; resets implicitly
     // on scene swap (a new Scene is constructed).  Mirrors the
     // WorldCacheGate pattern.
-    mutable std::atomic<bool>                   needsSpriteSnapshot { false };
+    mutable std::atomic<bool> needsSpriteSnapshot { false };
 
     // Layer name → initial transform state for JS proxy initialization
     struct LayerInitialState {
@@ -864,7 +864,7 @@ public:
     }
 
     std::vector<std::pair<i32, i32>> TakePendingChildSorts() {
-        std::lock_guard<std::mutex> lk(m_pending_sort_mutex);
+        std::lock_guard<std::mutex>      lk(m_pending_sort_mutex);
         std::vector<std::pair<i32, i32>> out;
         out.swap(m_pending_child_sorts);
         return out;

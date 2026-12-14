@@ -170,8 +170,8 @@ struct GlyphCacheKey {
 struct GlyphCacheKeyHash {
     std::size_t operator()(const GlyphCacheKey& k) const noexcept {
         std::size_t h = reinterpret_cast<std::uintptr_t>(k.face);
-        h = h * 1099511628211ull ^ static_cast<std::size_t>(k.pixelSize);
-        h = h * 1099511628211ull ^ static_cast<std::size_t>(k.glyphIdx);
+        h             = h * 1099511628211ull ^ static_cast<std::size_t>(k.pixelSize);
+        h             = h * 1099511628211ull ^ static_cast<std::size_t>(k.glyphIdx);
         return h;
     }
 };
@@ -184,11 +184,12 @@ struct CachedGlyph {
     i32                  advance_x_pixels { 0 };
 };
 
-constexpr std::size_t kMaxGlyphCacheEntries = 256;
+constexpr std::size_t                            kMaxGlyphCacheEntries = 256;
 std::list<std::pair<GlyphCacheKey, CachedGlyph>> s_glyphLru;
 std::unordered_map<GlyphCacheKey, std::list<std::pair<GlyphCacheKey, CachedGlyph>>::iterator,
-                   GlyphCacheKeyHash>            s_glyphIdx;
-std::size_t                                      s_glyphCacheHits { 0 };
+                   GlyphCacheKeyHash>
+            s_glyphIdx;
+std::size_t s_glyphCacheHits { 0 };
 
 // Forward-decl for the helper used by both face-eviction sites; defined
 // after EffectiveAdvance below (the function it calls).
@@ -534,9 +535,8 @@ const CachedGlyph* acquireGlyphLocked(FT_Face face, FT_UInt pixelSize, FT_UInt g
         static_cast<std::size_t>(g->bitmap.pitch); // sign-checked positive above
     for (u32 row = 0; row < entry.rows; ++row) {
         const uint8_t* src = g->bitmap.buffer + static_cast<std::size_t>(row) * pitch;
-        std::memcpy(entry.pixels.data() + static_cast<std::size_t>(row) * entry.width,
-                    src,
-                    entry.width);
+        std::memcpy(
+            entry.pixels.data() + static_cast<std::size_t>(row) * entry.width, src, entry.width);
     }
     s_glyphLru.push_front({ key, std::move(entry) });
     s_glyphIdx[key] = s_glyphLru.begin();
@@ -860,8 +860,7 @@ std::shared_ptr<Image> WPTextRenderer::RenderText(const std::string& fontData, f
                     i32 py = by + static_cast<i32>(row);
                     if (px < 0 || px >= width || py < 0 || py >= height) continue;
 
-                    uint8_t alpha =
-                        cg->pixels[static_cast<std::size_t>(row) * cg->width + col];
+                    uint8_t alpha = cg->pixels[static_cast<std::size_t>(row) * cg->width + col];
                     if (alpha == 0) continue;
 
                     usize bidx = (static_cast<usize>(py) * static_cast<usize>(width) +
@@ -1010,10 +1009,10 @@ int WPTextRenderer::TEST_measureLineWidthWithKerning(const std::string& fontData
     if (pixelSize < 4) pixelSize = 4;
     FT_Face  face = nullptr;
     FT_Error err  = FT_New_Memory_Face(s_ftLib,
-                                      reinterpret_cast<const FT_Byte*>(fontData.data()),
-                                      static_cast<FT_Long>(fontData.size()),
-                                      0,
-                                      &face);
+                                       reinterpret_cast<const FT_Byte*>(fontData.data()),
+                                       static_cast<FT_Long>(fontData.size()),
+                                       0,
+                                       &face);
     if (err || ! face) return -1;
     FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(pixelSize));
     int      loadFails = 0;
@@ -1039,10 +1038,10 @@ int WPTextRenderer::TEST_measureLineWidthNoKerning(const std::string& fontData, 
     if (pixelSize < 4) pixelSize = 4;
     FT_Face  face = nullptr;
     FT_Error err  = FT_New_Memory_Face(s_ftLib,
-                                      reinterpret_cast<const FT_Byte*>(fontData.data()),
-                                      static_cast<FT_Long>(fontData.size()),
-                                      0,
-                                      &face);
+                                       reinterpret_cast<const FT_Byte*>(fontData.data()),
+                                       static_cast<FT_Long>(fontData.size()),
+                                       0,
+                                       &face);
     if (err || ! face) return -1;
     FT_Set_Pixel_Sizes(face, 0, static_cast<FT_UInt>(pixelSize));
     int w = MeasureLineWidthUnkerned(face, line);
@@ -1066,10 +1065,10 @@ bool WPTextRenderer::TEST_hostFontHasKerning(const std::string& fontData) {
     }
     FT_Face  face = nullptr;
     FT_Error err  = FT_New_Memory_Face(s_ftLib,
-                                      reinterpret_cast<const FT_Byte*>(fontData.data()),
-                                      static_cast<FT_Long>(fontData.size()),
-                                      0,
-                                      &face);
+                                       reinterpret_cast<const FT_Byte*>(fontData.data()),
+                                       static_cast<FT_Long>(fontData.size()),
+                                       0,
+                                       &face);
     if (err || ! face) return false;
     bool hk = FT_HAS_KERNING(face);
     FT_Done_Face(face);

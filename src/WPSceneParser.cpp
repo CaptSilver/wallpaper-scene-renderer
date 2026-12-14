@@ -279,13 +279,20 @@ void GenVolumeSphereMesh(SceneMesh& mesh) {
     const float     kInvLen = 1.0f / std::sqrt(1.0f + t * t);
     // Twelve icosahedron vertex positions (three orthogonal golden rectangles).
     const std::array<std::array<float, 3>, 12> base = { {
-        { { -1,  t,  0 } }, { {  1,  t,  0 } }, { { -1, -t,  0 } }, { {  1, -t,  0 } },
-        { {  0, -1,  t } }, { {  0,  1,  t } }, { {  0, -1, -t } }, { {  0,  1, -t } },
-        { {  t,  0, -1 } }, { {  t,  0,  1 } }, { { -t,  0, -1 } }, { { -t,  0,  1 } },
+        { { -1, t, 0 } },
+        { { 1, t, 0 } },
+        { { -1, -t, 0 } },
+        { { 1, -t, 0 } },
+        { { 0, -1, t } },
+        { { 0, 1, t } },
+        { { 0, -1, -t } },
+        { { 0, 1, -t } },
+        { { t, 0, -1 } },
+        { { t, 0, 1 } },
+        { { -t, 0, -1 } },
+        { { -t, 0, 1 } },
     } };
-    SceneVertexArray va(
-        { { std::string(WE_IN_POSITION), VertexType::FLOAT3 } },
-        base.size());
+    SceneVertexArray   va({ { std::string(WE_IN_POSITION), VertexType::FLOAT3 } }, base.size());
     std::vector<float> positions;
     positions.reserve(base.size() * 3);
     for (const auto& v : base) {
@@ -298,10 +305,9 @@ void GenVolumeSphereMesh(SceneMesh& mesh) {
 
     // Twenty triangle faces, CCW winding from outside.
     static constexpr std::array<uint32_t, 60> idx { {
-        0, 11,  5,    0,  5,  1,    0,  1,  7,    0,  7, 10,    0, 10, 11,
-        1,  5,  9,    5, 11,  4,   11, 10,  2,   10,  7,  6,    7,  1,  8,
-        3,  9,  4,    3,  4,  2,    3,  2,  6,    3,  6,  8,    3,  8,  9,
-        4,  9,  5,    2,  4, 11,    6,  2, 10,    8,  6,  7,    9,  8,  1,
+        0, 11, 5,  0, 5,  1, 0, 1, 7, 0, 7,  10, 0, 10, 11, 1, 5, 9, 5, 11,
+        4, 11, 10, 2, 10, 7, 6, 7, 1, 8, 3,  9,  4, 3,  4,  2, 3, 2, 6, 3,
+        6, 8,  3,  8, 9,  4, 9, 5, 2, 4, 11, 6,  2, 10, 8,  6, 7, 9, 8, 1,
     } };
     // Full 32-bit values, one per slot — unlike the mesh paths that pack two
     // 16-bit indices per slot.  The array has to say so or the bind reads each
@@ -1139,9 +1145,9 @@ void ParseCamera(ParseContext& context, wpscene::WPScene& sc, const nlohmann::js
 
     if (! general.isOrtho) {
         // 3D perspective scene — use eye/center/up from scene camera
-        const auto cam_layer = FindCameraLayer(json.contains("objects") ? json.at("objects")
-                                                                        : nlohmann::json::array());
-        const float fov = CameraFovFor(cam_layer, general.fov);
+        const auto  cam_layer = FindCameraLayer(json.contains("objects") ? json.at("objects")
+                                                                         : nlohmann::json::array());
+        const float fov       = CameraFovFor(cam_layer, general.fov);
 
         float aspect = (float)context.ortho_w / (float)context.ortho_h;
         scene.cameras["global"] =
@@ -1296,16 +1302,13 @@ void ParseCamera(ParseContext& context, wpscene::WPScene& sc, const nlohmann::js
     }
 }
 
-void InitContext(ParseContext&                     context,
-                 fs::VFS&                          vfs,
-                 wpscene::WPScene&                 sc,
+void InitContext(ParseContext& context, fs::VFS& vfs, wpscene::WPScene& sc,
                  std::unique_ptr<WPTexImageParser> prebuiltParser = nullptr) {
-    context.scene   = std::make_shared<Scene>();
-    context.vfs     = &vfs;
-    auto& scene     = *context.scene;
-    scene.imageParser = prebuiltParser
-                            ? std::unique_ptr<IImageParser>(std::move(prebuiltParser))
-                            : std::make_unique<WPTexImageParser>(&vfs);
+    context.scene     = std::make_shared<Scene>();
+    context.vfs       = &vfs;
+    auto& scene       = *context.scene;
+    scene.imageParser = prebuiltParser ? std::unique_ptr<IImageParser>(std::move(prebuiltParser))
+                                       : std::make_unique<WPTexImageParser>(&vfs);
     scene.paritileSys->gener = std::make_unique<WPParticleRawGener>();
     scene.shaderValueUpdater = std::make_unique<WPShaderValueUpdater>(&scene);
     GenCardMesh(scene.default_effect_mesh, { 2, 2 });
@@ -1404,8 +1407,9 @@ void resolveImageAutosize(ParseContext& context, wpscene::WPImageObject& wpimgob
     }
 }
 
-std::unique_ptr<WPMdl> loadPuppetModel(ParseContext& context, const wpscene::WPImageObject& wpimgobj) {
-    auto& vfs = *context.vfs;
+std::unique_ptr<WPMdl> loadPuppetModel(ParseContext&                 context,
+                                       const wpscene::WPImageObject& wpimgobj) {
+    auto&                  vfs = *context.vfs;
     std::unique_ptr<WPMdl> puppet;
     if (! wpimgobj.puppet.empty()) {
         puppet = std::make_unique<WPMdl>();
@@ -1544,7 +1548,7 @@ struct ImageOffscreenRouting {
     bool isScriptedLayer;
 };
 
-ImageOffscreenRouting computeOffscreenRouting(const ParseContext&            context,
+ImageOffscreenRouting computeOffscreenRouting(const ParseContext&           context,
                                               const wpscene::WPImageObject& wpimgobj) {
     // Invisible nodes are processed as offscreen dependency nodes:
     // their output is written to a per-node RT (not the main scene output) so
@@ -1613,7 +1617,7 @@ std::optional<wpscene::WPMaterial> loadEffectPassthroughMaterial(fs::VFS& vfs) {
     return mat;
 }
 
-std::optional<BlendMode> applyColorBlendOverride(ParseContext&            context,
+std::optional<BlendMode> applyColorBlendOverride(ParseContext&           context,
                                                  wpscene::WPImageObject& wpimgobj) {
     auto& vfs = *context.vfs;
     // colorBlendMode: prefer hardware blend when a direct equivalent exists;
@@ -1663,8 +1667,9 @@ ImageEffectCounts countVisibleEffects(const std::vector<wpscene::WPImageEffect>&
 }
 
 // Returns true if a placeholder was registered and the caller must early-return.
-bool registerScriptHostPlaceholderIfNoEffectFullscreen(
-    ParseContext& context, const wpscene::WPImageObject& wpimgobj, bool hasEffect) {
+bool registerScriptHostPlaceholderIfNoEffectFullscreen(ParseContext&                 context,
+                                                       const wpscene::WPImageObject& wpimgobj,
+                                                       bool                          hasEffect) {
     // No-effect fullscreen layer: skip rendering BUT still register a bare
     // placeholder node so SceneScript can find this layer via
     // thisScene.getLayer(name).  Wallpapers (e.g. 3470764447 Nightingale "后处理层")
@@ -1676,8 +1681,8 @@ bool registerScriptHostPlaceholderIfNoEffectFullscreen(
     // and any script that touches `thisLayer.foo` would crash quietly.
     if (! hasEffect && wpimgobj.fullscreen) {
         auto spPlaceholder  = std::make_shared<SceneNode>(Vector3f(wpimgobj.origin.data()),
-                                                         Vector3f(wpimgobj.scale.data()),
-                                                         Vector3f(wpimgobj.angles.data()));
+                                                          Vector3f(wpimgobj.scale.data()),
+                                                          Vector3f(wpimgobj.angles.data()));
         spPlaceholder->ID() = wpimgobj.id;
         spPlaceholder->SetVisible(wpimgobj.visible);
         spPlaceholder->SetOffscreen(true); // never rendered (no mesh/material)
@@ -1703,9 +1708,9 @@ struct ComposePassthroughResult {
 
 // Returns nullopt on PARSE_JSON failure (caller must early-return).
 // May mutate count_eff/hasEffect/wpimgobj.effects when a passthrough is synthesized.
-std::optional<ComposePassthroughResult> synthesizePassthroughForCompose(
-    ParseContext& context, wpscene::WPImageObject& wpimgobj, int32_t& count_eff,
-    bool& hasEffect) {
+std::optional<ComposePassthroughResult>
+synthesizePassthroughForCompose(ParseContext& context, wpscene::WPImageObject& wpimgobj,
+                                int32_t& count_eff, bool& hasEffect) {
     auto& vfs = *context.vfs;
     // `projectlayer` is WE's "entire project as a layer": it uses the same
     // composelayer material with passthrough, plus projectlayer/autosize, and the
@@ -1791,9 +1796,8 @@ bool synthesizePassthroughForIsolatedLink(ParseContext& context, wpscene::WPImag
     return true;
 }
 
-std::shared_ptr<SceneNode> createImageNode(ParseContext& context,
-                                           const wpscene::WPImageObject& wpimgobj,
-                                           bool isOffscreen,
+std::shared_ptr<SceneNode> createImageNode(ParseContext&                 context,
+                                           const wpscene::WPImageObject& wpimgobj, bool isOffscreen,
                                            bool isScriptedLayer) {
     // wpimgobj.origin[1] = context.ortho_h - wpimgobj.origin[1];
     auto spImgNode = std::make_shared<SceneNode>(Vector3f(wpimgobj.origin.data()),
@@ -1885,9 +1889,8 @@ struct ImageBaseMaterial {
 
 std::optional<ImageBaseMaterial> loadImageBaseMaterial(ParseContext&                 context,
                                                        const wpscene::WPImageObject& wpimgobj,
-                                                       SceneNode*                    spImgNode,
-                                                       bool                          hasEffect,
-                                                       const WPMdl*                  puppet) {
+                                                       SceneNode* spImgNode, bool hasEffect,
+                                                       const WPMdl* puppet) {
     auto&             vfs = *context.vfs;
     SceneMaterial     material;
     WPShaderValueData svData;
@@ -1965,10 +1968,9 @@ std::optional<ImageBaseMaterial> loadImageBaseMaterial(ParseContext&            
         }
     }
 
-    return ImageBaseMaterial { std::move(material),
-                               std::move(svData),
-                               std::move(shaderInfo),
-                               std::move(baseConstSvs) };
+    return ImageBaseMaterial {
+        std::move(material), std::move(svData), std::move(shaderInfo), std::move(baseConstSvs)
+    };
 }
 
 struct TextBaseMaterial {
@@ -1978,10 +1980,10 @@ struct TextBaseMaterial {
 };
 
 // Load material
-std::optional<TextBaseMaterial> loadTextBaseMaterial(ParseContext&                 context,
-                                                     const wpscene::WPTextObject&  textObj,
-                                                     wpscene::WPMaterial&          wpMat,
-                                                     SceneNode*                    spNodeRaw) {
+std::optional<TextBaseMaterial> loadTextBaseMaterial(ParseContext&                context,
+                                                     const wpscene::WPTextObject& textObj,
+                                                     wpscene::WPMaterial&         wpMat,
+                                                     SceneNode*                   spNodeRaw) {
     auto&             vfs = *context.vfs;
     SceneMaterial     material;
     WPShaderValueData svData;
@@ -2016,7 +2018,8 @@ struct TextFontLoadResult {
 // Try to load text-object font data from VFS, with systemfont fallback.
 // Returns std::nullopt if the font could not be loaded (caller should create
 // a placeholder node and abort the parse).
-std::optional<TextFontLoadResult> loadTextFontData(fs::VFS& vfs, const wpscene::WPTextObject& textObj) {
+std::optional<TextFontLoadResult> loadTextFontData(fs::VFS&                     vfs,
+                                                   const wpscene::WPTextObject& textObj) {
     std::string fontData;
     std::string fontLoadedFrom;
     // Load font from VFS — try /assets/ prefix first (PKG assets), then bare path.
@@ -2052,7 +2055,7 @@ std::optional<TextFontLoadResult> loadTextFontData(fs::VFS& vfs, const wpscene::
              textObj.id,
              fontLoadedFrom.c_str(),
              fontData.size());
-    return TextFontLoadResult{ std::move(fontData), std::move(fontLoadedFrom) };
+    return TextFontLoadResult { std::move(fontData), std::move(fontLoadedFrom) };
 }
 
 // Thin adapter over the pure canvas-size rule so the rule itself stays
@@ -2068,11 +2071,9 @@ TextCanvasSize resolveTextCanvasSize(const wpscene::WPTextObject& textObj) {
 // Returns spMesh; populates effct_final_mesh in-place. effct_final_mesh MUST
 // be default-constructed by the caller and lives on the caller's stack.
 std::shared_ptr<SceneMesh> buildImageMesh(wpscene::WPImageObject& wpimgobj,
-                                          const SceneMaterial&    material,
-                                          WPShaderValueData&      svData,
-                                          const WPMdl*            puppet,
-                                          bool                    hasEffect,
-                                          SceneMesh&              effct_final_mesh) {
+                                          const SceneMaterial& material, WPShaderValueData& svData,
+                                          const WPMdl* puppet, bool hasEffect,
+                                          SceneMesh& effct_final_mesh) {
     // mesh
     auto  spMesh = std::make_shared<SceneMesh>();
     auto& mesh   = *spMesh;
@@ -2121,10 +2122,8 @@ std::shared_ptr<SceneMesh> buildImageMesh(wpscene::WPImageObject& wpimgobj,
     return spMesh;
 }
 
-BlendMode applyFinalBlendOverride(SceneMaterial&                material,
-                                  BlendMode                     colorBlendOverride,
-                                  bool                          hasEffect,
-                                  bool                          isCompose,
+BlendMode applyFinalBlendOverride(SceneMaterial& material, BlendMode colorBlendOverride,
+                                  bool hasEffect, bool isCompose,
                                   const wpscene::WPImageObject& wpimgobj) {
     const auto blend  = SplitColorBlendOverride(material.blenmode, colorBlendOverride, hasEffect);
     material.blenmode = blend.base;
@@ -2140,14 +2139,11 @@ BlendMode applyFinalBlendOverride(SceneMaterial&                material,
     return imgBlendMode;
 }
 
-void attachMaterialAndUserBindings(ParseContext&                     context,
-                                   const wpscene::WPImageObject&     wpimgobj,
+void attachMaterialAndUserBindings(ParseContext& context, const wpscene::WPImageObject& wpimgobj,
                                    const std::shared_ptr<SceneNode>& spImgNode,
-                                   const std::shared_ptr<SceneMesh>& spMesh,
-                                   SceneMesh&                        mesh,
-                                   SceneMaterial&&                   material,
-                                   const WPShaderInfo&               shaderInfo,
-                                   const WPShaderValueData&          svData) {
+                                   const std::shared_ptr<SceneMesh>& spMesh, SceneMesh& mesh,
+                                   SceneMaterial&& material, const WPShaderInfo& shaderInfo,
+                                   const WPShaderValueData& svData) {
     // Base material keeps its declared blend (typically Translucent) even
     // when it's the first node of an effect chain.  Combined with the
     // CLEAR-on-first-write logic in CustomShaderPass.cpp (which initialises
@@ -2181,8 +2177,7 @@ void attachMaterialAndUserBindings(ParseContext&                     context,
 
 void computeWorldTransformAndAttachments(ParseContext&                 context,
                                          const wpscene::WPImageObject& wpimgobj,
-                                         const SceneNode*              spImgNode,
-                                         const WPMdl*                  puppet) {
+                                         const SceneNode* spImgNode, const WPMdl* puppet) {
     Eigen::Matrix4d local = spImgNode->GetLocalTrans();
     // Track this node's puppet so its children can resolve their
     // "attachment" field against this puppet's MDAT attachment table.
@@ -2383,9 +2378,8 @@ AttachmentProxyWorld attachmentProxyWorld(const ParseContext& context, i32 paren
                                           const std::string& attachment) {
     Eigen::Matrix4d offset = resolveParentAttachOffset(context, parent_id, attachment);
     auto            it     = context.original_world_transforms.find(parent_id);
-    Eigen::Matrix4d pworld = (it != context.original_world_transforms.end())
-                                 ? it->second
-                                 : Eigen::Matrix4d::Identity();
+    Eigen::Matrix4d pworld =
+        (it != context.original_world_transforms.end()) ? it->second : Eigen::Matrix4d::Identity();
     return { pworld * offset, offset };
 }
 
@@ -2695,11 +2689,11 @@ void assembleEffectChain(ParseContext& context, wpscene::WPImageObject& wpimgobj
         // unconditionally sharing "global"'s node left this camera's VP at
         // Identity for every 3D-scene compose layer.
         const std::string finalCamName =
-            UsesOrthoOverlayCamera(
-                scene.cameras.count("global_ortho") != 0,
-                wpimgobj.perspective,
-                InheritsModelSpace(
-                    wpimgobj.parent_id, context.model_object_ids, context.declared_parent))
+            UsesOrthoOverlayCamera(scene.cameras.count("global_ortho") != 0,
+                                   wpimgobj.perspective,
+                                   InheritsModelSpace(wpimgobj.parent_id,
+                                                      context.model_object_ids,
+                                                      context.declared_parent))
                 ? "global_ortho"
                 : "global";
         auto& finalCam = scene.cameras.at(finalCamName);
@@ -2744,8 +2738,8 @@ void assembleEffectChain(ParseContext& context, wpscene::WPImageObject& wpimgobj
         // The pingpong stays cleared, BlendReflect over a transparent
         // pingpong = no-op, no blue box.
         const bool forcePassthroughForCopyBg = isCompose && ! wpimgobj.copybackground;
-        imgEffectLayer->SetPassthrough(
-            isCompose && (wpimgobj.config.passthrough || forcePassthroughForCopyBg));
+        imgEffectLayer->SetPassthrough(isCompose &&
+                                       (wpimgobj.config.passthrough || forcePassthroughForCopyBg));
         imgEffectLayer->SetComposeLayer(isCompose);
         imgEffectLayer->SetCopyBackground(wpimgobj.copybackground);
         // Only visible (non-offscreen, non-fullscreen) nodes inherit the
@@ -2803,8 +2797,8 @@ void assembleEffectChain(ParseContext& context, wpscene::WPImageObject& wpimgobj
             float hw = (wpimgobj.size[0] / 2.0f) * wpimgobj.scale[0];
             float hh = (wpimgobj.size[1] / 2.0f) * wpimgobj.scale[1];
             if (hw > 0.0f && hh > 0.0f) {
-                float s = std::max((max_hx * ct + max_hy * st) / hw,
-                                   (max_hx * st + max_hy * ct) / hh);
+                float s =
+                    std::max((max_hx * ct + max_hy * st) / hw, (max_hx * st + max_hy * ct) / hh);
                 if (s > 1.01f) {
                     s       = std::min(s, 3.0f);
                     auto sc = imgEffectLayer->FinalNode().Scale();
@@ -2894,27 +2888,24 @@ void assembleEffectChain(ParseContext& context, wpscene::WPImageObject& wpimgobj
     if (! finalCamera.empty()) imgEffectLayer->SetFinalCamera(std::move(finalCamera));
 }
 
-void applyFlatPerspectiveOrthoCamera(const ParseContext& context,
-                                     const wpscene::WPImageObject& wpimgobj,
-                                     const std::shared_ptr<SceneNode>& spImgNode,
-                                     bool hasEffect) {
+void applyFlatPerspectiveOrthoCamera(const ParseContext&               context,
+                                     const wpscene::WPImageObject&     wpimgobj,
+                                     const std::shared_ptr<SceneNode>& spImgNode, bool hasEffect) {
     // In perspective scenes, flat image layers without effects use the ortho
     // overlay camera instead of the perspective camera.  This makes SceneScript
     // origin values (UV coordinates in [-0.5, 0.5]) map correctly to screen space.
     if (! hasEffect && context.scene->activeCamera->IsPerspective() &&
-        UsesOrthoOverlayCamera(
-            context.scene->cameras.count("global_ortho") != 0,
-            wpimgobj.perspective,
-            InheritsModelSpace(
-                wpimgobj.parent_id, context.model_object_ids, context.declared_parent))) {
+        UsesOrthoOverlayCamera(context.scene->cameras.count("global_ortho") != 0,
+                               wpimgobj.perspective,
+                               InheritsModelSpace(wpimgobj.parent_id,
+                                                  context.model_object_ids,
+                                                  context.declared_parent))) {
         spImgNode->SetCamera("global_ortho");
     }
 }
 
-void ensureBareDependencyOffscreenRT(ParseContext& context,
-                                     const wpscene::WPImageObject& wpimgobj,
-                                     bool isOffscreen,
-                                     bool hasEffect) {
+void ensureBareDependencyOffscreenRT(ParseContext& context, const wpscene::WPImageObject& wpimgobj,
+                                     bool isOffscreen, bool hasEffect) {
     // Invisible nodes without effects still need an offscreen RT so their output
     // can be referenced via link tex by compose layers.
     if (isOffscreen && ! hasEffect) {
@@ -2985,12 +2976,9 @@ Eigen::Matrix4d recordChildWorld(ParseContext& context, i32 id, i32 parent_id,
     return composed.world;
 }
 
-void attachNodeToScene(ParseContext& context,
-                       const wpscene::WPImageObject& wpimgobj,
-                       const std::shared_ptr<SceneNode>& spImgNode,
-                       bool isOffscreen,
-                       bool hasEffect,
-                       bool isCompose) {
+void attachNodeToScene(ParseContext& context, const wpscene::WPImageObject& wpimgobj,
+                       const std::shared_ptr<SceneNode>& spImgNode, bool isOffscreen,
+                       bool hasEffect, bool isCompose) {
     // Add to parent node if this object has a parent, otherwise to root scene graph
     if (wpimgobj.parent_id >= 0 && context.node_map.count(wpimgobj.parent_id)) {
         context.node_map.at(wpimgobj.parent_id)->AppendChild(spImgNode);
@@ -3143,19 +3131,20 @@ void ParseImageObj(ParseContext& context, wpscene::WPImageObject& img_obj) {
     ShaderValueMap    baseConstSvs = std::move(baseMatResult->baseConstSvs);
 
     SceneMesh effct_final_mesh {};
-    auto      spMesh = buildImageMesh(wpimgobj, material, svData, puppet.get(), hasEffect,
-                                      effct_final_mesh);
-    auto&     mesh   = *spMesh;
+    auto      spMesh =
+        buildImageMesh(wpimgobj, material, svData, puppet.get(), hasEffect, effct_final_mesh);
+    auto& mesh = *spMesh;
 
-    auto imgBlendMode = applyFinalBlendOverride(material, colorBlendOverride, hasEffect, isCompose, wpimgobj);
+    auto imgBlendMode =
+        applyFinalBlendOverride(material, colorBlendOverride, hasEffect, isCompose, wpimgobj);
     // A bare source used to be one direct draw onto the scene.  Its base pass now
     // fills a cleared ping-pong that the terminal blends onto the scene; writing
     // straight keeps that equal to the old draw, where the layer's own blend
     // would weight colour by alpha once in the buffer and again in the terminal.
     if (bareIsolated) material.blenmode = BlendMode::Normal;
 
-    attachMaterialAndUserBindings(context, wpimgobj, spImgNode, spMesh, mesh, std::move(material),
-                                  shaderInfo, svData);
+    attachMaterialAndUserBindings(
+        context, wpimgobj, spImgNode, spMesh, mesh, std::move(material), shaderInfo, svData);
 
     // Compute and save this node's original world transform before effects
     // potentially reset it to identity.  Children that inherit_parent use
@@ -3222,8 +3211,8 @@ void ParseParticleObj(ParseContext& context, wpscene::WPParticleObject& wppartob
     if (is_child) {
         p_particle_obj = &(child_ptr.child->obj);
         spNode         = std::make_shared<SceneNode>(Vector3f(child_ptr.child->origin.data()),
-                                             Vector3f(child_ptr.child->scale.data()),
-                                             Vector3f(child_ptr.child->angles.data()));
+                                                     Vector3f(child_ptr.child->scale.data()),
+                                                     Vector3f(child_ptr.child->angles.data()));
         child_data     = ChildData(*child_ptr.child);
 
         child_ptr.max_instancecount *= child_data.maxcount;
@@ -3231,8 +3220,8 @@ void ParseParticleObj(ParseContext& context, wpscene::WPParticleObject& wppartob
     } else {
         p_particle_obj = &wppartobj.particleObj;
         spNode         = std::make_shared<SceneNode>(Vector3f(wppartobj.origin.data()),
-                                             Vector3f(wppartobj.scale.data()),
-                                             Vector3f(wppartobj.angles.data()));
+                                                     Vector3f(wppartobj.scale.data()),
+                                                     Vector3f(wppartobj.angles.data()));
         spNode->ID()   = wppartobj.id;
         // Visibility policy mirrors the image-object logic: only honor
         // JSON `visible: false` when the object is a *managed* layer —
@@ -3648,9 +3637,9 @@ void ParseParticleObj(ParseContext& context, wpscene::WPParticleObject& wppartob
 }
 
 void ParseLightObj(ParseContext& context, wpscene::WPLightObject& light_obj) {
-    auto node = std::make_shared<SceneNode>(Vector3f(light_obj.origin.data()),
-                                            Vector3f(light_obj.scale.data()),
-                                            Vector3f(light_obj.angles.data()));
+    auto node  = std::make_shared<SceneNode>(Vector3f(light_obj.origin.data()),
+                                             Vector3f(light_obj.scale.data()),
+                                             Vector3f(light_obj.angles.data()));
     node->ID() = light_obj.id;
     // Authored visibility first, --hide-pattern's debug override second --
     // ApplyHidePattern only ever forces visibility off, so this order means
@@ -3660,11 +3649,11 @@ void ParseLightObj(ParseContext& context, wpscene::WPLightObject& light_obj) {
     node->SetVisible(light_obj.visible);
     ApplyHidePattern(context, light_obj.name, light_obj.id, *node);
 
-    context.scene->lights.emplace_back(std::make_unique<SceneLight>(
-        Vector3f(light_obj.color.data()),
-        light_obj.radius,
-        light_obj.intensity,
-        light_obj.exponent));
+    context.scene->lights.emplace_back(
+        std::make_unique<SceneLight>(Vector3f(light_obj.color.data()),
+                                     light_obj.radius,
+                                     light_obj.intensity,
+                                     light_obj.exponent));
 
     auto& light = *(context.scene->lights.back());
     light.setNode(node);
@@ -3703,8 +3692,7 @@ void ParseLightObj(ParseContext& context, wpscene::WPLightObject& light_obj) {
     // workshop scenes that author a non-Point light with volumetric fields
     // are parsed but skipped.  Logging here gives future investigation a
     // breadcrumb without changing behavior.
-    if (light.castsVolumetrics() &&
-        light.kind() != SceneLight::LightKind::Point &&
+    if (light.castsVolumetrics() && light.kind() != SceneLight::LightKind::Point &&
         light.kind() != SceneLight::LightKind::LPoint) {
         LOG_INFO("ParseLightObj: light id=%d kind=%d casts volumetrics "
                  "(density=%.3f) but only Point/LPoint are emitted - skipped.",
@@ -3730,8 +3718,8 @@ void ParseModelObj(ParseContext& context, wpscene::WPModelObject& model_obj) {
 
     // Parent node holds the transform; submesh nodes are children
     auto spParent  = std::make_shared<SceneNode>(Vector3f(model_obj.origin.data()),
-                                                Vector3f(model_obj.scale.data()),
-                                                Vector3f(model_obj.angles.data()));
+                                                 Vector3f(model_obj.scale.data()),
+                                                 Vector3f(model_obj.angles.data()));
     spParent->ID() = model_obj.id;
     // Authored visibility first, --hide-pattern's debug override second -- same
     // order ParseLightObj/ParseParticleObj/ParseTextObj use, so a model matching
@@ -3864,9 +3852,10 @@ struct TextRasterResult {
 // Rasterize text with WPTextRenderer, register the resulting image with the
 // scene's image parser, and add a SceneTexture entry under a unique key.
 // Returns std::nullopt if rasterization failed (caller should bail).
-std::optional<TextRasterResult> rasterizeAndRegisterText(
-    ParseContext& context, const wpscene::WPTextObject& textObj,
-    const std::string& fontData, i32 texW, i32 texH) {
+std::optional<TextRasterResult> rasterizeAndRegisterText(ParseContext&                context,
+                                                         const wpscene::WPTextObject& textObj,
+                                                         const std::string& fontData, i32 texW,
+                                                         i32 texH) {
     // Runtime text: if the declared text is empty but the layer is addressable
     // by SceneScript (via name + getLayer), still build the full plumbing —
     // mesh, material, texture, textLayers entry — using " " as the initial
@@ -3908,7 +3897,7 @@ std::optional<TextRasterResult> rasterizeAndRegisterText(
                                         TextureFilter::LINEAR };
     context.scene->textures[texKey] = stex;
 
-    return TextRasterResult{ std::move(textImage), std::move(texKey), std::move(initialText) };
+    return TextRasterResult { std::move(textImage), std::move(texKey), std::move(initialText) };
 }
 
 // Build material: genericimage2 shader with text texture
@@ -3936,7 +3925,7 @@ wpscene::WPMaterial buildTextWpMaterial(const std::string& texKey) {
 // the track title lands ~240 scene units LEFT of where WE puts it
 // under the music player icons.
 std::array<float, 3> computeAnchorAdjustedOrigin(const wpscene::WPTextObject& textObj,
-                                                  bool                        autosize_canvas) {
+                                                 bool                         autosize_canvas) {
     std::array<float, 3> adjOrigin = textObj.origin;
     if (autosize_canvas && textObj.maxwidth > 0.0f) {
         float halfW = textObj.maxwidth * 0.5f;
@@ -3949,11 +3938,11 @@ std::array<float, 3> computeAnchorAdjustedOrigin(const wpscene::WPTextObject& te
     return adjOrigin;
 }
 
-std::shared_ptr<SceneNode> createTextSceneNode(const wpscene::WPTextObject&   textObj,
-                                               const std::array<float, 3>& adjOrigin) {
+std::shared_ptr<SceneNode> createTextSceneNode(const wpscene::WPTextObject& textObj,
+                                               const std::array<float, 3>&  adjOrigin) {
     auto spNode  = std::make_shared<SceneNode>(Vector3f(adjOrigin.data()),
-                                              Vector3f(textObj.scale.data()),
-                                              Vector3f(textObj.angles.data()));
+                                               Vector3f(textObj.scale.data()),
+                                               Vector3f(textObj.angles.data()));
     spNode->ID() = textObj.id;
     // Honour the scene.json `visible` field — scripts can flip this at
     // runtime via `thisLayer.visible = true` once the layer is discovered.
@@ -3977,7 +3966,7 @@ TextEffectBlend adjustBlendForTextEffects(const wpscene::WPTextObject& textObj,
     if (hasEffect) {
         material.blenmode = BlendMode::Normal;
     }
-    return TextEffectBlend{ hasEffect, imgBlendMode };
+    return TextEffectBlend { hasEffect, imgBlendMode };
 }
 
 // Mesh — position it so the authored origin matches WE's anchor point.
@@ -4000,9 +3989,9 @@ TextEffectBlend adjustBlendForTextEffects(const wpscene::WPTextObject& textObj,
 // region, with UVs mapped to that sub-rect of the canvas.  Keeps the
 // authored `scale` meaningful (it scales the visible glyphs, not the
 // padded canvas).
-std::shared_ptr<SceneMesh> buildTextMesh(const wpscene::WPTextObject& textObj,
-                                         const std::shared_ptr<Image>& textImage,
-                                         i32 texW, i32 texH, bool autosize_canvas) {
+std::shared_ptr<SceneMesh> buildTextMesh(const wpscene::WPTextObject&  textObj,
+                                         const std::shared_ptr<Image>& textImage, i32 texW,
+                                         i32 texH, bool autosize_canvas) {
     auto spMesh = std::make_shared<SceneMesh>();
     {
         float anchor_nx = 0.0f, anchor_ny = 0.0f;
@@ -4085,15 +4074,15 @@ std::shared_ptr<SceneMesh> buildTextMesh(const wpscene::WPTextObject& textObj,
             }
         }
 
-        float                       dx     = -anchor_nx * meshW;
-        float                       dy     = -anchor_ny * meshH;
-        float                       left   = -meshW / 2.0f + dx;
-        float                       right  = meshW / 2.0f + dx;
-        float                       bottom = -meshH / 2.0f + dy;
-        float                       top    = meshH / 2.0f + dy;
-        const auto  card = FlattenCardStrip(CardStrip(left, right, bottom, top, u0, u1, v0, v1));
-        const auto& pos  = card.position;
-        const auto& tex  = card.texcoord;
+        float       dx     = -anchor_nx * meshW;
+        float       dy     = -anchor_ny * meshH;
+        float       left   = -meshW / 2.0f + dx;
+        float       right  = meshW / 2.0f + dx;
+        float       bottom = -meshH / 2.0f + dy;
+        float       top    = meshH / 2.0f + dy;
+        const auto  card   = FlattenCardStrip(CardStrip(left, right, bottom, top, u0, u1, v0, v1));
+        const auto& pos    = card.position;
+        const auto& tex    = card.texcoord;
         SceneVertexArray vertex({ { WE_IN_POSITION.data(), VertexType::FLOAT3 },
                                   { WE_IN_TEXCOORD.data(), VertexType::FLOAT2 } },
                                 4);
@@ -4110,14 +4099,10 @@ std::shared_ptr<SceneMesh> buildTextMesh(const wpscene::WPTextObject& textObj,
 // create a per-layer camera + pingpong RTs, build the SceneImageEffectLayer,
 // then hand the effects themselves to the shared assembleEffects.  Only the
 // layer setup around it differs from the image side.
-void assembleTextEffectChain(ParseContext&                           context,
-                              const wpscene::WPTextObject&           textObj,
-                              const std::shared_ptr<SceneNode>&      spNode,
-                              i32                                    texW,
-                              i32                                    texH,
-                              const WPShaderInfo&                    shaderInfo,
-                              BlendMode                              imgBlendMode) {
-    auto& scene   = *context.scene;
+void assembleTextEffectChain(ParseContext& context, const wpscene::WPTextObject& textObj,
+                             const std::shared_ptr<SceneNode>& spNode, i32 texW, i32 texH,
+                             const WPShaderInfo& shaderInfo, BlendMode imgBlendMode) {
+    auto&       scene    = *context.scene;
     std::string nodeAddr = getAddr(spNode.get());
 
     i32 w                   = texW;
@@ -4132,9 +4117,8 @@ void assembleTextEffectChain(ParseContext&                           context,
     SceneMesh effctFinalMesh {};
     GenCardMesh(effctFinalMesh, { static_cast<uint16_t>(w), static_cast<uint16_t>(h) });
 
-    auto imgEffectLayer = std::make_shared<SceneImageEffectLayer>(spNode.get(),
-                                                                  effect_ppong_a,
-                                                                  effect_ppong_b);
+    auto imgEffectLayer =
+        std::make_shared<SceneImageEffectLayer>(spNode.get(), effect_ppong_a, effect_ppong_b);
     {
         imgEffectLayer->SetFinalBlend(imgBlendMode);
         imgEffectLayer->FinalMesh().ChangeMeshDataFrom(effctFinalMesh);
@@ -4167,11 +4151,8 @@ void assembleTextEffectChain(ParseContext&                           context,
                 // frozen proxy strands the Day/Date text where the clock used to
                 // be while the plain time layer tracks the live group — the
                 // day-of-week ends up ~90px off, overlapping the time (3448290956).
-                context.scene->attachmentProxyLinks.push_back({ proxy_raw,
-                                                                textObj.parent_id,
-                                                                textObj.id,
-                                                                Eigen::Matrix4d::Identity(),
-                                                                0 });
+                context.scene->attachmentProxyLinks.push_back(
+                    { proxy_raw, textObj.parent_id, textObj.id, Eigen::Matrix4d::Identity(), 0 });
             }
         }
         // Bake THIS layer's authored world transform so non-effect text
@@ -4213,8 +4194,8 @@ void assembleTextEffectChain(ParseContext&                           context,
 // way; empty-text-at-parse layers used to be placeholders (no tl entry)
 // and dropped every update silently.
 void registerTextLayerInfo(ParseContext& context, const wpscene::WPTextObject& textObj,
-                            const std::string& fontData, const std::string& texKey,
-                            const std::string& initialText, i32 texW, i32 texH) {
+                           const std::string& fontData, const std::string& texKey,
+                           const std::string& initialText, i32 texW, i32 texH) {
     TextLayerInfo tli;
     tli.id                = textObj.id;
     tli.fontData          = fontData;
@@ -4238,7 +4219,7 @@ void registerTextLayerInfo(ParseContext& context, const wpscene::WPTextObject& t
 
 // Add to parent or root
 void attachTextNodeToScene(ParseContext& context, const wpscene::WPTextObject& textObj,
-                            const std::shared_ptr<SceneNode>& spNode, bool hasEffect) {
+                           const std::shared_ptr<SceneNode>& spNode, bool hasEffect) {
     if (textObj.parent_id >= 0 && context.node_map.count(textObj.parent_id)) {
         context.node_map.at(textObj.parent_id)->AppendChild(spNode);
         // Effect-layer base pass must render at identity into its per-layer
@@ -4289,8 +4270,8 @@ void ParseTextObj(ParseContext& context, wpscene::WPTextObject& textObj) {
     // dynamically or toggle visibility at runtime.
     auto createPlaceholderNode = [&]() {
         auto spNode  = std::make_shared<SceneNode>(Vector3f(textObj.origin.data()),
-                                                  Vector3f(textObj.scale.data()),
-                                                  Vector3f(textObj.angles.data()));
+                                                   Vector3f(textObj.scale.data()),
+                                                   Vector3f(textObj.angles.data()));
         spNode->ID() = textObj.id;
         spNode->SetVisible(textObj.visible);
         ApplyHidePattern(context, textObj.name, textObj.id, *spNode);
@@ -4340,9 +4321,7 @@ void ParseTextObj(ParseContext& context, wpscene::WPTextObject& textObj) {
     auto& shaderInfo = baseMat->shaderInfo;
 
     auto [hasEffect, imgBlendMode] = adjustBlendForTextEffects(
-        textObj,
-        material,
-        context.script_effect_targets.contains(textObj.id, textObj.name));
+        textObj, material, context.script_effect_targets.contains(textObj.id, textObj.name));
 
     auto spMesh = buildTextMesh(textObj, textImage, texW, texH, autosize_canvas);
     spMesh->AddMaterial(std::move(material));
@@ -4760,8 +4739,7 @@ void computeGroupWorldTransforms(ParseContext& context, const nlohmann::json& js
     // hundred units across right in front of the camera, which reads as a
     // full-frame wash rather than as a misplaced sprite.
     for (i32 model_id : context.model_object_ids) {
-        context.original_world_transforms[model_id] =
-            WorldFromAuthoredChain(model_id, id_local);
+        context.original_world_transforms[model_id] = WorldFromAuthoredChain(model_id, id_local);
     }
 }
 
@@ -4851,10 +4829,9 @@ void allocateAssetPools(ParseContext& context, fs::VFS& vfs, std::vector<WPObjec
                 }
             }
         }
-        auto hint      = context.asset_pool_size_hints.find(assetPath);
-        int  kPoolSize = hint != context.asset_pool_size_hints.end()
-                             ? static_cast<int>(hint->second)
-                             : kDefaultPoolSize;
+        auto hint     = context.asset_pool_size_hints.find(assetPath);
+        int kPoolSize = hint != context.asset_pool_size_hints.end() ? static_cast<int>(hint->second)
+                                                                    : kDefaultPoolSize;
         for (int i = 0; i < kPoolSize; i++) {
             std::string poolName = safePrefix + "_" + std::to_string(i);
             i32         thisId   = synthId++;
@@ -4903,8 +4880,7 @@ struct ObjInitState {
 
 // Build name→initial state from parsed objects (before node transforms may be reset)
 std::unordered_map<std::string, ObjInitState>
-dispatchObjects(ParseContext& context, std::vector<WPObjectVar>& wp_objs,
-                audio::SoundManager& sm) {
+dispatchObjects(ParseContext& context, std::vector<WPObjectVar>& wp_objs, audio::SoundManager& sm) {
     std::unordered_map<std::string, ObjInitState> nameToObjState;
     for (WPObjectVar& obj : wp_objs) {
         // Cooperative-cancellation checkpoint -- screen-removal mid-load fires
@@ -4913,8 +4889,7 @@ dispatchObjects(ParseContext& context, std::vector<WPObjectVar>& wp_objs,
         // shader-compile / texture-decompress work each object triggers.  Bail
         // out by returning what we have so far; the caller (Parse) checks the
         // flag again post-dispatch and discards the scene if needed.
-        if (context.abort_flag &&
-            context.abort_flag->load(std::memory_order_relaxed)) {
+        if (context.abort_flag && context.abort_flag->load(std::memory_order_relaxed)) {
             LOG_INFO("[WEK] dispatchObjects aborted on screen removal");
             return nameToObjState;
         }
@@ -5022,7 +4997,7 @@ dispatchObjects(ParseContext& context, std::vector<WPObjectVar>& wp_objs,
 // node_map.  Detach from scene root, re-attach under the real parent, and
 // mark dirty so the next UpdateTrans propagates the full transform chain
 // to children (text/image nodes already attached to these groups).
-void fixupDeferredGroupLinks(ParseContext& context,
+void fixupDeferredGroupLinks(ParseContext&                 context,
                              const std::vector<GroupInfo>& deferred_group_links,
                              const std::map<i32, size_t>&  json_order) {
     for (auto& gi : deferred_group_links) {
@@ -5106,9 +5081,9 @@ void fixupDeferredGroupLinks(ParseContext& context,
         // layers (in the deferred Eyes group) drawing over the eyelids, so a
         // blink never covers the iris (3448290956).  Land before the first
         // existing child authored later than this group.
-        const auto orderIt  = json_order.find(gi.id);
-        const size_t myOrder = orderIt != json_order.end() ? orderIt->second
-                                                           : std::numeric_limits<size_t>::max();
+        const auto   orderIt = json_order.find(gi.id);
+        const size_t myOrder =
+            orderIt != json_order.end() ? orderIt->second : std::numeric_limits<size_t>::max();
         int insertIdx = 0;
         for (const auto& sib : parent_node->GetChildren()) {
             auto sIt = json_order.find(sib->ID());
@@ -6033,7 +6008,8 @@ void attachVolumetricMaterials(ParseContext& context) {
     // false on LoadMaterial failure; the caller tracks which shader failed
     // and runs the disable+clear post-iteration.
     auto attachOne = [&](SceneNode* node, wpscene::WPMaterial wpmat) -> bool {
-        if (! node || ! node->Mesh()) return true; // node-without-mesh shouldn't happen but stay safe
+        if (! node || ! node->Mesh())
+            return true; // node-without-mesh shouldn't happen but stay safe
         WPShaderInfo shaderInfo;
         shaderInfo.baseConstSvs = context.global_base_uniforms;
         SceneMaterial     material;
@@ -6056,8 +6032,8 @@ void attachVolumetricMaterials(ParseContext& context) {
         return true;
     };
 
-    const uint32_t quality        = scene.volumetricsConfig.quality;
-    const char*    failed_shader  = nullptr;
+    const uint32_t quality       = scene.volumetricsConfig.quality;
+    const char*    failed_shader = nullptr;
 
     for (auto& pl : scene.volumetricsConfig.per_light) {
         if (! attachOne(pl.back_node.get(), vulkan::buildVolumetricBackMaterial(quality))) {
@@ -6074,25 +6050,21 @@ void attachVolumetricMaterials(ParseContext& context) {
             break;
         }
     }
-    if (! failed_shader &&
-        ! attachOne(scene.volumetricsConfig.blur_h_node.get(),
-                    vulkan::buildVolumetricBlurMaterial(0))) {
+    if (! failed_shader && ! attachOne(scene.volumetricsConfig.blur_h_node.get(),
+                                       vulkan::buildVolumetricBlurMaterial(0))) {
         failed_shader = "blur_h";
     }
-    if (! failed_shader &&
-        ! attachOne(scene.volumetricsConfig.blur_v_node.get(),
-                    vulkan::buildVolumetricBlurMaterial(1))) {
+    if (! failed_shader && ! attachOne(scene.volumetricsConfig.blur_v_node.get(),
+                                       vulkan::buildVolumetricBlurMaterial(1))) {
         failed_shader = "blur_v";
     }
-    if (! failed_shader &&
-        ! attachOne(scene.volumetricsConfig.combine_node.get(),
-                    vulkan::buildVolumetricCombineMaterial())) {
+    if (! failed_shader && ! attachOne(scene.volumetricsConfig.combine_node.get(),
+                                       vulkan::buildVolumetricCombineMaterial())) {
         failed_shader = "combine";
     }
 
     if (failed_shader) {
-        LOG_ERROR("volumetric: failed to load material for '%s' — disabling chain",
-                  failed_shader);
+        LOG_ERROR("volumetric: failed to load material for '%s' — disabling chain", failed_shader);
         scene.volumetricsConfig.enabled = false;
         scene.volumetricsConfig.per_light.clear();
         scene.volumetricsConfig.blur_h_node.reset();
@@ -6260,9 +6232,8 @@ std::shared_ptr<Scene> WPSceneParser::Parse(std::string_view scene_id, const std
         // pp-local) because volumetrics can be enabled without bloom — we
         // must not fall through to the empty string in that case.
         context.scene->resolved_postprocessing =
-            context.postprocessing_override.empty()
-                ? sc.general.orthogonalprojection.postprocessing
-                : context.postprocessing_override;
+            context.postprocessing_override.empty() ? sc.general.orthogonalprojection.postprocessing
+                                                    : context.postprocessing_override;
 
         vulkan::BuildVolumetricNodes(*context.scene);
         if (context.scene->volumetricsConfig.enabled) {

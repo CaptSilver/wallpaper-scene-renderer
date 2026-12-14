@@ -49,8 +49,8 @@ class SceneObject : public QQuickItem {
     // Window.screen.refreshRate.  Feeds the engine's snap-to-refresh frame
     // pacing, and a rounded-Hz mirror feeds the surface-only Auto present
     // policy.  0 = unknown until the window is mapped.
-    Q_PROPERTY(int outputRefreshMillihertz READ outputRefreshMillihertz WRITE setOutputRefreshMillihertz
-                   NOTIFY outputRefreshMillihertzChanged)
+    Q_PROPERTY(int outputRefreshMillihertz READ outputRefreshMillihertz WRITE
+                   setOutputRefreshMillihertz NOTIFY outputRefreshMillihertzChanged)
     Q_PROPERTY(int fillMode READ fillMode WRITE setFillMode NOTIFY fillModeChanged)
     Q_PROPERTY(float speed READ speed WRITE setSpeed NOTIFY speedChanged)
     Q_PROPERTY(float volume READ volume WRITE setVolume NOTIFY volumeChanged)
@@ -63,8 +63,8 @@ class SceneObject : public QQuickItem {
     // means "use the scene's own value".  Common values: "low", "medium",
     // "ultra" (HDR mip-chain bloom), "displayhdr".  Effective when scene also
     // declares hdr+bloom; otherwise the legacy LDR bloom path runs.
-    Q_PROPERTY(QString postprocessingOverride READ postprocessingOverride WRITE
-                   setPostprocessingOverride)
+    Q_PROPERTY(
+        QString postprocessingOverride READ postprocessingOverride WRITE setPostprocessingOverride)
     // Anti-aliasing sample count chosen by the user: 0 = automatic (the
     // renderer tiers it by output size, pass count and how many screens are
     // drawing), 1 = off, 2 or 4 = pinned.  The sample count is baked into the
@@ -166,9 +166,9 @@ public:
     Q_INVOKABLE void requestScreenshotAtFrame(const QString& path, qint64 frame);
     // The render thread's frame counter, or -1 with no scene.
     Q_INVOKABLE qint64 frameIndex() const;
-    Q_INVOKABLE bool screenshotDone() const;
-    Q_INVOKABLE void requestPassDump(const QString& dir);
-    Q_INVOKABLE bool passDumpDone() const;
+    Q_INVOKABLE bool   screenshotDone() const;
+    Q_INVOKABLE void   requestPassDump(const QString& dir);
+    Q_INVOKABLE bool   passDumpDone() const;
     // Debug: pass through to SceneWallpaper::setHidePattern so
     // sceneviewer-script can isolate visual contributions of named layers
     // (e.g. `--hide-pattern audio_bars` to confirm a layer is the source
@@ -212,8 +212,7 @@ public:
     // Resolves layerName -> nodeId via m_nodeNameToId; unknown layers, empty
     // names, and malformed values are silently no-ops (matching the JS-side
     // _packMaterialValue guards).
-    Q_INVOKABLE void materialSetValue(const QString& layerName,
-                                      const QString& name,
+    Q_INVOKABLE void materialSetValue(const QString& layerName, const QString& name,
                                       const QJSValue& value);
 
     // Per-effect material bridge — thisLayer.getEffect(name).getMaterial()
@@ -221,18 +220,14 @@ public:
     // of materialSetValue.  effectIdx is the 0-based index into the layer's
     // effect chain (matches the order parsed from scene.json `effects[]`).
     // Render thread resolves effectIdx → SceneImageEffect → first-pass material.
-    Q_INVOKABLE void effectMaterialSetValue(const QString&  layerName,
-                                            int             effectIdx,
-                                            const QString&  name,
-                                            const QJSValue& value);
+    Q_INVOKABLE void effectMaterialSetValue(const QString& layerName, int effectIdx,
+                                            const QString& name, const QJSValue& value);
 
     // thisLayer.getTextureAnimation().setFrame(N) / .play() / .pause() bridge.
     // wantsManual=true pins the sprite to frameIdx; false restores
     // time-driven auto-advance.  Applied per-pass each render tick in
     // WPShaderValueUpdater::UpdateUniforms.
-    Q_INVOKABLE void setLayerSpriteFrame(const QString& layerName,
-                                         bool           wantsManual,
-                                         int            frameIdx);
+    Q_INVOKABLE void setLayerSpriteFrame(const QString& layerName, bool wantsManual, int frameIdx);
 
     // thisLayer.getTextureAnimation() read-back bridge.  Returns a JS object
     // `{frameCount, currentFrame, duration, isManualPin}` populated from the
@@ -249,10 +244,8 @@ public:
     // Each string is "" to leave that field unchanged.  Font name is resolved
     // to bytes on the render thread.  The JS shim parses `alignment` into its
     // h/v components before calling this so we only deal with two axes here.
-    Q_INVOKABLE void setTextStyle(const QString& layerName,
-                                  const QString& halign,
-                                  const QString& valign,
-                                  const QString& fontName);
+    Q_INVOKABLE void setTextStyle(const QString& layerName, const QString& halign,
+                                  const QString& valign, const QString& fontName);
 
     // World-transform readback for thisLayer.getTransformMatrix().  Returns a
     // 16-element flat array (column-major) snapshotted at the end of the most
@@ -363,21 +356,21 @@ private:
     QUrl m_source;
     QUrl m_assets;
 
-    int     m_fps { 15 };
+    int m_fps { 15 };
     // Default to Auto policy + 60Hz so an unset QML (e.g. headless / standalone
     // viewer) lands the same FIFO behaviour the plugin had before this surface
     // existed.
-    int     m_presentMode { 0 };
-    int     m_outputRefreshMillihertz { 0 }; // resolved value pushed to the engine
-    unsigned m_detectedRefreshMhz { 0 };     // from QScreen::refreshRate
+    int      m_presentMode { 0 };
+    int      m_outputRefreshMillihertz { 0 }; // resolved value pushed to the engine
+    unsigned m_detectedRefreshMhz { 0 };      // from QScreen::refreshRate
     // Explicit request from QML / the viewer's --refresh-mhz; <= 0 = unset.
     // Wins over the detected rate so a 59.94Hz panel can be simulated.
-    int      m_refreshOverrideMhz { 0 };
+    int                     m_refreshOverrideMhz { 0 };
     QMetaObject::Connection m_screenRefreshConn;
 
     // Recompute m_outputRefreshMillihertz from detected + override and push
     // it down if it moved.
-    void applyResolvedRefresh();
+    void        applyResolvedRefresh();
     int         m_fillMode { FillMode::ASPECTCROP };
     float       m_speed { 1.0f };
     float       m_volume { 1.0f };
@@ -394,7 +387,7 @@ private:
     int         m_renderPixelHeight { 0 };
     // Latches the GL-interop failure so a rebuilt scene graph node cannot
     // stack a second recovery pane on top of the first.
-    bool    m_glInitFailed { false };
+    bool m_glInitFailed { false };
 
 public:
     static void on_update(void* ctx);
@@ -504,8 +497,8 @@ public:
     void reinstallSceneBridgeForTesting();
     // Runs the debounced localStorage disk write immediately, and reports
     // whether a scope is still waiting to be written.
-    void flushLocalStorageForTesting();
-    bool localStorageDirtyForTesting(bool global) const;
+    void    flushLocalStorageForTesting();
+    bool    localStorageDirtyForTesting(bool global) const;
     QString localStoragePathForTesting(bool global) const { return localStoragePath(global); }
 
 private:
@@ -530,18 +523,18 @@ private:
     // dropped as unresolved by evaluatePropertyScripts' dirty-layer flush.
     QJSValue bootstrapLayerProxyForTesting(int32_t id, const std::string& layerName,
                                            const std::vector<std::string>& effectNames);
-    void setupEngineGlobals();
-    void installScriptPropertiesGlobal();
-    void installScriptApiGlobals();
-    void installTimerBridge();
-    void installSceneBridge();
-    void buildLayerProxyStates();
-    void buildSoundStates();
-    void buildCursorTargets();
-    void refreshEngineTickGlobals(qint64& lastTickMs, double frametimeFallback,
-                                  int64_t frametimeClampMs);
-    void refreshJsUserProperties();
-    void fireApplyUserProperties();
+    void     setupEngineGlobals();
+    void     installScriptPropertiesGlobal();
+    void     installScriptApiGlobals();
+    void     installTimerBridge();
+    void     installSceneBridge();
+    void     buildLayerProxyStates();
+    void     buildSoundStates();
+    void     buildCursorTargets();
+    void     refreshEngineTickGlobals(qint64& lastTickMs, double frametimeFallback,
+                                      int64_t frametimeClampMs);
+    void     refreshJsUserProperties();
+    void     fireApplyUserProperties();
     // Fires the "applyGeneralSettings" scene event (distinct from
     // applyUserProperties, which is per-wallpaper user config).  Dispatched
     // once during setup so scripts can key off it for init-time app-level
@@ -682,11 +675,11 @@ private:
     };
 
     struct ColorScriptState {
-        int32_t              id;
-        std::string          layerName;       // resolved from id via nodeNameToId
-        QJSValue             updateFn;
-        QJSValue             thisLayerProxy;
-        QJSValue             thisObjectProxy;
+        int32_t     id;
+        std::string layerName; // resolved from id via nodeNameToId
+        QJSValue    updateFn;
+        QJSValue    thisLayerProxy;
+        QJSValue    thisObjectProxy;
         // Cursor handlers exported by the color script.  Game of Life
         // (3453251764) buttons attach their hover/click logic to the
         // layer's `color` property script (not a top-level property
@@ -756,8 +749,8 @@ private:
         // this resolves to thisLayer.getAnimationLayer(animationLayerIndex),
         // so scripts can call thisObject.setFrame / play / frameCount on the
         // specific rig layer rather than the parent image.
-        QJSValue             thisObjectProxy;
-        int32_t              animationLayerIndex { -1 };
+        QJSValue thisObjectProxy;
+        int32_t  animationLayerIndex { -1 };
         // >= 0 for a script attached to effects[N].visible on the owning
         // object (Album Cover's Current/Previous crossfade). thisObject then
         // resolves to thisLayer.getEffect(effectIndex) instead of the layer
@@ -796,29 +789,29 @@ private:
         bool                 hasAnimation { false };
         SoundVolumeAnimState anim;
     };
-    QJSEngine*                               m_jsEngine { nullptr };
-    SceneTimerBridge*                        m_timerBridge { nullptr };
+    QJSEngine*        m_jsEngine { nullptr };
+    SceneTimerBridge* m_timerBridge { nullptr };
     // The narrow `__sceneBridge` facade handed to untrusted scene scripts.
     // Parented to this SceneObject, so it survives the QJSEngine being deleted
     // and recreated on a wallpaper switch — a reload re-wraps it, never rebuilds
     // it.  See SceneScriptBridge.h for why scripts must not see `this`.
-    SceneScriptBridge*                       m_scriptBridge { nullptr };
+    SceneScriptBridge* m_scriptBridge { nullptr };
     // JS closure that rebinds the __sceneBridge accessor's backing variable.
     // Deliberately kept off the global object — a script-reachable handle would
     // reopen the hijack the accessor exists to close.  Reset in
     // cleanupTextScripts along with the engine that owns it.
-    QJSValue                                 m_sceneBridgeSetter;
+    QJSValue m_sceneBridgeSetter;
     // A3-T2 — off-GUI-thread watchdog that aborts a runaway author script via
     // QJSEngine::setInterrupted(true) when a JS .call() exceeds its budget.
     // Armed/disarmed around each dispatch site (property/text/color/lifecycle).
     // Stopped (thread joined) before m_jsEngine is deleted in cleanupTextScripts.
-    JsWatchdog                               m_jsWatchdog;
+    JsWatchdog m_jsWatchdog;
     // Count of consecutive watchdog interrupts on the property tick; a clean
     // tick resets it.  After JsWatchdog::kDisableAfterInterrupts, the property
     // timer is disabled (the wallpaper stops animating instead of freezing the
     // shell) and m_propertyScriptsDisabled latches so we log only once.
-    int                                      m_consecutivePropInterrupts { 0 };
-    bool                                     m_propertyScriptsDisabled { false };
+    int  m_consecutivePropInterrupts { 0 };
+    bool m_propertyScriptsDisabled { false };
     // A3-T2 back-off for the text and color tick loops — separate methods/timers
     // (m_textTimer/m_colorTimer), so they can't reuse the property latch.  Same
     // disable-after-K policy via applyInterruptBackoff.  (Sound-volume rides the
@@ -831,27 +824,27 @@ private:
     // Drives the watchdog deadline (ms).  Overridable so a unit/integration
     // test can inject a tiny budget without waiting 250ms; production leaves
     // it at the default.
-    int64_t                                  m_jsWatchdogBudgetMs { JsWatchdog::kDefaultBudgetMs };
-    QTimer*                                  m_textTimer { nullptr };
-    QTimer*                                  m_colorTimer { nullptr };
-    QTimer*                                  m_propertyTimer { nullptr };
-    QElapsedTimer                            m_runtimeTimer;
-    qint64                                   m_lastPropertyTickMs { -1 };
-    qint64                                   m_lastColorTickMs { -1 };
-    qint64                                   m_lastTextTickMs { -1 };
+    int64_t       m_jsWatchdogBudgetMs { JsWatchdog::kDefaultBudgetMs };
+    QTimer*       m_textTimer { nullptr };
+    QTimer*       m_colorTimer { nullptr };
+    QTimer*       m_propertyTimer { nullptr };
+    QElapsedTimer m_runtimeTimer;
+    qint64        m_lastPropertyTickMs { -1 };
+    qint64        m_lastColorTickMs { -1 };
+    qint64        m_lastTextTickMs { -1 };
     // Cached timeOfDay (0.0=midnight, 1.0=midnight) with 1-second refresh gate.
     // QTime::currentTime() is a syscall (clock_gettime) called every tick across
     // three loops; timeOfDay is seconds-resolution so caching at 1Hz is exact.
     // m_cachedTimeOfDay < 0.0 is the uninitialized sentinel (forces first-tick fetch).
-    double  m_cachedTimeOfDay { -1.0 };
-    qint64  m_lastTimeOfDayMs { -1 };
+    double m_cachedTimeOfDay { -1.0 };
+    qint64 m_lastTimeOfDayMs { -1 };
     // Last render-thread frame index seen by evaluateTextScripts.  The text
     // timer polls SceneWallpaper::getFrameIdx() at ~125Hz; eval only fires
     // when the index advances, so user scripts that compute FPS as
     // `1000 / (Date.now() - prev)` measure the actual render rate instead of
     // the QTimer cadence (was: 2Hz, hard-coded — Miku 3363252053 was stuck at
     // "fps: 2" because of that).
-    uint64_t                                 m_lastTextFrameIdx { 0 };
+    uint64_t m_lastTextFrameIdx { 0 };
     // last render-thread frame index seen by evaluatePropertyScripts.
     // The property timer polls getFrameIdx() at ~125Hz; eval only fires when the
     // index advances (or on the seed eval / a high-rate scene), so a non-high-
@@ -871,12 +864,12 @@ private:
     // Monotonic frame counter exposed to scripts as `engine.frameCount`.
     // Ticked once per property-script evaluation (the 120Hz/8ms pulse,
     // not the render FIF).
-    qint64                                   m_propFrameCount { 0 };
-    std::vector<TextScriptState>             m_textScriptStates;
-    std::vector<ColorScriptState>            m_colorScriptStates;
-    std::vector<ShaderValueScriptState>      m_shaderValueScriptStates;
-    std::vector<PropertyScriptState>         m_propertyScriptStates;
-    std::vector<SoundVolumeScriptState>      m_soundVolumeScriptStates;
+    qint64                              m_propFrameCount { 0 };
+    std::vector<TextScriptState>        m_textScriptStates;
+    std::vector<ColorScriptState>       m_colorScriptStates;
+    std::vector<ShaderValueScriptState> m_shaderValueScriptStates;
+    std::vector<PropertyScriptState>    m_propertyScriptStates;
+    std::vector<SoundVolumeScriptState> m_soundVolumeScriptStates;
     // Per-load diagnostics dedup / one-shot state (Item 15) — one per SceneObject
     // (per monitor), cleared in cleanupTextScripts() on each wallpaper switch.
     // Was six function-local statics (process-global).
@@ -904,7 +897,7 @@ private:
     // avoids three globalObject().property() hash lookups per tick across the
     // property, text, and color loops.  Mirrors the m_vec2Fn/m_vec3Fn/m_vec4Fn
     // pattern.  Cleared in cleanupTextScripts.
-    QJSValue m_engineObj;   // globalObject().property("engine")
+    QJSValue m_engineObj; // globalObject().property("engine")
     // Cached globalObject() handle.  Every globalObject().setProperty(...) call
     // path went `m_jsEngine->globalObject().setProperty(...)` — that is a virtual
     // call on QJSEngine plus a QJSValue ctor wrapping the returned handle for
@@ -916,15 +909,15 @@ private:
     // default-constructed QJSValue is a documented no-op so out-of-window touches
     // are not a crash class.
     QJSValue m_globalObj;
-    QJSValue m_inputObj;    // globalObject().property("input")
-    QJSValue m_cwpObj;      // m_inputObj.property("cursorWorldPosition")
+    QJSValue m_inputObj; // globalObject().property("input")
+    QJSValue m_cwpObj;   // m_inputObj.property("cursorWorldPosition")
     // input.cursorScreenPosition Vec2 — refreshed per-tick alongside m_cwpObj.
     // Real-Time Earth (3557068717) `视角控制` drag/follow script reads it every
     // frame to normalize the mouse position to [-1, 1] for camera rotation;
     // before this, the value was init at (0, 0) and never updated, so the
     // drag script saw a stationary cursor and Earth never rotated.
-    QJSValue m_cspObj;      // m_inputObj.property("cursorScreenPosition")
-    QJSValue m_consoleObj;  // globalObject().property("console"); stable after setupTextScripts
+    QJSValue m_cspObj;     // m_inputObj.property("cursorScreenPosition")
+    QJSValue m_consoleObj; // globalObject().property("console"); stable after setupTextScripts
     void     fireSceneEventListeners(const QString& eventName, const QJSValueList& args = {});
     // Fire one media event on every property/text/color/shader-value script
     // that exports a handler for it, then on the scene bus.  Each `*Handler`
@@ -1073,10 +1066,10 @@ private:
     // One-shot quota-warning latch — matches the RL-PARTICLE1 pattern.
     // Cleared by cleanupTextScripts on every scene swap so a reloaded
     // wallpaper re-arms the LOG_INFO line.
-    bool    m_lsQuotaWarned { false };
-    void    ensureLocalStorageLoaded();
-    void    scheduleLocalStorageFlush();
-    void    flushLocalStorage();
+    bool m_lsQuotaWarned { false };
+    void ensureLocalStorageLoaded();
+    void scheduleLocalStorageFlush();
+    void flushLocalStorage();
     // Merges one scope's pending changes into the on-disk copy and writes the
     // result.  False means nothing landed and the caller must keep the scope
     // dirty so the next tick retries.

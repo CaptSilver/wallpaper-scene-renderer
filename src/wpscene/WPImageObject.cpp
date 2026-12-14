@@ -88,8 +88,7 @@ bool TryParsePropertyAnimation(const nlohmann::json& fieldJson, std::string_view
 // Drove the Rella whale (3363252053 id=173) fish school stuck at static origin
 // because origin.animation was silently dropped — alpha had its own parser
 // path but origin/scale/angles fell through.
-bool TryParseVec3PropertyAnimation(const nlohmann::json&           fieldJson,
-                                   std::string_view                propertyName,
+bool TryParseVec3PropertyAnimation(const nlohmann::json& fieldJson, std::string_view propertyName,
                                    const std::array<float, 3>&     fallbackBase,
                                    std::vector<PropertyAnimation>& out) {
     if (! fieldJson.is_object()) return false;
@@ -224,8 +223,7 @@ bool WPImageEffect::FromJson(const nlohmann::json& json, fs::VFS& vfs) {
         }
     }
     nlohmann::json jEffect;
-    if (! PARSE_JSON(fs::GetFileContentBounded(vfs, "/assets/" + filePath, kMaxJsonBytes),
-                     jEffect))
+    if (! PARSE_JSON(fs::GetFileContentBounded(vfs, "/assets/" + filePath, kMaxJsonBytes), jEffect))
         return false;
     if (! FromFileJson(jEffect, vfs)) return false;
 
@@ -418,14 +416,11 @@ bool WPImageObject::FromJson(const nlohmann::json& json, fs::VFS& vfs) {
     {
         auto is_font_path = [](const std::string& p) {
             for (const char* ext : { ".ttf", ".otf", ".TTF", ".OTF" })
-                if (p.size() >= 4 &&
-                    p.compare(p.size() - 4, 4, ext) == 0)
-                    return true;
+                if (p.size() >= 4 && p.compare(p.size() - 4, 4, ext) == 0) return true;
             return false;
         };
         if (is_font_path(image)) {
-            LOG_INFO("skipping font-as-image reference: %s (author schema bug)",
-                     image.c_str());
+            LOG_INFO("skipping font-as-image reference: %s (author schema bug)", image.c_str());
             return false;
         }
     }
@@ -459,16 +454,13 @@ bool WPImageObject::FromJson(const nlohmann::json& json, fs::VFS& vfs) {
         // propertyAnimations vector now so tickPropertyAnimations can drive
         // the node transform each frame.
         if (json.contains("origin") && json.at("origin").is_object()) {
-            TryParseVec3PropertyAnimation(json.at("origin"), "origin", origin,
-                                          propertyAnimations);
+            TryParseVec3PropertyAnimation(json.at("origin"), "origin", origin, propertyAnimations);
         }
         if (json.contains("scale") && json.at("scale").is_object()) {
-            TryParseVec3PropertyAnimation(json.at("scale"), "scale", scale,
-                                          propertyAnimations);
+            TryParseVec3PropertyAnimation(json.at("scale"), "scale", scale, propertyAnimations);
         }
         if (json.contains("angles") && json.at("angles").is_object()) {
-            TryParseVec3PropertyAnimation(json.at("angles"), "angles", angles,
-                                          propertyAnimations);
+            TryParseVec3PropertyAnimation(json.at("angles"), "angles", angles, propertyAnimations);
         }
         if (jImage.contains("width")) {
             int32_t w, h;

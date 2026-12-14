@@ -4,9 +4,7 @@
 using namespace wallpaper::vulkan;
 
 TEST_SUITE("SwapchainPolicy::classifySwapResult") {
-    TEST_CASE("VK_SUCCESS is Ok") {
-        CHECK(classifySwapResult(VK_SUCCESS) == SwapResult::Ok);
-    }
+    TEST_CASE("VK_SUCCESS is Ok") { CHECK(classifySwapResult(VK_SUCCESS) == SwapResult::Ok); }
     TEST_CASE("VK_SUBOPTIMAL_KHR is Ok (swapchain still usable)") {
         CHECK(classifySwapResult(VK_SUBOPTIMAL_KHR) == SwapResult::Ok);
     }

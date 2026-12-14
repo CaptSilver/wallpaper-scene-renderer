@@ -19,18 +19,19 @@ Scene::~Scene() = default;
 std::string Scene::SerializeLayerInitialStates() const {
     nlohmann::json j = nlohmann::json::object();
     for (const auto& [name, lis] : layerInitialStates) {
-        auto entry =
-            nlohmann::json { { "o", { lis.origin[0], lis.origin[1], lis.origin[2] } },
-                             { "s", { lis.scale[0], lis.scale[1], lis.scale[2] } },
-                             { "a", { lis.angles[0], lis.angles[1], lis.angles[2] } },
-                             { "v", lis.visible },
-                             { "sz", { lis.size[0], lis.size[1] } },
-                             { "pd", { lis.parallaxDepth[0], lis.parallaxDepth[1] } },
-                             // World origin/scale baked at parse time —
-                             // hit-test uses these so clicks on parented
-                             // buttons reach the right layer.
-                             { "wo", { lis.worldOrigin[0], lis.worldOrigin[1], lis.worldOrigin[2] } },
-                             { "ws", { lis.worldScale[0], lis.worldScale[1], lis.worldScale[2] } } };
+        auto entry = nlohmann::json {
+            { "o", { lis.origin[0], lis.origin[1], lis.origin[2] } },
+            { "s", { lis.scale[0], lis.scale[1], lis.scale[2] } },
+            { "a", { lis.angles[0], lis.angles[1], lis.angles[2] } },
+            { "v", lis.visible },
+            { "sz", { lis.size[0], lis.size[1] } },
+            { "pd", { lis.parallaxDepth[0], lis.parallaxDepth[1] } },
+            // World origin/scale baked at parse time —
+            // hit-test uses these so clicks on parented
+            // buttons reach the right layer.
+            { "wo", { lis.worldOrigin[0], lis.worldOrigin[1], lis.worldOrigin[2] } },
+            { "ws", { lis.worldScale[0], lis.worldScale[1], lis.worldScale[2] } }
+        };
         // Effects metadata for SceneScript getEffect()
         auto eit = layerEffectNames.find(name);
         if (eit != layerEffectNames.end()) {
@@ -84,7 +85,7 @@ std::string Scene::SerializeLayerInitialStates() const {
                             auto pnit = nodeById.find(pid);
                             if (pnit != nodeById.end() && pnit->second == parent_raw) {
                                 entry["pn"] = pname;
-                                resolved = true;
+                                resolved    = true;
                                 break;
                             }
                         }
@@ -99,15 +100,15 @@ std::string Scene::SerializeLayerInitialStates() const {
             // info entry.
             for (const auto& tl : textLayers) {
                 if (tl.id != idit->second) continue;
-                if (! tl.halign.empty())      entry["halign"] = tl.halign;
-                if (! tl.valign.empty())      entry["valign"] = tl.valign;
-                if (! tl.fontName.empty())    entry["font"]   = tl.fontName;
+                if (! tl.halign.empty()) entry["halign"] = tl.halign;
+                if (! tl.valign.empty()) entry["valign"] = tl.valign;
+                if (! tl.fontName.empty()) entry["font"] = tl.fontName;
                 // Static text seed so a script that reads ANOTHER layer's text
                 // before that layer ever runs a script (e.g. a world clock
                 // reading a "Time Difference" layer's "+1") sees the real value
                 // instead of "".  Script-owned layers overwrite their own proxy
                 // text the first time they assign thisLayer.text.
-                if (! tl.currentText.empty()) entry["text"]   = tl.currentText;
+                if (! tl.currentText.empty()) entry["text"] = tl.currentText;
                 break;
             }
         }
@@ -159,8 +160,8 @@ void Scene::TickVolumetricSelection() {
         const Eigen::Vector3f world_origin(static_cast<float>(world(0, 3)),
                                            static_cast<float>(world(1, 3)),
                                            static_cast<float>(world(2, 3)));
-        const float d2     = (eye - world_origin).squaredNorm();
-        const float radius = pl.light->radius();
+        const float           d2     = (eye - world_origin).squaredNorm();
+        const float           radius = pl.light->radius();
         // Strict less-than: surface points (distance == radius) are treated
         // as outside so the front-face geometry path takes over.
         pl.is_inside_this_frame = d2 < (radius * radius);

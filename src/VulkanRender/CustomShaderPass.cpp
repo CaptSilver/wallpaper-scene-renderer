@@ -65,12 +65,12 @@ int g_invisible_skips = 0;
 } // namespace wallpaper::vulkan
 
 CustomShaderPass::CustomShaderPass(const Desc& desc) {
-    m_desc.node                          = desc.node;
-    m_desc.textures                      = desc.textures;
-    m_desc.output                        = desc.output;
-    m_desc.out_slot                      = desc.out_slot;
-    m_desc.in_slots                      = desc.in_slots;
-    m_desc.vk_textures                   = desc.vk_textures;
+    m_desc.node        = desc.node;
+    m_desc.textures    = desc.textures;
+    m_desc.output      = desc.output;
+    m_desc.out_slot    = desc.out_slot;
+    m_desc.in_slots    = desc.in_slots;
+    m_desc.vk_textures = desc.vk_textures;
     m_in_bound.assign(m_desc.in_slots.size(), {});
     m_desc.sprites_map                   = desc.sprites_map;
     m_desc.camera_override               = desc.camera_override;
@@ -91,7 +91,7 @@ CustomShaderPass::~CustomShaderPass() {}
 void CustomShaderPass::rebindImages() {
     if (m_desc.out_slot != nullptr && BoundImageStale(m_out_bound, *m_desc.out_slot)) {
         m_desc.vk_output = m_desc.out_slot->paramsOrAbsent();
-        m_out_bound = { m_desc.out_slot->generation, m_desc.out_slot->resident() };
+        m_out_bound      = { m_desc.out_slot->generation, m_desc.out_slot->resident() };
     }
     for (usize i = 0; i < m_desc.in_slots.size() && i < m_desc.vk_textures.size(); i++) {
         RtSlot* slot = m_desc.in_slots[i];
@@ -628,7 +628,7 @@ void CustomShaderPass::prepare(Scene& scene, const Device& device, RenderingReso
             return;
         }
         m_desc.vk_output = m_desc.out_slot->paramsOrAbsent();
-        m_out_bound = { m_desc.out_slot->generation, m_desc.out_slot->resident() };
+        m_out_bound      = { m_desc.out_slot->generation, m_desc.out_slot->resident() };
     }
 
     SceneMesh& mesh = *(m_desc.node->Mesh());
@@ -1353,8 +1353,8 @@ void CustomShaderPass::recordDepthInit(const vvk::CommandBuffer& cmd) {
 HideableFrame CustomShaderPass::frameHideable(PassMergeRole role) const {
     // A blocked pass is a hidden node with hidden ancestors, whether or not it
     // has a node of its own.
-    const bool              has_node      = m_desc.node != nullptr || m_blocked_frame;
-    const bool              shown         = m_desc.node != nullptr && ! m_blocked_frame;
+    const bool has_node = m_desc.node != nullptr || m_blocked_frame;
+    const bool shown    = m_desc.node != nullptr && ! m_blocked_frame;
     // Called for every pass every frame: the scratch keeps its capacity, so
     // the steady state allocates nothing.
     if (m_desc.hideable != HideableKind::None)
@@ -1583,10 +1583,10 @@ void CustomShaderPass::execute(const Device& device, RenderingResources& rr) {
         extern int g_exec_pass_counter;
         extern int g_exec_frame_counter;
         if (g_exec_frame_counter < 1) {
-            auto shaderName  = m_desc.node && m_desc.node->Mesh() && m_desc.node->Mesh()->Material()
-                                   ? m_desc.node->Mesh()->Material()->customShader.shader->name
-                                   : "???";
-            int  nodeId      = m_desc.node ? m_desc.node->ID() : -1;
+            auto shaderName = m_desc.node && m_desc.node->Mesh() && m_desc.node->Mesh()->Material()
+                                  ? m_desc.node->Mesh()->Material()->customShader.shader->name
+                                  : "???";
+            int  nodeId     = m_desc.node ? m_desc.node->ID() : -1;
             LOG_INFO("EXEC[%d] pass#%d id=%d shader='%s' out='%.*s' draw=%u visible=%d "
                      "depth=%d blend=%d tex_count=%zu out_img=%p out_view=%p out_ext=%ux%u",
                      g_exec_frame_counter,

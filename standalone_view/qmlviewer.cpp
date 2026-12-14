@@ -159,7 +159,7 @@ int main(int argc, char** argv) {
         std::vector<std::string> runtime_sets =
             program.get<std::vector<std::string>>(OPT_SET_RUNTIME);
         if (! runtime_sets.empty()) {
-            std::string json    = BuildRuntimeUserPropsJson(runtime_sets);
+            std::string json     = BuildRuntimeUserPropsJson(runtime_sets);
             const int   delay_ms = DelayMs(program.get<double>(OPT_SET_RUNTIME_DELAY), 2.0);
             QTimer::singleShot(delay_ms, sv, [sv, json]() {
                 std::cout << "set-runtime: " << json << std::endl;

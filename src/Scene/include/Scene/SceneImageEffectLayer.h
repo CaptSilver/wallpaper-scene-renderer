@@ -30,8 +30,8 @@ struct SceneImageEffect {
         std::string src;
         i32         afterpos { 0 }; // start at 1, 0 for begin at all
     };
-    std::string                     name;             // effect name from scene.json
-    bool                            visible { true }; // runtime visibility toggle
+    std::string name;             // effect name from scene.json
+    bool        visible { true }; // runtime visibility toggle
     // The passthrough the parser appends to a link source (see
     // SceneImageEffectLayer::IsIsolatedLink).  It is never authored, so it has
     // no entry in the names scripts index and its colour/alpha stay neutral.
