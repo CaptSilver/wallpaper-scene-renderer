@@ -166,6 +166,8 @@ void WPShaderValueUpdater::InitUniforms(SceneNode* pNode, const ExistsUniformOp&
     info.has_LP                 = existsOp(G_LP);
     info.has_LCR                = existsOp(G_LCR);
     info.has_EYEPOSITION        = existsOp(G_EYEPOSITION);
+    info.has_DEPTHLINEARIZE             = existsOp(G_DEPTHLINEARIZEPARAMS);
+    info.has_DEPTHLINEARIZE_PERSPECTIVE = existsOp(G_DEPTHLINEARIZEPARAMSPERSPECTIVE);
 
     info.has_TEXTUREREDUCTIONSCALE = existsOp(G_TEXTUREREDUCTIONSCALE);
 
@@ -245,6 +247,18 @@ void WPShaderValueUpdater::InitUniforms(SceneNode* pNode, const ExistsUniformOp&
             }
         }
     }
+}
+
+void WPShaderValueUpdater::SetTexResolution(SceneNode* pNode, usize slot, i32 w, i32 h) {
+    auto it = m_nodeUniformInfoMap.find(pNode);
+    if (it == m_nodeUniformInfoMap.end() || slot >= it->second.texs.size()) {
+        LOG_ERROR("SetTexResolution: no uniform slot %zu for node %d", slot, pNode->ID());
+        return;
+    }
+    auto& tex     = it->second.texs[slot];
+    tex.rt_valid  = true;
+    tex.rt_width  = w;
+    tex.rt_height = h;
 }
 
 void WPShaderValueUpdater::UpdateUniforms(SceneNode* pNode, sprite_map_t& sprites,
@@ -762,6 +776,16 @@ void WPShaderValueUpdater::UpdateUniforms(SceneNode* pNode, sprite_map_t& sprite
     if (info.has_EYEPOSITION && camera->IsPerspective()) {
         auto pos = camera->GetPosition();
         updateOp(G_EYEPOSITION, std::array { (float)pos.x(), (float)pos.y(), (float)pos.z() });
+    }
+
+    if (info.has_DEPTHLINEARIZE) {
+        updateOp(
+            G_DEPTHLINEARIZEPARAMS,
+            DepthLinearizeParams(camera->IsPerspective(), camera->NearClip(), camera->FarClip()));
+    }
+    if (info.has_DEPTHLINEARIZE_PERSPECTIVE) {
+        updateOp(G_DEPTHLINEARIZEPARAMSPERSPECTIVE,
+                 DepthLinearizeParams(true, camera->NearClip(), camera->FarClip()));
     }
 
     // Audio spectrum uniforms — write zeros when no data available to avoid

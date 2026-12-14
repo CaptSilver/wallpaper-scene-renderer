@@ -33,6 +33,13 @@ inline constexpr const char* kPreShaderCodeCommon = R"(#version 330
 #define CAST3(x) (vec3(x))
 #define CAST4(x) (vec4(x))
 #define CAST3X3(x) (mat3(x))
+// Sampler arguments the model headers pass between functions.
+#define DECLARE_SAMPLER2D_PARAMETER(name) sampler2D name
+#define MAKE_SAMPLER2D_ARGUMENT(name) name
+// Scalar conversions for vertex/instance ids and light counts.
+#define CASTF(x) (float(x))
+#define CASTU(x) (uint(x))
+#define CASTI(x) (int(x))
 
 #define texSample2D texture
 #define texSample2DLod textureLod

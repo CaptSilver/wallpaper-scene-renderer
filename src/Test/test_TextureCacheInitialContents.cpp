@@ -155,6 +155,16 @@ TEST_SUITE("TextureCache initial contents") {
         CHECK(color.float32[3] == doctest::Approx(1.0f));
     }
 
+    TEST_CASE("the 1x1 single-channel stand-in for an unbound depth reads as the far plane") {
+        // A soft-blended particle compares its own depth against this sample;
+        // anything nearer than the far plane would fade it out.
+        auto key         = keyOf(1, 1);
+        key.format       = TextureFormat::R8;
+        const auto color = GenInitialClearColor(key);
+
+        CHECK(color.float32[0] == doctest::Approx(1.0f));
+    }
+
     TEST_CASE("render targets start transparent black") {
         const auto color = GenInitialClearColor(keyOf(1920, 1080));
 

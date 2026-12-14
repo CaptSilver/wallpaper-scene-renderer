@@ -53,6 +53,14 @@ inline bool CanHandOffDepthInitOnHiddenSkip(PassMergeRole r) {
     return r == PassMergeRole::Standalone;
 }
 
+// Whether a pass may join a merge group.  A pass sampling the live scene
+// depth changes that image's layout around its draw, so it can never sit
+// inside an open render pass.  A pass that may skip itself on re-execute
+// (cacheable) would strand a group's begin or end.
+inline bool PassIsMergeable(bool prepared, bool canCache, bool samplesLiveDepth) {
+    return prepared && ! canCache && ! samplesLiveDepth;
+}
+
 // What ComputePassMergeRoles needs to know about one pass, in frame
 // execution order.  Handles are opaque — the tests instantiate with an
 // integer type, the renderer with VkImageView / VkImage.

@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <atomic>
 #include "CustomShaderPass.hpp"
 #include "Scene/Scene.h"
 #include "Scene/SceneShader.h"
@@ -106,6 +108,22 @@ void CustomShaderPass::rebindImages() {
 }
 
 constexpr VkFormat DEPTH_FORMAT = VK_FORMAT_D32_SFLOAT;
+
+static VkImageMemoryBarrier DepthLayoutBarrier(VkImage image, VkImageLayout from, VkImageLayout to,
+                                               VkAccessFlags src, VkAccessFlags dst) {
+    return VkImageMemoryBarrier {
+        .sType               = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .pNext               = nullptr,
+        .srcAccessMask       = src,
+        .dstAccessMask       = dst,
+        .oldLayout           = from,
+        .newLayout           = to,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image               = image,
+        .subresourceRange    = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 },
+    };
+}
 
 static std::shared_ptr<VmaImageParameters>
 GetOrCreateDepthImage(std::shared_ptr<void>& storage, const Device& device, VkExtent3D extent,
@@ -467,6 +485,35 @@ void CustomShaderPass::prepare(Scene& scene, const Device& device, RenderingReso
     m_image_barriers_scratch.reserve(m_desc.vk_textures.size());
     m_image_infos_scratch.reserve(m_desc.vk_textures.size() + 1);
     m_descriptor_writes_scratch.reserve(m_desc.vk_textures.size() + 1);
+    // Size each depth-alias slot reports, decided below by what the slot ends
+    // up holding; applied after InitUniforms.
+    std::vector<std::pair<usize, std::array<i32, 2>>> depth_alias_res;
+    m_depth_sampled_slots.clear();
+    // An unbound scene-depth slot reads the far plane, not the shared dummy
+    // (whose contents suit a normal map): with the dummy, soft blending sees
+    // geometry at the near plane and fades every particle out.
+    auto bindFarDepthStandIn = [&](usize slot, const std::string& tex_name, const char* why) {
+        static const std::string far_key = "_rt_depth_far_1x1";
+        TextureKey               tk {
+            .width        = 1,
+            .height       = 1,
+            .usage        = {},
+            .format       = TextureFormat::R8,
+            .sample       = {},
+            .mipmap_level = 1,
+        };
+        static std::atomic<int> s_logged { 0 };
+        if (s_logged.fetch_add(1) < 4)
+            LOG_NOTICE("CSP_PREPARE: %s cannot sample the scene depth (%s); binding a "
+                       "far-plane stand-in, so soft blending does nothing here",
+                       tex_name.c_str(),
+                       why);
+        if (auto params = ResidentSlotParams(device.tex_cache().QuerySlot(far_key, tk, true))) {
+            ImageSlotsRef far_slots;
+            far_slots.slots          = { *params };
+            m_desc.vk_textures[slot] = far_slots;
+        }
+    };
     for (usize i = 0; i < m_desc.textures.size(); i++) {
         auto& tex_name = m_desc.textures[i];
         if (tex_name.empty()) continue;
@@ -500,8 +547,7 @@ void CustomShaderPass::prepare(Scene& scene, const Device& device, RenderingReso
             // ray-march as an integration ceiling); we alias it onto the same
             // depth attachment under each of the path-A / reflection / MSAA
             // branches below.
-            const bool is_depth_alias =
-                (tex_name == WE_SCENE_DEPTH) || (tex_name == WE_VOLUMETRICS_SINGLE);
+            const bool is_depth_alias = IsSceneDepthAlias(tex_name);
             if (DepthAliasPathAEligible(is_depth_alias,
                                         device.d32_sampleable(),
                                         scene.msaaSamples,
@@ -517,24 +563,28 @@ void CustomShaderPass::prepare(Scene& scene, const Device& device, RenderingReso
                     img.mipmap_level      = 1;
                     img_slots.slots       = { img };
                     m_desc.vk_textures[i] = img_slots;
+                    depth_alias_res.push_back(
+                        { i, DepthAliasResolution(true, img.extent.width, img.extent.height) });
+                    m_depth_sampled_slots.push_back(i);
                     continue; // bypass the renderTargets lookup
                 }
                 // depthBuffer not yet initialised: skip wiring this frame.
-                LOG_INFO("CSP_PREPARE: %s requested but "
-                         "scene.depthBuffer not initialised (skipping)",
-                         tex_name.c_str());
+                bindFarDepthStandIn(i, tex_name, "scene.depthBuffer not initialised");
+                depth_alias_res.push_back({ i, DepthAliasResolution(false, 0, 0) });
                 continue;
             } else if (is_depth_alias && m_desc.useReflectionDepth) {
-                LOG_INFO("CSP_PREPARE: %s requested in reflection "
-                         "pass — sampled-depth path disabled",
-                         tex_name.c_str());
+                bindFarDepthStandIn(i, tex_name, "reflection pass");
+                depth_alias_res.push_back({ i, DepthAliasResolution(false, 0, 0) });
                 continue;
             } else if (is_depth_alias && scene.msaaSamples > 1) {
-                LOG_INFO("CSP_PREPARE: %s requested but MSAA=%u "
-                         "active — sampled-depth path disabled in v1",
-                         tex_name.c_str(),
-                         scene.msaaSamples);
+                bindFarDepthStandIn(i, tex_name, "MSAA active");
+                depth_alias_res.push_back({ i, DepthAliasResolution(false, 0, 0) });
                 continue;
+            }
+            if (is_depth_alias) {
+                // Ineligible: no sampleable D32 on this device.
+                bindFarDepthStandIn(i, tex_name, "no sampleable D32 on this device");
+                depth_alias_res.push_back({ i, DepthAliasResolution(false, 0, 0) });
             }
             if (scene.renderTargets.count(tex_name) == 0) continue;
             auto&   rt   = scene.renderTargets.at(tex_name);
@@ -916,6 +966,18 @@ void CustomShaderPass::prepare(Scene& scene, const Device& device, RenderingReso
         m_desc.depthView  = useDepth ? *depthImg->view : VK_NULL_HANDLE;
         m_desc.depthImage = useDepth ? *depthImg->handle : VK_NULL_HANDLE;
         m_desc.depthOwner = depthImg; // prevent depth image from being freed
+        // This pass draws into the depth image it was going to sample: give
+        // those slots the far-plane stand-in instead of a feedback loop.
+        for (auto it = m_depth_sampled_slots.begin(); it != m_depth_sampled_slots.end();) {
+            auto& sl = m_desc.vk_textures[*it];
+            if (! sl.slots.empty() &&
+                DepthSampleFeedsBackIntoPass(useDepth, m_desc.depthImage, sl.getActive().handle)) {
+                bindFarDepthStandIn(*it, m_desc.textures[*it], "the pass attaches the same depth");
+                it = m_depth_sampled_slots.erase(it);
+            } else {
+                ++it;
+            }
+        }
         if (msaaColorImg) {
             m_desc.msaaColorView  = *msaaColorImg->view;
             m_desc.msaaColorImage = *msaaColorImg->handle;
@@ -1230,6 +1292,9 @@ void CustomShaderPass::prepare(Scene& scene, const Device& device, RenderingReso
             return exists(block.member_map, name);
         };
         shader_updater->InitUniforms(node, exists_unf_op);
+        for (const auto& [slot, size] : depth_alias_res) {
+            shader_updater->SetTexResolution(node, slot, size[0], size[1]);
+        }
 
         // memset uniform buf
         buf->fillBuf(*bufref, 0, bufref->size, 0);
@@ -1287,8 +1352,12 @@ void CustomShaderPass::recordDepthInit(const vvk::CommandBuffer& cmd) {
     // a release build from dereferencing null.
     assert((! m_desc.hasDepth || m_depth_inited_frame_tracker) &&
            "CustomShaderPass::m_depth_inited_frame_tracker not wired by compileRenderGraph");
-    if (ShouldRecordDepthInit(m_desc.hasDepth, m_desc.depthImage, m_depth_inited_frame_tracker)) {
-        m_depth_inited_frame_tracker->insert(m_desc.depthImage);
+    recordDepthInitFor(cmd, m_desc.depthImage);
+}
+
+void CustomShaderPass::recordDepthInitFor(const vvk::CommandBuffer& cmd, VkImage image) {
+    if (ShouldRecordDepthInit(true, image, m_depth_inited_frame_tracker)) {
+        m_depth_inited_frame_tracker->insert(image);
         VkImageSubresourceRange depth_range {
             .aspectMask     = VK_IMAGE_ASPECT_DEPTH_BIT,
             .baseMipLevel   = 0,
@@ -1317,7 +1386,7 @@ void CustomShaderPass::recordDepthInit(const vvk::CommandBuffer& cmd) {
             .newLayout           = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
             .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
             .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-            .image               = m_desc.depthImage,
+            .image               = image,
             .subresourceRange    = depth_range,
         };
         cmd.PipelineBarrier(
@@ -1326,7 +1395,7 @@ void CustomShaderPass::recordDepthInit(const vvk::CommandBuffer& cmd) {
         // Explicit clear to 1.0
         VkClearDepthStencilValue clear_depth { 1.0f, 0 };
         cmd.ClearDepthStencilImage(
-            m_desc.depthImage, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, clear_depth, depth_range);
+            image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, clear_depth, depth_range);
 
         // Transition TRANSFER_DST → DEPTH_STENCIL_ATTACHMENT_OPTIMAL
         VkImageMemoryBarrier to_attach {
@@ -1339,7 +1408,7 @@ void CustomShaderPass::recordDepthInit(const vvk::CommandBuffer& cmd) {
             .newLayout           = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
             .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
             .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-            .image               = m_desc.depthImage,
+            .image               = image,
             .subresourceRange    = depth_range,
         };
         cmd.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
@@ -1674,6 +1743,7 @@ void CustomShaderPass::execute(const Device& device, RenderingResources& rr) {
     VkDescriptorBufferInfo desc_buf {};
     VkDescriptorBufferInfo pt_desc_buf {};
     bool                   draw_blocked = false;
+    VkImage                depth_read_image { VK_NULL_HANDLE };
 
     // A drawing pass must never find a managed input without an image: the
     // demand walk makes every sampled slot resident first, so this reports a
@@ -1780,6 +1850,44 @@ void CustomShaderPass::execute(const Device& device, RenderingResources& rr) {
                 auto& img = slot.getActive();
                 sampler   = img.sampler;
                 view      = img.view;
+
+                if (std::find(m_depth_sampled_slots.begin(), m_depth_sampled_slots.end(), i) !=
+                    m_depth_sampled_slots.end()) {
+                    // The scene depth image lives in attachment layout between
+                    // passes.  Hand it to the shader read-only, and give it back
+                    // once the pass is over.
+                    if (opens) {
+                        depth_read_image = img.handle;
+                        // A sampler ordered ahead of every depth writer would
+                        // find the image still UNDEFINED: clear it first.
+                        if (m_depth_inited_frame_tracker) recordDepthInitFor(cmd, img.handle);
+                        cmd.PipelineBarrier(
+                            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                            0,
+                            DepthLayoutBarrier(img.handle,
+                                               VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                                               VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                                               VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT,
+                                               VK_ACCESS_SHADER_READ_BIT));
+                    }
+                    m_image_infos_scratch.push_back(VkDescriptorImageInfo {
+                        sampler, view, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL });
+                    m_descriptor_writes_scratch.push_back(VkWriteDescriptorSet {
+                        .sType            = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
+                        .pNext            = nullptr,
+                        .dstSet           = {},
+                        .dstBinding       = (uint32_t)binding,
+                        .dstArrayElement  = 0,
+                        .descriptorCount  = 1,
+                        .descriptorType   = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
+                        .pImageInfo       = &m_image_infos_scratch.back(),
+                        .pBufferInfo      = nullptr,
+                        .pTexelBufferView = nullptr,
+                    });
+                    continue;
+                }
 
                 // Skipped for a pass recorded inside someone else's render pass:
                 // vkCmdPipelineBarrier may only name attachments there.  Nothing
@@ -1925,6 +2033,19 @@ void CustomShaderPass::execute(const Device& device, RenderingResources& rr) {
     }
 
     if (closes) cmd.EndRenderPass();
+
+    if (depth_read_image != VK_NULL_HANDLE) {
+        cmd.PipelineBarrier(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                            VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT |
+                                VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT,
+                            0,
+                            DepthLayoutBarrier(depth_read_image,
+                                               VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL,
+                                               VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL,
+                                               VK_ACCESS_SHADER_READ_BIT,
+                                               VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT |
+                                                   VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT));
+    }
 
     // Mip-chain refresh: when this pass wrote to an RT with mips enabled
     // (pingpongs allocated with has_mipmap=true by WPSceneParser), blit

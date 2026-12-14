@@ -14,6 +14,7 @@
 #include "Vulkan/ShaderComp.hpp"
 
 #include <algorithm>
+#include <cctype>
 #include <regex>
 #include <stack>
 #include <charconv>
@@ -130,9 +131,19 @@ inline std::string LoadGlslIncludeImpl(fs::VFS& vfs, const std::string& input, u
             continue;
         }
         auto includeSrc  = fs::GetFileContent(vfs, "/assets/shaders/" + includeName);
+        // WE headers carry no guards of their own and rely on the loader to
+        // include each one once (common_billboard.h pulls common_vertex.h both
+        // directly and through model_vertex_v1.h).  A guard macro per header
+        // gives that once-only behaviour with the real preprocessor, so it holds
+        // across hoisted and in-place expansions and under any #if.
+        std::string guard = "WEK_INCLUDED_";
+        for (char c : includeName) {
+            guard += std::isalnum(static_cast<unsigned char>(c)) ? c : '_';
+        }
         output.append("\n//-----include " + includeName + "\n");
+        output.append("#ifndef " + guard + "\n#define " + guard + "\n");
         output.append(LoadGlslIncludeImpl(vfs, includeSrc, depth + 1, active));
-        output.append("\n//-----include end\n");
+        output.append("\n#endif\n//-----include end\n");
         active.erase(includeName);
 
         pos = lineEnd;
@@ -209,7 +220,12 @@ inline void ParseWPShader(const std::string& src, WPShaderInfo* pWPShaderInfo,
                         wput.FromJson(sv_json);
                         i32 index { 0 };
                         STRTONUM(name.substr(9), index);
-                        if (! wput.default_.empty()) defTexs.push_back({ index, wput.default_ });
+                        if (! wput.default_.empty()) {
+                            defTexs.push_back({ index, wput.default_ });
+                            for (auto& req : combo_guard.Requirements())
+                                pWPShaderInfo->defTexGuards.push_back(
+                                    { index, std::move(req.name), req.value });
+                        }
 
                         // A slot that is present but empty still binds a 1x1 dummy
                         // texture, so turning the combo on makes the shader read that
@@ -916,6 +932,66 @@ std::string WPShaderParser::PreShaderSrc(fs::VFS& vfs, const std::string& src,
         auto cmt = src.find("//", lineStart);
         return cmt != std::string::npos && cmt < incPos;
     };
+    // #if nesting at a source offset.  An include inside an #if usually
+    // depends on a #define or sampler declared in that same block (the soft
+    // blending header needs the sampler macro the block defines), so it has to
+    // stay where it was written.  Offsets only move forward, so the scan
+    // resumes.  `ifStarts` holds the line offset of every open #if; directives
+    // may have spaces after the '#', and block comments are skipped.
+    usize              depthScanned = 0;
+    bool               inBlockCmt   = false;
+    std::vector<usize> ifStarts;
+    std::vector<usize> topLevelDecls; // line offsets of declarations outside any #if
+    auto               depthAt = [&](usize at) {
+        while (depthScanned < at) {
+            auto lineEnd = src.find('\n', depthScanned);
+            if (lineEnd == std::string::npos || lineEnd > at) lineEnd = at;
+            std::string code;
+            for (usize i = depthScanned; i < lineEnd; ++i) {
+                if (inBlockCmt) {
+                    if (src[i] == '*' && i + 1 < lineEnd && src[i + 1] == '/') {
+                        inBlockCmt = false;
+                        ++i;
+                    }
+                } else if (src[i] == '/' && i + 1 < lineEnd && src[i + 1] == '/') {
+                    break; // a "/*" after "//" is comment text, not a block opener
+                } else if (src[i] == '/' && i + 1 < lineEnd && src[i + 1] == '*') {
+                    inBlockCmt = true;
+                    ++i;
+                } else {
+                    code += src[i];
+                }
+            }
+            if (ifStarts.empty() &&
+                (code.compare(0, 8, "uniform ") == 0 || code.compare(0, 8, "varying ") == 0 ||
+                 code.compare(0, 10, "attribute ") == 0))
+                topLevelDecls.push_back(depthScanned);
+            auto hash = code.find_first_not_of(" \t");
+            if (hash != std::string::npos && code[hash] == '#') {
+                auto w0 = code.find_first_not_of(" \t", hash + 1);
+                if (w0 != std::string::npos) {
+                    auto        w1   = code.find_first_not_of("abcdefghijklmnopqrstuvwxyz", w0);
+                    std::string word = code.substr(w0, w1 == std::string::npos ? w1 : w1 - w0);
+                    if (word == "if" || word == "ifdef" || word == "ifndef")
+                        ifStarts.push_back(depthScanned);
+                    else if (word == "endif" && ! ifStarts.empty())
+                        ifStarts.pop_back();
+                }
+            }
+            depthScanned = lineEnd + 1;
+        }
+        return ifStarts.size();
+    };
+    // Start of the outermost open #if of the earliest in-place include; the
+    // hoisted headers must land before it so a conditional header can call
+    // into them.
+    usize hoistLimit = std::string::npos;
+    struct InPlace {
+        usize       begin;
+        usize       len;
+        std::string text;
+    };
+    std::vector<InPlace> inPlace;
     while (pos = src.find("#include", pos), pos != std::string::npos) {
         if (includeIsCommented(pos)) {
             // Step past this token so the next find scans the rest of the
@@ -930,16 +1006,46 @@ std::string WPShaderParser::PreShaderSrc(fs::VFS& vfs, const std::string& src,
         // the rest of src as the include line. Without this, pos==npos
         // makes (pos - begin) wrap to SIZE_MAX and replace/substr abort.
         auto len = (pos == std::string::npos) ? src.size() - begin : pos - begin;
-        newsrc.replace(begin, len, len, ' ');
-        include.append(src.substr(begin, len) + "\n");
+        if (depthAt(begin) > 0) {
+            hoistLimit = std::min(hoistLimit, ifStarts.front());
+            inPlace.push_back({ begin, len, LoadGlslInclude(vfs, src.substr(begin, len) + "\n") });
+        } else {
+            newsrc.replace(begin, len, len, ' ');
+            include.append(src.substr(begin, len) + "\n");
+        }
         if (pos == std::string::npos) break;
     }
     include = LoadGlslInclude(vfs, include);
 
+    // Position computed before the in-place expansions move offsets.  Hoisted
+    // headers have to precede every in-place expansion so a conditional header
+    // can call into them.  When a declaration outside any #if sits between
+    // that point and the usual spot, the hoisted headers may use it (a sampler
+    // declared after a leading `#if { #include }`), so the usual spot wins.
+    usize insertPos = FindIncludeInsertPos(newsrc, 0);
+    if (hoistLimit < insertPos) {
+        depthAt(src.size());
+        const bool declBetween =
+            std::any_of(topLevelDecls.begin(), topLevelDecls.end(), [&](usize d) {
+                return d >= hoistLimit && d < insertPos;
+            });
+        if (! declBetween) insertPos = hoistLimit;
+    }
+
+    // Back to front so earlier offsets stay valid.
+    for (auto it = inPlace.rbegin(); it != inPlace.rend(); ++it) {
+        newsrc.replace(it->begin, it->len, it->text);
+    }
+
     ParseWPShader(include, pWPShaderInfo, texinfos);
     ParseWPShader(newsrc, pWPShaderInfo, texinfos);
 
-    newsrc.insert(FindIncludeInsertPos(newsrc, 0), include);
+    // insertPos is an offset into the source before the in-place expansions;
+    // shift it by whatever those added ahead of it.
+    for (const auto& e : inPlace) {
+        if (e.begin < insertPos) insertPos += e.text.size() - e.len;
+    }
+    newsrc.insert(insertPos, include);
     return newsrc;
 }
 

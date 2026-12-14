@@ -247,6 +247,32 @@ void emitVolumetricBackPass(rg::RenderGraph& rgraph, Scene& scene, size_t light_
         });
 }
 
+std::vector<std::string> volumetricFrontTextures(SceneNode* node) {
+    if (node) {
+        if (auto* mesh = node->Mesh()) {
+            if (auto* mat = mesh->Material()) {
+                for (const auto& t : mat->textures) {
+                    if (! t.empty()) return mat->textures;
+                }
+            }
+        }
+    }
+    return { std::string(WE_VOLUMETRICS_BACK) };
+}
+
+namespace
+{
+// A shader that names the occluder-depth alias already gets the depth image in
+// its own slot; appending the generic scene-depth binding as well would add a
+// slot the shader never declared.
+bool namesDepthAlias(const std::vector<std::string>& textures) {
+    for (const auto& t : textures) {
+        if (t == WE_VOLUMETRICS_SINGLE) return true;
+    }
+    return false;
+}
+} // namespace
+
 void emitVolumetricFrontPass(rg::RenderGraph& rgraph, Scene& scene, size_t light_idx,
                              ExtraInfoVolumetrics& /*extra*/) {
     auto& pl = scene.volumetricsConfig.per_light.at(light_idx);
@@ -265,9 +291,9 @@ void emitVolumetricFrontPass(rg::RenderGraph& rgraph, Scene& scene, size_t light
             // Sample the main scene depth + the back-face exit depth captured
             // by the matching back pass — the front-face shader integrates
             // between gl_FragCoord.z (front entry) and back depth (exit).
-            pdesc.needsSceneDepth = true;
+            pdesc.textures        = volumetricFrontTextures(pl.front_node.get());
+            pdesc.needsSceneDepth = ! namesDepthAlias(pdesc.textures);
             pdesc.flipCullMode    = false;
-            pdesc.textures        = { std::string(WE_VOLUMETRICS_BACK) };
 
             auto* back_in = builder.createTexNode(
                 rg::TexNode::Desc { .name = std::string(WE_VOLUMETRICS_BACK),
@@ -313,14 +339,14 @@ void emitVolumetricFullscreenPass(rg::RenderGraph& rgraph, Scene& scene, size_t 
             pdesc.node               = pl.fullscreen_node.get();
             pdesc.output             = std::string(WE_VOLUMETRICS_LIGHT_BUFFER);
             pdesc.force_clear_output = false;
-            pdesc.needsSceneDepth    = true;
+            pdesc.textures           = volumetricFrontTextures(pl.fullscreen_node.get());
+            pdesc.needsSceneDepth    = ! namesDepthAlias(pdesc.textures);
             // Fullscreen quad doesn't participate in depth testing — used when
             // the camera is INSIDE the light volume, where front-face rasters
             // would clip the eye.  Sample-only depth (still needed for the
             // integration cutoff at scene depth).
             pdesc.disableDepth = true;
             pdesc.flipCullMode = false;
-            pdesc.textures     = { std::string(WE_VOLUMETRICS_BACK) };
 
             auto* back_in = builder.createTexNode(
                 rg::TexNode::Desc { .name = std::string(WE_VOLUMETRICS_BACK),

@@ -3,6 +3,7 @@
 #include "VulkanRender/PassCacheAlias.hpp"
 #include "VulkanRender/PassMerge.hpp"
 #include "VulkanRender/RtResidency.hpp"
+#include <array>
 #include <cstdint>
 #include <functional>
 #include <optional>
@@ -339,6 +340,21 @@ inline VkImageUsageFlags DepthImageUsageFlags(bool d32_sampleable) {
 inline bool DepthAliasPathAEligible(bool is_depth_alias, bool d32_sampleable, uint32_t msaaSamples,
                                     bool useReflectionDepth) {
     return is_depth_alias && d32_sampleable && msaaSamples <= 1 && ! useReflectionDepth;
+}
+
+// A pass that attaches the depth image it also samples reads and writes one
+// image at once, which Vulkan does not allow; such a pass samples a stand-in.
+inline bool DepthSampleFeedsBackIntoPass(bool hasDepth, VkImage passDepth, VkImage sampled) {
+    return hasDepth && passDepth != VK_NULL_HANDLE && passDepth == sampled;
+}
+
+// Size a depth-alias slot reports through g_Texture<N>Resolution.  A shader
+// that fetches depth by texel scales its uv by this size, so it must describe
+// the image the slot really holds: the depth attachment's extent when it is
+// bound, and the 1x1 fallback texture's when the slot stays on the dummy.
+inline std::array<int32_t, 2> DepthAliasResolution(bool bound, uint32_t width, uint32_t height) {
+    if (! bound) return { 1, 1 };
+    return { static_cast<int32_t>(width), static_cast<int32_t>(height) };
 }
 
 // A pass declaring needsSceneDepth wires WE_SCENE_DEPTH into its texture
@@ -695,6 +711,10 @@ public:
     // would read stale data.  Set by VulkanRender::compileRenderGraph after
     // all passes are prepared and their output slots are resolved.
     bool canCache() const { return m_can_cache; }
+    // True when a bound texture is the live scene depth image.  Such a pass
+    // changes that image's layout around its draw, which a shared render
+    // pass instance cannot host, so it never joins a merge group.
+    bool samplesLiveDepth() const { return ! m_depth_sampled_slots.empty(); }
     // The frame's one visibility verdict for this pass; execute() reads it once.
     HideableFrame frameHideable(PassMergeRole role) const;
     // The cache step at the top of execute(): whether the cached bytes are
@@ -800,6 +820,9 @@ private:
     // this frame.  Called from the normal record path and, so that a hidden
     // pass can hand the job over before it bails out, from the skip path.
     void recordDepthInit(const vvk::CommandBuffer& cmd);
+    // The same clear for an arbitrary depth image (a sampling pass whose own
+    // pass has no depth attachment).  Honours the per-frame latch.
+    void recordDepthInitFor(const vvk::CommandBuffer& cmd, VkImage image);
 
     Desc                              m_desc;
     BoundImage                        m_out_bound;
@@ -845,6 +868,9 @@ private:
     std::vector<VkDescriptorImageInfo> m_image_infos_scratch;
     std::vector<VkWriteDescriptorSet>  m_descriptor_writes_scratch;
     std::vector<TexBindStep>           m_tex_bind_scratch;
+    // Slots holding the live depth image; execute() moves it into a read-only
+    // layout for the draw and back to attachment afterwards.
+    std::vector<usize> m_depth_sampled_slots;
 };
 
 // A slot's key is its id, so it survives the slot's image coming and going.

@@ -107,6 +107,12 @@ VkClearColorValue GenInitialClearColor(const TextureKey& key) {
     // neutral: (0.5, 0.5, 1) decodes to +Z, the unperturbed surface normal, so
     // lighting stays flat instead of being driven by the (-1,-1,-1) that black
     // decodes to.  Alpha 1 so an unbound alpha mask does not erase the layer.
+    // The one exception is the single-channel 1x1: the stand-in for a scene
+    // depth sample no depth image backs.  The far plane (1.0) is the value
+    // that leaves a soft-blended particle fully visible.
+    if (key.width == 1 && key.height == 1 && key.format == TextureFormat::R8) {
+        return VkClearColorValue { { 1.0f, 1.0f, 1.0f, 1.0f } };
+    }
     if (key.width == 1 && key.height == 1) {
         return VkClearColorValue { { 0.5f, 0.5f, 1.0f, 1.0f } };
     }

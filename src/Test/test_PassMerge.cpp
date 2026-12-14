@@ -269,3 +269,32 @@ TEST_SUITE("PassMerge on ResidencyKey") {
         CHECK(r[0] == PassMergeRole::Standalone);
     }
 }
+
+// Which passes may join a merge group at all.  A pass that samples the live
+// scene depth transitions that image's layout around its draw, which cannot
+// happen inside an open render pass.
+TEST_SUITE("PassIsMergeable") {
+    TEST_CASE("only prepared, non-cacheable passes that skip live depth merge") {
+        struct Row {
+            bool prepared, canCache, samplesLiveDepth, expected;
+        };
+        // clang-format off
+        const Row rows[] = {
+            { true, false, false, true },
+            { true, false, true, false }, // live-depth sampler
+            { true, true, false, false },
+            { true, true, true, false },
+            { false, false, false, false },
+            { false, false, true, false },
+            { false, true, false, false },
+            { false, true, true, false },
+        };
+        // clang-format on
+        for (const auto& r : rows) {
+            CAPTURE(r.prepared);
+            CAPTURE(r.canCache);
+            CAPTURE(r.samplesLiveDepth);
+            CHECK(PassIsMergeable(r.prepared, r.canCache, r.samplesLiveDepth) == r.expected);
+        }
+    }
+}

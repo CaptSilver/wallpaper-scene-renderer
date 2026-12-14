@@ -738,7 +738,7 @@ void ParseSpecTexName(std::string& name, const wpscene::WPMaterial& wpmat,
         } else if (sstart_with(name, WE_FULL_COMPO_BUFFER_PREFIX)) {
         } else if (name == WE_SHADOW_ATLAS) {
         } else if (name == WE_REFLECTION) {
-        } else if (name == WE_VOLUMETRICS_SINGLE) {
+        } else if (name == WE_VOLUMETRICS_SINGLE || name == WE_FULL_DEPTH_BUFFER) {
             // Hidden-default texture declared by WE's volumetricsfront.frag —
             // the scene-occluder closest-z buffer used by the ray-march as an
             // integration ceiling.  Aliased to the main depth attachment at
@@ -912,6 +912,7 @@ bool LoadMaterial(fs::VFS& vfs, const wpscene::WPMaterial& wpmat, Scene* pScene,
     auto textures = wpmat.textures;
     if (pWPShaderInfo->defTexs.size() > 0) {
         for (auto& t : pWPShaderInfo->defTexs) {
+            if (DefaultTexGuardedOff(*pWPShaderInfo, t.first)) continue;
             if (textures.size() > t.first) {
                 if (! textures.at(t.first).empty()) continue;
             } else {
@@ -976,7 +977,16 @@ bool LoadMaterial(fs::VFS& vfs, const wpscene::WPMaterial& wpmat, Scene* pScene,
                               name.c_str(),
                               offscreenName.c_str());
                 }
-            } else if (name == WE_VOLUMETRICS_SINGLE || name == WE_SCENE_DEPTH) {
+            } else if (IsSceneDepthAlias(name)) {
+                // A shader that fetches the occluder depth by texel multiplies
+                // its uv by this size.  The parse-time value is the main
+                // target's; CustomShaderPass::prepare overrides it with the
+                // size of whatever image the slot ends up holding.
+                if (name != WE_SCENE_DEPTH &&
+                    pScene->renderTargets.count(std::string(SpecTex_Default)) > 0) {
+                    const auto& rt = pScene->renderTargets.at(std::string(SpecTex_Default));
+                    resolution     = { rt.width, rt.height, rt.width, rt.height };
+                }
                 // Scene-depth aliases — not registered as ordinary render
                 // targets.  CustomShaderPass::prepare() binds the main depth
                 // attachment directly on a device that can sample it, and

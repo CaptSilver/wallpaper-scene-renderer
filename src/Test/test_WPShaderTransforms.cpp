@@ -2,12 +2,15 @@
 #include "WPShaderTransforms.h"
 #include "WPShaderPreamble.hpp"
 #include "Fs/VFS.h"
+#include "Fs/PhysicalFs.h"
 #include "WPShaderParser.hpp"
 
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <fstream>
+#include <set>
 #include <sstream>
 
 namespace {
@@ -56,6 +59,60 @@ inline std::string readWeShipped(const char* logical_name) {
     std::stringstream ss;
     ss << f.rdbuf();
     return ss.str();
+}
+
+// Compiles an installed shader pair the way LoadMaterial does: the installed
+// assets mounted as /assets so `#include` resolves, both stages through
+// PreShaderSrc, then CompileToSpv.  The lone-unit helper above has an empty
+// VFS, so an include-bearing shader fails to link there and the end-to-end
+// cases never see it.  `assets_present` is false when the install is absent.
+struct InstalledPairResult {
+    bool                     assets_present { false };
+    bool                     ok { false };
+    size_t                   spv_stages { 0 };
+    std::string              frag_src;       // after preamble + transforms
+    wallpaper::WPDefaultTexs defTexs;        // declared `default` per g_Texture slot
+    std::set<unsigned>       declared_slots; // g_Texture<N> the fragment stage declares
+};
+inline InstalledPairResult compileInstalledPair(const char*              shader,
+                                                const wallpaper::Combos& combos) {
+    InstalledPairResult out;
+    const char*         home = std::getenv("HOME");
+    if (! home) return out;
+    const std::string assets =
+        std::string(home) + "/.local/share/Steam/steamapps/common/wallpaper_engine/assets";
+    if (! std::filesystem::exists(assets + "/shaders/" + shader + ".frag")) return out;
+    out.assets_present = true;
+
+    static const bool initOnce = [] {
+        wallpaper::WPShaderParser::InitGlslang();
+        return true;
+    }();
+    (void)initOnce;
+
+    wallpaper::fs::VFS vfs;
+    vfs.Mount("/assets", wallpaper::fs::CreatePhysicalFs(assets));
+    const std::string base = std::string("/assets/shaders/") + shader;
+
+    wallpaper::WPShaderInfo                 info;
+    std::vector<wallpaper::WPShaderTexInfo> texs;
+    std::vector<wallpaper::WPShaderUnit>    units {
+        { wallpaper::ShaderType::VERTEX, wallpaper::fs::GetFileContent(vfs, base + ".vert"), {} },
+        { wallpaper::ShaderType::FRAGMENT, wallpaper::fs::GetFileContent(vfs, base + ".frag"), {} }
+    };
+    for (auto& u : units) {
+        u.src = wallpaper::WPShaderParser::PreShaderSrc(vfs, u.src, &info, texs);
+    }
+    for (const auto& c : combos) info.combos[c.first] = c.second;
+
+    std::vector<wallpaper::ShaderCode> codes;
+    out.ok = wallpaper::WPShaderParser::CompileToSpv(
+        "test-installed-pair", units, codes, vfs, &info, texs);
+    out.spv_stages = codes.size();
+    out.frag_src   = units[1].src;
+    out.defTexs    = info.defTexs;
+    for (unsigned slot : units[1].preprocess_info.active_tex_slots) out.declared_slots.insert(slot);
+    return out;
 }
 } // namespace
 
@@ -3945,17 +4002,232 @@ TEST_SUITE("VolumetricEndToEndPreprocess") {
             CHECK(r.post_xlat_src.find("#version") != std::string::npos);
         }
     }
-    TEST_CASE("front shader names depth-min gather helper for the depth path") {
-        // The volumetric depth-RT pipeline owns the helper weSampleSceneDepthMinGather
-        // and the WE-shipped front shader sources back-depth via texSample2DBackBuffer.
-        // Confirm that token appears in the raw WE source — our preamble macro
-        // takes care of translating it during preprocess.
-        const std::string src = readWeShipped("volumetricsfront.frag");
-        if (src.empty()) {
+    // Replaces a case that asserted Wallpaper Engine's own front shader contained
+    // the token texSample2DBackBuffer.  That checked the installed file's wording,
+    // which Wallpaper Engine changes between releases, not anything this renderer
+    // does.  The intent -- the depth path names what the volumetric pipeline
+    // needs -- is kept as a check on our side of the contract: the preamble
+    // supplies the depth-read macros, both back-depth shapes translate and
+    // compile, and every sampler the installed shader declares is one the chain
+    // binds.
+    TEST_CASE("preamble supplies the depth-read macros the volumetric shaders use") {
+        const std::string preamble =
+            std::string(wallpaper::kPreShaderCodeCommon) + wallpaper::kPreShaderCodeFrag;
+        CHECK(preamble.find("#define texSample2DBackBuffer") != std::string::npos);
+        CHECK(preamble.find("#define sampler2DBackBuffer") != std::string::npos);
+        CHECK(preamble.find("#define texLoad2D") != std::string::npos);
+        CHECK(preamble.find("weSampleSceneDepthMinGather(") != std::string::npos);
+    }
+    TEST_CASE("back depth read through texSample2DBackBuffer compiles") {
+        const char* kSrc = R"GLSL(
+uniform sampler2D g_Texture0; // {"hidden":true,"default":"_rt_volumetricsBack"}
+varying vec4 v_ScreenPos;
+void main() {
+    vec2 uv = v_ScreenPos.xy * 0.5 + 0.5;
+    gl_FragColor = vec4(texSample2DBackBuffer(g_Texture0, uv, vec2(1.0)).r);
+}
+)GLSL";
+        auto        r    = compileSingleShaderFromSource(wallpaper::ShaderType::FRAGMENT, kSrc, {});
+        // An undefined macro would leave an unknown function call, which
+        // glslang rejects, so a clean compile is the evidence.
+        CHECK(r.ok);
+    }
+    TEST_CASE("back depth via texSample2D plus limit depth via texLoad2D compiles") {
+        const char* kSrc = R"GLSL(
+uniform sampler2D g_Texture1; // {"hidden":true,"default":"_rt_volumetricsBack"}
+uniform sampler2D g_Texture3; // {"hidden":true,"default":"_rt_volumetricsSingle"}
+uniform vec4 g_Texture3Resolution;
+varying vec4 v_ScreenPos;
+void main() {
+    vec2  uv   = v_ScreenPos.xy * 0.5 + 0.5;
+    float back = texSample2D(g_Texture1, uv).r;
+    float lim  = texLoad2D(g_Texture3, uv, g_Texture3Resolution.xy).r;
+    gl_FragColor = vec4(min(back, lim));
+}
+)GLSL";
+        auto        r    = compileSingleShaderFromSource(wallpaper::ShaderType::FRAGMENT, kSrc, {});
+        CHECK(r.ok);
+        // texLoad2D has to end up as a texel fetch scaled by the resolution
+        // uniform, not a filtered sample.
+        CHECK(r.post_xlat_src.find("texelFetch") != std::string::npos);
+        CHECK(r.post_xlat_src.find("texLoad2D") == std::string::npos);
+    }
+    TEST_CASE("installed volumetric shaders compile through the real include path") {
+        struct Case {
+            const char*                                      shader;
+            std::vector<std::pair<const char*, const char*>> combos;
+        };
+        std::vector<Case> cases;
+        for (const char* tier : { "1", "2", "3", "4" }) {
+            for (const char* fullscreen : { "0", "1" }) {
+                cases.push_back({ "volumetricsfront",
+                                  { { "QUALITY", tier },
+                                    { "FULLSCREEN", fullscreen },
+                                    { "POINTLIGHT", "1" },
+                                    { "SHADOW", "0" },
+                                    { "REVERSEDEPTH", "0" } } });
+            }
+        }
+        cases.push_back({ "volumetricsback", { { "QUALITY", "2" }, { "POINTLIGHT", "1" } } });
+        cases.push_back({ "blur_k3", { { "VERTICAL", "0" } } });
+        cases.push_back({ "blur_k3", { { "VERTICAL", "1" } } });
+        cases.push_back({ "passthrough", {} });
+
+        for (const auto& c : cases) {
+            wallpaper::Combos combos;
+            std::string       label = c.shader;
+            for (const auto& kv : c.combos) {
+                combos[kv.first] = kv.second;
+                label += std::string(" ") + kv.first + "=" + kv.second;
+            }
+            auto r = compileInstalledPair(c.shader, combos);
+            if (! r.assets_present) {
+                MESSAGE("WE install not present; skipping");
+                return;
+            }
+            INFO(label);
+            CHECK(r.ok);
+            CHECK(r.spv_stages == 2u);
+            CHECK(r.frag_src.find("clip(") == std::string::npos);
+        }
+    }
+    TEST_CASE("installed generic and particle shaders compile with soft blending off and on") {
+        // The soft-blend header sits under `#if SOFTBLENDING` together with the
+        // sampler macro it needs; it used to be hoisted out and broke every
+        // default-combo particle pass.
+        for (const char* shader :
+             { "genericparticle", "genericropeparticle", "generic4", "billboard4" }) {
+            for (const char* soft : { "0", "1" }) {
+                wallpaper::Combos combos;
+                combos["SOFTBLENDING"] = soft;
+                auto r                 = compileInstalledPair(shader, combos);
+                if (! r.assets_present) {
+                    MESSAGE("WE install not present; skipping");
+                    return;
+                }
+                const std::string label = std::string(shader) + " SOFTBLENDING=" + soft;
+                INFO(label);
+                CHECK(r.ok);
+                CHECK(r.spv_stages == 2u);
+            }
+        }
+    }
+    TEST_CASE("installed particle shader compiles with refraction and soft blending together") {
+        wallpaper::Combos combos;
+        combos["SOFTBLENDING"] = "1";
+        combos["REFRACT"]      = "1";
+        auto r                 = compileInstalledPair("genericparticle", combos);
+        if (! r.assets_present) {
             MESSAGE("WE install not present; skipping");
             return;
         }
-        CHECK(src.find("texSample2DBackBuffer") != std::string::npos);
+        CHECK(r.ok);
+    }
+    TEST_CASE("installed shaders that use the scalar cast helpers compile") {
+        for (const char* shader : { "fur4", "shadowcasterpuppet" }) {
+            // fur4 reads its mask format from a combo the scene parser fills
+            // from the texture header; supply the value it would get.
+            wallpaper::Combos combos;
+            combos["TEX8FORMAT"] = "FORMAT_RGBA8888";
+            auto r               = compileInstalledPair(shader, combos);
+            if (! r.assets_present) {
+                MESSAGE("WE install not present; skipping");
+                return;
+            }
+            const std::string label = shader;
+            INFO(label);
+            CHECK(r.ok);
+        }
+    }
+    TEST_CASE("installed model shaders with sampler parameters and morph targets compile") {
+        struct Case {
+            const char*                                      shader;
+            std::vector<std::pair<const char*, const char*>> combos;
+        };
+        const std::vector<Case> cases {
+            { "chroma4", { { "REFLECTION", "1" }, { "TEX8FORMAT", "FORMAT_RGBA8888" } } },
+            { "fur4", { { "REFLECTION", "1" }, { "TEX8FORMAT", "FORMAT_RGBA8888" } } },
+            { "shadowcaster", { { "MORPHING", "1" } } },
+            { "shadowcaster", { { "MORPHING", "1" }, { "MORPHING_NORMALS", "1" } } },
+            { "shadowcasterfur4", { { "MORPHING", "1" } } },
+        };
+        for (const auto& c : cases) {
+            wallpaper::Combos combos;
+            std::string       label = c.shader;
+            for (const auto& kv : c.combos) {
+                combos[kv.first] = kv.second;
+                label += std::string(" ") + kv.first + "=" + kv.second;
+            }
+            auto r = compileInstalledPair(c.shader, combos);
+            if (! r.assets_present) {
+                MESSAGE("WE install not present; skipping");
+                return;
+            }
+            INFO(label);
+            CHECK(r.ok);
+        }
+    }
+    TEST_CASE("installed shaders that include the depth header inside an #if compile") {
+        for (const char* shader : { "blur_k3", "volumetricscombine" }) {
+            for (const char* on : { "0", "1" }) {
+                wallpaper::Combos combos;
+                combos["DEPTHAWARE"] = on;
+                auto r               = compileInstalledPair(shader, combos);
+                if (! r.assets_present) {
+                    MESSAGE("WE install not present; skipping");
+                    return;
+                }
+                const std::string label = std::string(shader) + " DEPTHAWARE=" + on;
+                INFO(label);
+                CHECK(r.ok);
+            }
+        }
+    }
+    TEST_CASE("every sampler the installed volumetric shaders declare has a binding we provide") {
+        // Textures the chain can put behind a declared default: the back-face
+        // depth it renders, the occluder-depth alias, and the scene depth.
+        // Anything else declared (a shadow atlas, a cookie) is behind a combo
+        // the chain leaves off, so it must not show up as a declared slot.
+        const std::set<std::string> provided { "_rt_volumetricsBack",
+                                               "_rt_volumetricsSingle",
+                                               "_rt_sceneDepth" };
+        for (const char* shader : { "volumetricsfront", "volumetricsback" }) {
+            for (const char* fullscreen : { "0", "1" }) {
+                wallpaper::Combos combos;
+                combos["QUALITY"]      = "2";
+                combos["FULLSCREEN"]   = fullscreen;
+                combos["POINTLIGHT"]   = "1";
+                combos["SHADOW"]       = "0";
+                combos["REVERSEDEPTH"] = "0";
+                auto r                 = compileInstalledPair(shader, combos);
+                if (! r.assets_present) {
+                    MESSAGE("WE install not present; skipping");
+                    return;
+                }
+                INFO(shader << " FULLSCREEN=" << fullscreen);
+                REQUIRE(r.ok);
+                for (unsigned slot : r.declared_slots) {
+                    INFO("declared slot g_Texture" << slot);
+                    std::string def;
+                    for (const auto& d : r.defTexs) {
+                        if ((unsigned)d.first == slot) def = d.second;
+                    }
+                    CHECK_MESSAGE(provided.count(def) == 1u,
+                                  "slot has default '"
+                                      << def << "', which the volumetric chain never binds");
+                }
+                // A depth fetched by texel carries its size in a resolution
+                // uniform; the parser fills that from the bound texture.
+                for (unsigned slot : r.declared_slots) {
+                    for (const auto& d : r.defTexs) {
+                        if ((unsigned)d.first == slot && d.second == "_rt_volumetricsSingle") {
+                            CHECK(r.frag_src.find("g_Texture" + std::to_string(slot) +
+                                                  "Resolution") != std::string::npos);
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

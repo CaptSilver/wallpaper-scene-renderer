@@ -317,3 +317,51 @@ TEST_SUITE("WPShaderValueUpdater RT-name resolve at prepare") {
         CHECK(res->values[1] == doctest::Approx(600.0f));
     }
 }
+
+// A slot whose image is chosen at prepare (the depth aliases) reports the size
+// of the image actually bound, which only the pass knows; SetTexResolution
+// carries it into the per-frame upload.
+TEST_SUITE("WPShaderValueUpdater::SetTexResolution") {
+    TEST_CASE("override after InitUniforms is uploaded as g_TextureNResolution") {
+        Scene scene;
+        installActiveCamera(scene);
+        WPShaderValueUpdater updater(&scene);
+        auto                 f = NodeFixture::make();
+        updater.InitUniforms(f.node.get(), makeExistsOp({ "g_Texture3Resolution" }));
+        updater.SetTexResolution(f.node.get(), 3, 1, 1);
+
+        UniformCapture cap;
+        sprite_map_t   sprites;
+        updater.UpdateUniforms(f.node.get(), sprites, cap.op());
+        const auto* w = cap.find("g_Texture3Resolution");
+        REQUIRE(w != nullptr);
+        REQUIRE(w->values.size() == 4);
+        CHECK(w->values[0] == 1.0f);
+        CHECK(w->values[1] == 1.0f);
+        CHECK(w->values[2] == 1.0f);
+        CHECK(w->values[3] == 1.0f);
+    }
+    TEST_CASE("override replaces a size resolved from a render target") {
+        Scene scene;
+        installActiveCamera(scene);
+        SceneRenderTarget rt;
+        rt.width                           = 1920;
+        rt.height                          = 1080;
+        scene.renderTargets["_rt_default"] = rt;
+        WPShaderValueUpdater updater(&scene);
+        WPShaderValueData    data;
+        data.renderTargets.push_back({ 3, "_rt_default" });
+        auto f = NodeFixture::make();
+        updater.SetNodeData(f.node.get(), data);
+        updater.InitUniforms(f.node.get(), makeExistsOp({ "g_Texture3Resolution" }));
+        updater.SetTexResolution(f.node.get(), 3, 640, 360);
+
+        UniformCapture cap;
+        sprite_map_t   sprites;
+        updater.UpdateUniforms(f.node.get(), sprites, cap.op());
+        const auto* w = cap.find("g_Texture3Resolution");
+        REQUIRE(w != nullptr);
+        CHECK(w->values[0] == 640.0f);
+        CHECK(w->values[1] == 360.0f);
+    }
+}

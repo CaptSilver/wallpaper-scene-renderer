@@ -2077,7 +2077,8 @@ void VulkanRender::Impl::compileRenderGraph(Scene& scene, rg::RenderGraph& rg) {
             // hard boundary as well.
             if (csp != nullptr && csp->prepared() && ! csp->canCache()) {
                 const auto& d   = csp->desc();
-                info.mergeable  = true;
+                info.mergeable =
+                    PassIsMergeable(csp->prepared(), csp->canCache(), csp->samplesLiveDepth());
                 info.color_view = csp->outputKey();
                 info.msaa_view  = KeyForImage(d.msaaColorView);
                 info.depth_view = KeyForImage(d.depthView);

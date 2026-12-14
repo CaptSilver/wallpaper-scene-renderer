@@ -116,6 +116,110 @@ TEST_SUITE("PreShaderSrc include placement") {
     }
 }
 
+TEST_SUITE("PreShaderSrc include ordering") {
+    static std::string runOrdering(const std::string& src) {
+        auto memfs = std::make_unique<MemFs>();
+        memfs->add("/shaders/base.h", "float WEK_BASE_FN(float x) { return x; }\n");
+        memfs->add("/shaders/cond.h", "float WEK_COND_FN(float x) { return WEK_BASE_FN(x); }\n");
+        auto         vfs = makeAssetsVfs(std::move(memfs));
+        WPShaderInfo info;
+        return WPShaderParser::PreShaderSrc(*vfs, src, &info, {});
+    }
+    static void checkBaseBeforeCond(const std::string& out) {
+        const auto base = out.find("WEK_BASE_FN(float x)");
+        const auto cond = out.find("WEK_COND_FN(float x)");
+        REQUIRE(base != std::string::npos);
+        REQUIRE(cond != std::string::npos);
+        CHECK(base < cond);
+    }
+    TEST_CASE("hoisted include precedes an include nested in an #if") {
+        checkBaseBeforeCond(runOrdering("#include \"base.h\"\n"
+                                        "uniform float u_a;\n"
+                                        "#if USE_COND\n"
+                                        "uniform float u_b;\n"
+                                        "#include \"cond.h\"\n"
+                                        "#endif\n"
+                                        "void main(){}\n"));
+    }
+    TEST_CASE("hoisted include stays after a top-level declaration it may use") {
+        // The leading #if block holds the only in-place include; the sampler
+        // the hoisted header needs is declared after it, outside any #if.
+        auto out = runOrdering("#include \"base.h\"\n"
+                               "#if USE_COND\n"
+                               "#include \"cond.h\"\n"
+                               "#endif\n"
+                               "uniform sampler2D g_Texture0;\n"
+                               "void main(){}\n");
+        CHECK(out.find("uniform sampler2D g_Texture0") < out.find("WEK_BASE_FN(float x)"));
+    }
+    // A top-level include is hoisted ahead of the shader's functions; one
+    // wrongly treated as nested stays where it was written, after them.
+    static void checkHoistedAheadOfHelper(const std::string& src) {
+        auto out    = runOrdering(src);
+        auto cond   = out.find("WEK_COND_FN(float x)");
+        auto helper = out.find("float helper()");
+        REQUIRE(cond != std::string::npos);
+        REQUIRE(helper != std::string::npos);
+        CHECK(cond < helper);
+    }
+    TEST_CASE("'# endif' with a space still closes the block") {
+        checkHoistedAheadOfHelper("uniform float u_a;\n"
+                                  "# if USE_X\n"
+                                  "uniform float u_b;\n"
+                                  "# endif\n"
+                                  "float helper() { return 1.0; }\n"
+                                  "#include \"cond.h\"\n"
+                                  "void main(){}\n");
+    }
+    TEST_CASE("an #if inside a block comment is not counted as nesting") {
+        checkHoistedAheadOfHelper("uniform float u_a;\n"
+                                  "/*\n"
+                                  "#if FAKE\n"
+                                  "*/\n"
+                                  "float helper() { return 1.0; }\n"
+                                  "#include \"cond.h\"\n"
+                                  "void main(){}\n");
+    }
+    // A nested include is expanded where it was written, ahead of the marker
+    // line that follows it; one taken for top level is hoisted past the block.
+    static void checkCondInsideIf(const std::string& src) {
+        auto out    = runOrdering(src);
+        auto ifPos  = out.find("#if USE_COND");
+        auto cond   = out.find("WEK_COND_FN(float x)");
+        auto marker = out.find("WEK_AFTER_COND");
+        REQUIRE(ifPos != std::string::npos);
+        REQUIRE(cond != std::string::npos);
+        REQUIRE(marker != std::string::npos);
+        CHECK(ifPos < cond);
+        CHECK(cond < marker);
+    }
+    TEST_CASE("an #endif inside a block comment does not close the block") {
+        // Taken for top level, the include would be pasted after the commented
+        // #endif, inside the comment.
+        auto out  = runOrdering("uniform float u_a;\n"
+                                "#if USE_COND\n"
+                                "uniform float u_b;\n"
+                                "/*\n"
+                                "#endif\n"
+                                "*/\n"
+                                "#include \"cond.h\"\n"
+                                "#endif\n"
+                                "void main(){}\n");
+        auto cond = out.find("WEK_COND_FN(float x)");
+        REQUIRE(cond != std::string::npos);
+        CHECK(out.find("*/") < cond);
+    }
+    TEST_CASE("a block-comment opener inside a line comment is ignored") {
+        checkCondInsideIf("uniform float u_a; // see /* note\n"
+                          "#if USE_COND\n"
+                          "uniform float u_b;\n"
+                          "#include \"cond.h\"\n"
+                          "float WEK_AFTER_COND;\n"
+                          "#endif\n"
+                          "void main(){}\n");
+    }
+}
+
 TEST_SUITE("LoadGlslInclude cycles and malformed tails") {
     TEST_CASE("self-including header terminates instead of overflowing the stack") {
         auto memfs = std::make_unique<MemFs>();
@@ -258,5 +362,185 @@ TEST_SUITE("regression: minimised fuzz crashes") {
                     (void)WPShaderParser::PreShaderSrc(vfs, src, &info, texs));
             }
         }
+    }
+}
+
+namespace
+{
+struct CondCompile {
+    bool        ok { false };
+    std::string src;
+};
+// PreShaderSrc then CompileToSpv, the order LoadMaterial uses, over an
+// in-memory /assets so headers resolve.
+CondCompile compileWithHeaders(const std::string& header, const std::string& frag,
+                               const wallpaper::Combos& combos) {
+    static const bool initOnce = [] {
+        WPShaderParser::InitGlslang();
+        return true;
+    }();
+    (void)initOnce;
+    auto memfs = std::make_unique<MemFs>();
+    memfs->add("/shaders/inc.h", header);
+    auto                                    vfs = makeAssetsVfs(std::move(memfs));
+    WPShaderInfo                            info;
+    std::vector<wallpaper::WPShaderTexInfo> texs;
+    std::vector<wallpaper::WPShaderUnit>    units { { wallpaper::ShaderType::FRAGMENT,
+                                                      WPShaderParser::PreShaderSrc(
+                                                          *vfs, frag, &info, texs),
+                                                      {} } };
+    for (const auto& c : combos) info.combos[c.first] = c.second;
+    std::vector<wallpaper::ShaderCode> codes;
+    CondCompile                        r;
+    r.ok  = WPShaderParser::CompileToSpv("cond-include", units, codes, *vfs, &info, texs);
+    r.src = units[0].src;
+    return r;
+}
+
+// Header whose function names a macro that only the guarded block defines.
+const char* kSamplerHeader = "float SampleIt(vec2 uv){ return texSample2D(SAMP, uv).r; }\n";
+// The shape of the updated stock shaders: sampler, #define and #include all
+// sit under one combo, and the header cannot compile without that #define.
+const char* kGuardedFrag = "// [COMBO] {\"combo\":\"FLAG\",\"default\":0}\n"
+                           "varying vec2 v_TexCoord;\n"
+                           "uniform sampler2D g_Texture0;\n"
+                           "#if FLAG\n"
+                           "#define SAMP g_Texture2\n"
+                           "uniform sampler2D g_Texture2;\n"
+                           "#include \"inc.h\"\n"
+                           "#endif\n"
+                           "void main() {\n"
+                           "    float a = texSample2D(g_Texture0, v_TexCoord).r;\n"
+                           "#if FLAG\n"
+                           "    a *= SampleIt(v_TexCoord);\n"
+                           "#endif\n"
+                           "    gl_FragColor = vec4(a);\n"
+                           "}\n";
+} // namespace
+
+TEST_SUITE("PreShaderSrc includes inside #if") {
+    TEST_CASE("an include under an #if stays inside that #if, after the #define it needs") {
+        auto memfs = std::make_unique<MemFs>();
+        memfs->add("/shaders/inc.h", "float WEK_INCLUDE_MARKER = 1.0;\n");
+        auto         vfs = makeAssetsVfs(std::move(memfs));
+        WPShaderInfo info;
+        const auto   out    = WPShaderParser::PreShaderSrc(*vfs, kGuardedFrag, &info, {});
+        const auto   def    = out.find("#define SAMP");
+        const auto   marker = out.find("WEK_INCLUDE_MARKER");
+        const auto   endif  = out.find("#endif");
+        REQUIRE(marker != std::string::npos);
+        CHECK(def < marker);
+        CHECK(marker < endif);
+    }
+    TEST_CASE("the combo off: header is dropped with its #if and the shader compiles") {
+        auto r = compileWithHeaders(kSamplerHeader, kGuardedFrag, {});
+        CHECK(r.ok);
+    }
+    TEST_CASE("the combo on: header sees the #define and the shader compiles") {
+        wallpaper::Combos combos;
+        combos["FLAG"] = "1";
+        auto r         = compileWithHeaders(kSamplerHeader, kGuardedFrag, combos);
+        CHECK(r.ok);
+    }
+    TEST_CASE("includes inside #ifdef / #else branches are expanded in place") {
+        auto memfs = std::make_unique<MemFs>();
+        memfs->add("/shaders/inc.h", "float WEK_INCLUDE_MARKER = 1.0;\n");
+        auto         vfs = makeAssetsVfs(std::move(memfs));
+        WPShaderInfo info;
+        std::string  src    = "uniform float u_a;\n"
+                              "#ifdef WEK_X\n"
+                              "#else\n"
+                              "#include \"inc.h\"\n"
+                              "#endif\n"
+                              "void main(){}\n";
+        const auto   out    = WPShaderParser::PreShaderSrc(*vfs, src, &info, {});
+        const auto   els    = out.find("#else");
+        const auto   marker = out.find("WEK_INCLUDE_MARKER");
+        const auto   endif  = out.find("#endif");
+        REQUIRE(marker != std::string::npos);
+        CHECK(els < marker);
+        CHECK(marker < endif);
+    }
+    TEST_CASE("an include after a closed #if is still hoisted, a commented #if is ignored") {
+        auto memfs = std::make_unique<MemFs>();
+        memfs->add("/shaders/inc.h", "float WEK_INCLUDE_MARKER = 1.0;\n");
+        auto         vfs = makeAssetsVfs(std::move(memfs));
+        WPShaderInfo info;
+        std::string  src    = "// #if NEVER\n"
+                              "#if A\n"
+                              "uniform float u_a;\n"
+                              "#endif\n"
+                              "#include \"inc.h\"\n"
+                              "void main(){}\n";
+        const auto   out    = WPShaderParser::PreShaderSrc(*vfs, src, &info, {});
+        const auto   endif  = out.find("#endif");
+        const auto   marker = out.find("WEK_INCLUDE_MARKER");
+        const auto   body   = out.find("void main");
+        REQUIRE(marker != std::string::npos);
+        CHECK(marker > endif);
+        CHECK(marker < body);
+    }
+    TEST_CASE("a header reached twice (top level and under an active #if) is defined once") {
+        // WE headers have no guards of their own; two paths to common_vertex.h
+        // would otherwise redefine its functions.
+        const char*       frag = "uniform sampler2D g_Texture0;\n"
+                                 "varying vec2 v_TexCoord;\n"
+                                 "#include \"inc.h\"\n"
+                                 "#if FLAG\n"
+                                 "#include \"inc.h\"\n"
+                                 "#endif\n"
+                                 "void main(){ gl_FragColor = vec4(Twice(v_TexCoord)); }\n";
+        wallpaper::Combos combos;
+        combos["FLAG"] = "1";
+        auto r = compileWithHeaders("float Twice(vec2 uv){ return uv.x * 2.0; }\n", frag, combos);
+        CHECK(r.ok);
+    }
+}
+
+TEST_SUITE("default textures under an inactive #if") {
+    // PreShaderSrc runs ParseWPShader; the guard list it fills decides whether
+    // a scene material may take the declared default.
+    static WPShaderInfo scan(const char* frag) {
+        auto         vfs = std::make_unique<VFS>();
+        WPShaderInfo info;
+        (void)WPShaderParser::PreShaderSrc(*vfs, frag, &info, {});
+        return info;
+    }
+    static const char* kGuarded =
+        "// [COMBO] {\"material\":\"x\",\"combo\":\"FLAG\",\"default\":0}\n"
+        "uniform sampler2D g_Texture0; // {\"default\":\"plain\"}\n"
+        "#if FLAG\n"
+        "uniform sampler2D g_Texture2; // {\"default\":\"_rt_FullDepthBuffer\",\"hidden\":true}\n"
+        "#endif\n"
+        "#if FLAG == 2\n"
+        "uniform sampler2D g_Texture3; // {\"default\":\"two\"}\n"
+        "#else\n"
+        "uniform sampler2D g_Texture4; // {\"default\":\"other\"}\n"
+        "#endif\n"
+        "void main(){}\n";
+
+    TEST_CASE("a default declared under #if FLAG is dropped while FLAG is 0") {
+        auto info = scan(kGuarded);
+        CHECK(info.combos.at("FLAG") == "0");
+        CHECK_FALSE(wallpaper::DefaultTexGuardedOff(info, 0));
+        CHECK(wallpaper::DefaultTexGuardedOff(info, 2));
+        CHECK(wallpaper::DefaultTexGuardedOff(info, 3));
+    }
+    TEST_CASE("the #else branch is not tied to the #if's condition") {
+        auto info = scan(kGuarded);
+        CHECK_FALSE(wallpaper::DefaultTexGuardedOff(info, 4));
+    }
+    TEST_CASE("the default is kept once the material turns FLAG on") {
+        auto info           = scan(kGuarded);
+        info.combos["FLAG"] = "1";
+        CHECK_FALSE(wallpaper::DefaultTexGuardedOff(info, 2));
+        CHECK(wallpaper::DefaultTexGuardedOff(info, 3)); // needs FLAG == 2
+        info.combos["FLAG"] = "2";
+        CHECK_FALSE(wallpaper::DefaultTexGuardedOff(info, 3));
+    }
+    TEST_CASE("a combo the shader never declared is unknown, not off") {
+        auto info = scan("#if MYSTERY\nuniform sampler2D g_Texture1; // {\"default\":\"a\"}\n"
+                         "#endif\nvoid main(){}\n");
+        CHECK_FALSE(wallpaper::DefaultTexGuardedOff(info, 1));
     }
 }

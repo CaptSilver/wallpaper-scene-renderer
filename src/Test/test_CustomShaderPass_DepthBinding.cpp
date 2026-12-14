@@ -9,6 +9,8 @@
 
 using wallpaper::vulkan::CustomShaderPass;
 using wallpaper::vulkan::DepthAliasPathAEligible;
+using wallpaper::vulkan::DepthAliasResolution;
+using wallpaper::vulkan::DepthSampleFeedsBackIntoPass;
 using wallpaper::vulkan::EnsureSceneDepthTextureIfNeeded;
 
 // Binding the depth attachment needs a live device, so these cases take the
@@ -90,6 +92,13 @@ TEST_SUITE("CustomShaderPass::depth-binding") {
         pass.setDepthInitedFrameSet(nullptr);
         CHECK_FALSE(pass.hasDepthInitedFrameSet());
     }
+    // A pass sampling the live scene depth changes that image's layout around
+    // its draw, so compileRenderGraph keeps it out of merge groups via this.
+    TEST_CASE("a pass with no scene-depth sampler is not flagged as sampling live depth") {
+        CustomShaderPass::Desc desc;
+        CustomShaderPass       pass(desc);
+        CHECK_FALSE(pass.samplesLiveDepth());
+    }
     TEST_CASE("two passes wire to independent tracker sets") {
         // Mirrors two VulkanRender::Impl instances (e.g. two monitors, each
         // rendering its own wallpaper): each pass must end up pointing at
@@ -129,5 +138,26 @@ TEST_SUITE("CustomShaderPass::depth-binding") {
                                       /*d32_sampleable=*/true,
                                       /*msaaSamples=*/1,
                                       /*useReflectionDepth=*/false) == false);
+    }
+
+    TEST_CASE("depth alias slot reports the bound image size, or 1x1 when it stays on the dummy") {
+        // A texel fetch scales uv by the size the shader is told; against the
+        // 1x1 fallback image any size above 1x1 reads past the image.
+        auto bound = DepthAliasResolution(/*bound=*/true, 1920, 1080);
+        CHECK(bound[0] == 1920);
+        CHECK(bound[1] == 1080);
+        auto dummy = DepthAliasResolution(/*bound=*/false, 1920, 1080);
+        CHECK(dummy[0] == 1);
+        CHECK(dummy[1] == 1);
+    }
+
+    TEST_CASE("sampling the depth image a pass also attaches is a feedback loop") {
+        const VkImage depth = reinterpret_cast<VkImage>(uintptr_t { 0x10 });
+        const VkImage other = reinterpret_cast<VkImage>(uintptr_t { 0x20 });
+        CHECK(DepthSampleFeedsBackIntoPass(true, depth, depth));
+        CHECK_FALSE(DepthSampleFeedsBackIntoPass(true, depth, other));
+        // No depth attachment, no loop, whatever handle the pass carries.
+        CHECK_FALSE(DepthSampleFeedsBackIntoPass(false, depth, depth));
+        CHECK_FALSE(DepthSampleFeedsBackIntoPass(true, VK_NULL_HANDLE, VK_NULL_HANDLE));
     }
 }

@@ -44,6 +44,11 @@ public:
     }
     virtual void FrameEnd() = 0;
 
+    // Overrides the size reported through g_Texture<slot>Resolution for a node,
+    // for a slot whose image is chosen at prepare.  Call after InitUniforms.
+    // Updaters that upload no resolution uniforms ignore it.
+    virtual void SetTexResolution(SceneNode*, usize /*slot*/, i32 /*w*/, i32 /*h*/) {}
+
     virtual void MouseInput(double x, double y) = 0;
     virtual void SetScreenSize(i32 w, i32 h)    = 0;
 };

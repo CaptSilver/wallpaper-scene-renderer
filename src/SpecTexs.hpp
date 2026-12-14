@@ -76,6 +76,10 @@ constexpr std::string_view WE_VOLUMETRICS_LIGHT_BUFFER_B { "_rt_volumetricsLight
 // integration ceiling.  Semantically identical to WE_SCENE_DEPTH — both
 // resolve to the main depth attachment under the d32-sampleable path.
 constexpr std::string_view WE_VOLUMETRICS_SINGLE { "_rt_volumetricsSingle" };
+// Full-resolution scene depth the stock particle/model shaders sample for soft
+// blending.  Same buffer as WE_SCENE_DEPTH, so it is a third name for the main
+// depth attachment rather than a render target of its own.
+constexpr std::string_view WE_FULL_DEPTH_BUFFER { "_rt_FullDepthBuffer" };
 constexpr std::string_view WE_BUFFER_PREFIX { "_rt_buffer" };
 
 constexpr std::string_view WE_BLOOM_PREFIX { "_rt_Bloom_" };
@@ -145,6 +149,11 @@ constexpr std::string_view G_BONES { "g_Bones" };
 constexpr std::string_view G_SCREEN { "g_Screen" };
 constexpr std::string_view G_PARALLAXPOSITION { "g_ParallaxPosition" };
 constexpr std::string_view G_EYEPOSITION { "g_EyePosition" };
+// vec4s declared by the stock depth header; see DepthLinearizeParams.
+constexpr std::string_view G_DEPTHLINEARIZEPARAMS { "g_DepthLinearizeParams" };
+constexpr std::string_view G_DEPTHLINEARIZEPARAMSPERSPECTIVE {
+    "g_DepthLinearizeParamsPerspective"
+};
 
 // Audio spectrum uniforms (std140 float arrays with vec4 stride)
 constexpr std::string_view G_AUDIOSPECTRUM16LEFT { "g_AudioSpectrum16Left" };
@@ -165,6 +174,12 @@ constexpr std::string_view WE_MEDIA_THUMBNAIL { "$mediaThumbnail" };
 constexpr std::string_view WE_MEDIA_PREVIOUS_THUMBNAIL { "$mediaPreviousThumbnail" };
 
 inline bool IsSpecTex(const std::string_view name) { return sstart_with(name, WE_SPEC_PREFIX); }
+
+// The names a shader can use for the main depth attachment.  Every place that
+// special-cases one of them must take all three, so keep the list here.
+inline bool IsSceneDepthAlias(const std::string_view name) {
+    return name == WE_SCENE_DEPTH || name == WE_VOLUMETRICS_SINGLE || name == WE_FULL_DEPTH_BUFFER;
+}
 inline bool IsSpecLinkTex(const std::string_view name) { return sstart_with(name, SpecTex_Link); }
 inline uint32_t ParseLinkTex(const std::string_view name) {
     std::string sid { name };

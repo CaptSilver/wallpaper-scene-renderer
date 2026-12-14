@@ -11,6 +11,7 @@
 #include "Scene/SceneShader.h"
 #include "SpecTexs.hpp"
 #include "Audio/AudioAnalyzer.h"
+#include "Utils/Eigen.h"
 
 #include <array>
 #include <cmath>
@@ -1385,5 +1386,68 @@ TEST_SUITE("WPShaderValueUpdater::Uniforms::texture_resolution_mipmap_flags") {
         // the loop didn't span the full range.
         CHECK(cap.find(WE_GLTEX_RESOLUTION_NAMES[0]) != nullptr);
         CHECK(cap.find(WE_GLTEX_RESOLUTION_NAMES[11]) != nullptr);
+    }
+}
+
+// =============================================================================
+//   g_DepthLinearizeParams / g_DepthLinearizeParamsPerspective — turn a
+//   sampled scene depth into view distance (soft-blended particles).
+// =============================================================================
+namespace
+{
+// Same expression the stock depth header evaluates.
+float linearize(const std::array<float, 4>& p, float d) {
+    return (d * p[2] + p[3]) / (d * p[0] + p[1]);
+}
+} // namespace
+
+TEST_SUITE("WPShaderValueUpdater::Uniforms::depth_linearize") {
+    TEST_CASE("perspective params invert the projection's depth mapping") {
+        const double n = 0.5, f = 200.0;
+        const auto   p = DepthLinearizeParams(true, n, f);
+        // Depth the camera's own projection produces for a point z in front.
+        const auto proj = Eigen::Perspective(Eigen::Radians(60.0), 1.5, n, f);
+        for (double z : { 0.5, 1.0, 7.0, 50.0, 199.0 }) {
+            Eigen::Vector4d c = proj * Eigen::Vector4d(0, 0, -z, 1);
+            const float     d = (float)(c.z() / c.w());
+            INFO("z=" << z << " d=" << d);
+            CHECK(linearize(p, d) == doctest::Approx((float)z).epsilon(1e-3));
+        }
+    }
+    TEST_CASE("orthographic params invert the projection's depth mapping") {
+        const double n = 0.01, f = 1000.0;
+        const auto   p    = DepthLinearizeParams(false, n, f);
+        const auto   proj = Eigen::Ortho(-960, 960, -540, 540, n, f);
+        for (double z : { 0.01, 1.0, 400.0, 999.0 }) {
+            Eigen::Vector4d c = proj * Eigen::Vector4d(0, 0, -z, 1);
+            const float     d = (float)(c.z() / c.w());
+            INFO("z=" << z << " d=" << d);
+            CHECK(linearize(p, d) == doctest::Approx((float)z).epsilon(1e-3));
+        }
+    }
+    TEST_CASE("both uniforms upload finite non-zero values from the active camera") {
+        Scene scene;
+        installActiveCamera(scene);
+        auto f = NodeFixture::make();
+        scene.sceneGraph->AppendChild(f.node);
+
+        WPShaderValueUpdater updater(&scene);
+        updater.InitUniforms(
+            f.node.get(),
+            makeExistsOp({ G_DEPTHLINEARIZEPARAMS, G_DEPTHLINEARIZEPARAMSPERSPECTIVE }));
+        UniformCapture cap;
+        sprite_map_t   sprites;
+        updater.UpdateUniforms(f.node.get(), sprites, cap.op());
+        for (auto name : { G_DEPTHLINEARIZEPARAMS, G_DEPTHLINEARIZEPARAMSPERSPECTIVE }) {
+            const auto* w = cap.find(name);
+            REQUIRE(w != nullptr);
+            REQUIRE(w->values.size() == 4);
+            bool any = false;
+            for (float v : w->values) {
+                CHECK(std::isfinite(v));
+                any = any || v != 0.0f;
+            }
+            CHECK(any);
+        }
     }
 }

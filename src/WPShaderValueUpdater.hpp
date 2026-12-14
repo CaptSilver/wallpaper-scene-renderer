@@ -24,6 +24,20 @@
 namespace wallpaper
 {
 
+// Coefficients (x, y, z, w) for view distance = (d*z + w) / (d*x + y), where d
+// is a depth-buffer value in [0,1] written by our projections (Ortho and
+// Perspective in Utils/Eigen.h).  The stock depth header evaluates exactly that
+// expression; left at zero it divides 0 by 0 and soft-blended particles vanish.
+inline std::array<float, 4> DepthLinearizeParams(bool perspective, double nearZ, double farZ) {
+    const double range = farZ - nearZ;
+    if (perspective) {
+        // d = f (z - n) / (z (f - n))  =>  z = n f / (f - d (f - n))
+        return { (float)-range, (float)farZ, 0.0f, (float)(nearZ * farZ) };
+    }
+    // d = (z - n) / (f - n)  =>  z = d (f - n) + n
+    return { 0.0f, 1.0f, (float)range, (float)nearZ };
+}
+
 namespace audio
 {
 class AudioAnalyzer;
@@ -72,6 +86,8 @@ struct WPUniformInfo {
     bool has_LP { false };
     bool has_LCR { false };
     bool has_EYEPOSITION { false };
+    bool has_DEPTHLINEARIZE { false };
+    bool has_DEPTHLINEARIZE_PERSPECTIVE { false };
 
     bool has_AUDIOSPECTRUM16LEFT { false };
     bool has_AUDIOSPECTRUM16RIGHT { false };
@@ -195,6 +211,7 @@ public:
     void UpdateUniforms(SceneNode*, sprite_map_t&, const UpdateUniformOp&,
                         const std::string& camera_override) override;
     void FrameEnd() override;
+    void SetTexResolution(SceneNode*, usize slot, i32 w, i32 h) override;
     void MouseInput(double, double) override;
 
     void                    SetNodeData(void*, const WPShaderValueData&);

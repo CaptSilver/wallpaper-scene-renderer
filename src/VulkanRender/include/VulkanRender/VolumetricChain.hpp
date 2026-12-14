@@ -4,7 +4,9 @@
 #include "RenderGraph/RenderGraph.hpp"
 
 #include <cstdint>
+#include <string>
 #include <string_view>
+#include <vector>
 
 namespace wallpaper
 {
@@ -117,6 +119,14 @@ void PumpVolumetricFrame(Scene& scene, WPShaderValueUpdater& updater);
 // 1 = "low" (cheapest).  Any unrecognised tier resolves to the medium default
 // so misconfigured wallpapers still render rather than failing closed.
 uint32_t volumetric_quality_from_pp_tier(std::string_view pp);
+
+// Texture list for a per-light front or fullscreen pass.  The front shader
+// declares its own slots (the back-face depth in one slot and, in shaders that
+// clamp against the scene, the occluder depth in another), and LoadMaterial leaves exactly
+// those slots filled on the node's material, so the pass binds by position
+// from there instead of guessing a layout.  A node with no material, or one
+// whose slots are all empty, falls back to the back-face depth alone.
+std::vector<std::string> volumetricFrontTextures(SceneNode* node);
 
 // Pure-data WPMaterial builders for the six volumetric chain passes.  Each
 // returns a fully populated wpscene::WPMaterial with the shader name, blend

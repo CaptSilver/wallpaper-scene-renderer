@@ -22,13 +22,41 @@ using WPAliasValueDict = Map<std::string, std::string>;
 
 using WPDefaultTexs = std::vector<std::pair<i32, std::string>>;
 
+// A default texture declared under `#if NAME` (or `#if NAME == value`, -1 for
+// any non-zero): the default only applies while that combo holds.
+struct WPDefaultTexGuard {
+    i32         index { 0 };
+    std::string combo;
+    i32         value { -1 };
+};
+
 struct WPShaderInfo {
     Combos           combos;
     ShaderValueMap   svs;
     ShaderValueMap   baseConstSvs;
     WPAliasValueDict alias;
     WPDefaultTexs    defTexs;
+    std::vector<WPDefaultTexGuard> defTexGuards;
 };
+
+// True when slot `index`'s declared default sits under an `#if` whose combo,
+// with the material's values applied, is off.  A combo the shader never
+// declared is unknown, not off, so its default is kept.
+inline bool DefaultTexGuardedOff(const WPShaderInfo& info, i32 index) {
+    for (const auto& g : info.defTexGuards) {
+        if (g.index != index) continue;
+        const auto it = info.combos.find(g.combo);
+        if (it == info.combos.end()) continue;
+        i32 v = 0;
+        try {
+            v = (i32)std::stoi(it->second);
+        } catch (...) {
+            continue;
+        }
+        if (g.value < 0 ? v == 0 : v != g.value) return true;
+    }
+    return false;
+}
 
 struct WPPreprocessorInfo {
     Map<std::string, std::string> input; // name to line

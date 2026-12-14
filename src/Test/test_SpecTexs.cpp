@@ -84,6 +84,15 @@ TEST_SUITE("SpecTexs_Volumetrics") {
         CHECK(WE_VOLUMETRICS_SINGLE == std::string_view("_rt_volumetricsSingle"));
         CHECK(IsSpecTex(WE_VOLUMETRICS_SINGLE));
     }
+    TEST_CASE("WE_FULL_DEPTH_BUFFER is _rt_FullDepthBuffer and a scene-depth alias") {
+        CHECK(WE_FULL_DEPTH_BUFFER == std::string_view("_rt_FullDepthBuffer"));
+        CHECK(IsSpecTex(WE_FULL_DEPTH_BUFFER));
+        CHECK(IsSceneDepthAlias(WE_FULL_DEPTH_BUFFER));
+        CHECK(IsSceneDepthAlias(WE_SCENE_DEPTH));
+        CHECK(IsSceneDepthAlias(WE_VOLUMETRICS_SINGLE));
+        CHECK_FALSE(IsSceneDepthAlias(WE_VOLUMETRICS_BACK));
+        CHECK_FALSE(IsSceneDepthAlias("_rt_default"));
+    }
 } // SpecTexs_Volumetrics
 
 TEST_SUITE("SpecTexs_OwnCompositeChainInput") {
