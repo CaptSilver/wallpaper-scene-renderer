@@ -101,4 +101,36 @@ TEST_SUITE("padded texture uv rate") {
             CHECK(rate[1] == doctest::Approx(1.0f));
         }
     }
+
+    TEST_CASE("a centred layer gets no anchor offset") {
+        for (const char* a : { "", "center" }) {
+            const auto o = wallpaper::CardAnchorOffset(a, 200.0f, 100.0f);
+            CHECK(o[0] == doctest::Approx(0.0f));
+            CHECK(o[1] == doctest::Approx(0.0f));
+        }
+    }
+
+    // The offset moves the card so the named edge sits on the origin: a left
+    // anchor pushes the card right, a top anchor pushes it down (Y is up).
+    TEST_CASE("each edge anchor puts that edge on the origin") {
+        const auto left   = wallpaper::CardAnchorOffset("left", 200.0f, 100.0f);
+        const auto right  = wallpaper::CardAnchorOffset("right", 200.0f, 100.0f);
+        const auto top    = wallpaper::CardAnchorOffset("top", 200.0f, 100.0f);
+        const auto bottom = wallpaper::CardAnchorOffset("bottom", 200.0f, 100.0f);
+        CHECK(left[0] == doctest::Approx(100.0f));
+        CHECK(left[1] == doctest::Approx(0.0f));
+        CHECK(right[0] == doctest::Approx(-100.0f));
+        CHECK(top[1] == doctest::Approx(-50.0f));
+        CHECK(top[0] == doctest::Approx(0.0f));
+        CHECK(bottom[1] == doctest::Approx(50.0f));
+    }
+
+    TEST_CASE("a corner anchor combines both axes") {
+        const auto o = wallpaper::CardAnchorOffset("topleft", 200.0f, 100.0f);
+        CHECK(o[0] == doctest::Approx(100.0f));
+        CHECK(o[1] == doctest::Approx(-50.0f));
+        const auto b = wallpaper::CardAnchorOffset("bottomright", 200.0f, 100.0f);
+        CHECK(b[0] == doctest::Approx(-100.0f));
+        CHECK(b[1] == doctest::Approx(50.0f));
+    }
 }

@@ -52,6 +52,7 @@ public:
     Q_INVOKABLE void     setTextStyle(const QString& layerName, const QString& halign,
                                       const QString& valign, const QString& fontName);
     Q_INVOKABLE QJSValue getLayerWorldTransform(const QString& layerName) const;
+    Q_INVOKABLE QJSValue getLayerTextBox(const QString& layerName) const;
     Q_INVOKABLE int      getBoneIndex(const QString& layerName, const QString& boneName) const;
     Q_INVOKABLE void     setLayerParent(int childId, int parentId);
     Q_INVOKABLE void     sortLayer(int childId, int targetIndex);
@@ -65,11 +66,14 @@ public:
     Q_INVOKABLE double videoGetCurrentTime(const QString& layerName) const;
     Q_INVOKABLE double videoGetDuration(const QString& layerName) const;
     Q_INVOKABLE bool   videoIsPlaying(const QString& layerName) const;
-    Q_INVOKABLE void   videoPlay(const QString& layerName);
-    Q_INVOKABLE void   videoPause(const QString& layerName);
-    Q_INVOKABLE void   videoStop(const QString& layerName);
-    Q_INVOKABLE void   videoSetCurrentTime(const QString& layerName, double t);
-    Q_INVOKABLE void   videoSetRate(const QString& layerName, double rate);
+    // Play/pause/stop for a shader-value script's own keyframed constant.
+    Q_INVOKABLE void effectAnimCommand(int layerId, int effectIdx, const QString& uniform,
+                                       const QString& cmd);
+    Q_INVOKABLE void videoPlay(const QString& layerName);
+    Q_INVOKABLE void videoPause(const QString& layerName);
+    Q_INVOKABLE void videoStop(const QString& layerName);
+    Q_INVOKABLE void videoSetCurrentTime(const QString& layerName, double t);
+    Q_INVOKABLE void videoSetRate(const QString& layerName, double rate);
 
 private:
     /// Also this object's QObject parent, so it outlives the bridge.

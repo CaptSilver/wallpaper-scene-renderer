@@ -2,6 +2,8 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
 #include <filesystem>
 #include <fstream>
 #include <string>
@@ -57,6 +59,53 @@ TEST_SUITE("Looper lifecycle") {
         looper->stop();
     }
 
+    TEST_CASE("stop() waits for the message being delivered") {
+        // The teardown bound lives above Looper (in BackgroundReleaser):
+        // abandoning this join would let ~MainHandler destroy members under a
+        // running handler.
+        struct Blocking : wallpaper::looper::Handler {
+            std::mutex              m;
+            std::condition_variable cv;
+            bool                    entered { false };
+            bool                    open { false };
+            void onMessageReceived(const std::shared_ptr<wallpaper::looper::Message>&) override {
+                std::unique_lock<std::mutex> lock(m);
+                entered = true;
+                cv.notify_all();
+                cv.wait(lock, [this] {
+                    return open;
+                });
+            }
+        };
+        auto looper  = std::make_shared<Looper>();
+        auto handler = std::make_shared<Blocking>();
+        looper->setName("stop-waits");
+        REQUIRE(looper->start() == status_t::OK);
+        looper->registerHandler(handler);
+        wallpaper::looper::Message::create(1, handler)->post();
+        {
+            std::unique_lock<std::mutex> lock(handler->m);
+            REQUIRE(handler->cv.wait_for(lock, std::chrono::seconds(5), [&] {
+                return handler->entered;
+            }));
+        }
+        std::atomic<bool> stopped { false };
+        std::thread       stopper([&] {
+            looper->stop();
+            stopped.store(true);
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        const bool returnedEarly = stopped.load();
+        {
+            std::lock_guard<std::mutex> lock(handler->m);
+            handler->open = true;
+        }
+        handler->cv.notify_all();
+        stopper.join();
+        CHECK_FALSE(returnedEarly);
+        CHECK(stopped.load());
+    }
+
     TEST_CASE("worker never touches Looper state after the owner's last "
               "reference is gone") {
         // Reproduces the race the 200-iteration destructor test above only hit
@@ -73,7 +122,11 @@ TEST_SUITE("Looper lifecycle") {
         std::atomic<bool> mayProceed { false };
         std::atomic<bool> workerExited { false };
 
-        Looper::testHook_workerLockedRef = [&]() {
+        // Loopers from the lifecycle tests above can still be exiting; only
+        // this test's own worker counts.
+        constexpr std::string_view kName = "race-test-looper";
+        Looper::testHook_workerLockedRef = [&](std::string_view name) {
+            if (name != kName) return;
             workerHoldingRef.store(true, std::memory_order_release);
             while (! mayProceed.load(std::memory_order_acquire)) {
                 std::this_thread::sleep_for(std::chrono::microseconds(50));
@@ -86,7 +139,8 @@ TEST_SUITE("Looper lifecycle") {
         // whatever load the box is under -- TSan flagged exactly that gap
         // once, "as if synchronized via sleep", racing this test's stack
         // against a later, unrelated test's.  Wait on this instead.
-        Looper::testHook_workerAboutToExit = [&]() {
+        Looper::testHook_workerAboutToExit = [&](std::string_view name) {
+            if (name != kName) return;
             workerExited.store(true, std::memory_order_release);
         };
         struct HookGuard {
@@ -97,7 +151,7 @@ TEST_SUITE("Looper lifecycle") {
         } hookGuard;
 
         auto looper = std::make_shared<Looper>();
-        looper->setName("race-test-looper");
+        looper->setName(kName);
         REQUIRE(looper->start() == status_t::OK);
 
         // Wait until the worker is parked inside the hook, holding the only

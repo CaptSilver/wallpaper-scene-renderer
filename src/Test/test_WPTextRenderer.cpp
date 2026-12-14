@@ -4,6 +4,7 @@
 #include "test_scratch.hpp"
 
 #include "WPTextRenderer.hpp"
+#include "TextLayout.hpp"
 #include "SystemFontFallback.hpp"
 #include "Utils/Logging.h"
 
@@ -1175,5 +1176,148 @@ TEST_SUITE("WPTextRenderer alignment across the CJK fallback face") {
         // Advances include the side bearings the ink does not, so the
         // measured width can only be the larger of the two.
         CHECK(measured >= inkWidth);
+    }
+}
+
+TEST_SUITE("WPTextRenderer width and row limits") {
+    static std::string loadHostFont() {
+        const std::string path = wallpaper::ResolveSystemFontFallback("systemfont_sans");
+        if (path.empty()) return {};
+        return wallpaper::ReadSystemFile(path);
+    }
+
+    struct Ink {
+        int bands { 0 };
+        int left { 0 };
+        int right { -1 };
+    };
+
+    // Contiguous runs of rows that carry any alpha, plus the horizontal span.
+    static Ink inkRows(const std::shared_ptr<Image>& img, int w, int h) {
+        const uint8_t* data = img->slots[0].mipmaps[0].data.get();
+        Ink            ink;
+        ink.left    = w;
+        bool inBand = false;
+        for (int y = 0; y < h; ++y) {
+            bool any = false;
+            for (int x = 0; x < w; ++x) {
+                if (data[(static_cast<std::size_t>(y) * static_cast<std::size_t>(w) +
+                          static_cast<std::size_t>(x)) *
+                             4 +
+                         3] == 0)
+                    continue;
+                any       = true;
+                ink.left  = std::min(ink.left, x);
+                ink.right = std::max(ink.right, x);
+            }
+            if (any && ! inBand) ++ink.bands;
+            inBand = any;
+        }
+        return ink;
+    }
+
+    static const char* kParagraph =
+        "alpha bravo charlie delta echo foxtrot golf hotel india juliet kilo lima mike november "
+        "oscar papa quebec romeo sierra tango uniform victor whiskey xray yankee zulu alpha bravo "
+        "charlie delta echo foxtrot golf hotel india juliet kilo lima mike november oscar papa";
+
+    TEST_CASE("a width-limited paragraph is drawn on several rows") {
+        auto fontData = loadHostFont();
+        if (fontData.empty()) {
+            MESSAGE("host sans font not present; skipping");
+            return;
+        }
+        const int w = 400, h = 400;
+        auto      limits = MakeTextLimits(true, 200.0f, false, 0, false);
+        auto      img    = WPTextRenderer::RenderText(
+            fontData, 12.f, kParagraph, w, h, "center", "center", 0, limits);
+        REQUIRE(img != nullptr);
+        const Ink ink = inkRows(img, w, h);
+        CHECK(ink.bands >= 2);
+        CHECK(ink.left > 0);
+        CHECK(ink.right < w - 1);
+    }
+
+    TEST_CASE("the same paragraph without the limit is still one row") {
+        auto fontData = loadHostFont();
+        if (fontData.empty()) {
+            MESSAGE("host sans font not present; skipping");
+            return;
+        }
+        const int w = 400, h = 400;
+        auto      img =
+            WPTextRenderer::RenderText(fontData, 12.f, kParagraph, w, h, "center", "center", 0);
+        REQUIRE(img != nullptr);
+        CHECK(inkRows(img, w, h).bands == 1);
+    }
+
+    TEST_CASE("a one-row limit with ellipsis keeps the ink inside the wrap width") {
+        auto fontData = loadHostFont();
+        if (fontData.empty()) {
+            MESSAGE("host sans font not present; skipping");
+            return;
+        }
+        const int w = 600, h = 200, pad = 20;
+        auto      limits = MakeTextLimits(true, 150.0f, true, 1, true);
+        auto      img    = WPTextRenderer::RenderText(
+            fontData, 12.f, kParagraph, w, h, "left", "center", pad, limits);
+        REQUIRE(img != nullptr);
+        const Ink ink = inkRows(img, w, h);
+        CHECK(ink.bands == 1);
+        CHECK(ink.right < pad + 150);
+    }
+
+    // The text card maps one canvas pixel to one layer-local unit, and
+    // maxwidth is in layer-local units, so a wrapped row's ink may not be
+    // wider than maxwidth pixels.  Parameters of a music-player title layer:
+    // an 842x142 box rasterized at 2x into 1684x284, maxwidth 1135.1, two
+    // rows with an ellipsis, 30pt.  Wrapping at maxwidth * 2 let the first
+    // row run 1566 px wide, past maxwidth and under the neighbouring layer.
+    // A closing glyph at the end of a long centred row reaches the canvas:
+    // the row's ink grows by it and stays inside the texture.
+    TEST_CASE("a long centred row draws its closing parenthesis inside the canvas") {
+        auto fontData = loadHostFont();
+        if (fontData.empty()) {
+            MESSAGE("host sans font not present; skipping");
+            return;
+        }
+        const int w = 1684, h = 284;
+        auto      with = WPTextRenderer::RenderText(
+            fontData, 30.f, "Instant Crush (feat. Julian Casablancas)", w, h, "left", "center", 0);
+        auto without = WPTextRenderer::RenderText(
+            fontData, 30.f, "Instant Crush (feat. Julian Casablancas", w, h, "left", "center", 0);
+        REQUIRE(with != nullptr);
+        REQUIRE(without != nullptr);
+        const Ink a = inkRows(with, w, h);
+        const Ink b = inkRows(without, w, h);
+        CHECK(a.right > b.right);
+        CHECK(a.right < w - 1);
+    }
+
+    TEST_CASE("wrapped rows stay within maxwidth in card units") {
+        auto fontData = loadHostFont();
+        if (fontData.empty()) {
+            MESSAGE("host sans font not present; skipping");
+            return;
+        }
+        const int w = 1684, h = 284;
+        auto      limits = MakeTextLimits(true, 1135.1f, true, 2, true);
+        auto      img    = WPTextRenderer::RenderText(
+            fontData,
+            30.f,
+            "Instant Crush (feat. Julian Casablancas) - Extended Version",
+            w,
+            h,
+            "center",
+            "center",
+            0,
+            limits);
+        REQUIRE(img != nullptr);
+        const Ink ink = inkRows(img, w, h);
+        CHECK(ink.bands == 2);
+        // Rows are centred, so the overall span is the widest row's.
+        CHECK(ink.right - ink.left + 1 <= 1135);
+        CHECK(ink.left > 0);
+        CHECK(ink.right < w - 1);
     }
 }

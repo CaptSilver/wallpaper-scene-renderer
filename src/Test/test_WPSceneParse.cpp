@@ -26,6 +26,7 @@
 
 #include "WPSceneParser.hpp"
 #include "test_scratch.hpp"
+#include "test_data_root.hpp"
 #include "SceneParseFixtures.hpp"
 #include "WPShaderParser.hpp"
 #include "Scene/Scene.h"
@@ -35,11 +36,14 @@
 #include "Scene/SceneMaterial.h"
 #include "Scene/SceneMesh.h"
 #include "Scene/SceneNode.h"
+#include "EffectUniformAnimation.hpp"
 #include "SpecTexs.hpp"
 #include "SystemFontFallback.hpp"
 #include "UserPropRuntimeUpdate.hpp"
 #include "UserPropUseRecorder.hpp"
 #include "WPUserProperties.hpp"
+#include "WPTextRenderer.hpp"
+#include "TextBoxLayout.hpp"
 #include "wpscene/WPImageObject.h"
 #include "wpscene/WPMaterial.h"
 #include "wpscene/WPModelObject.h"
@@ -54,6 +58,8 @@
 #include "Interface/IImageParser.h"
 
 #include <algorithm>
+#include <fstream>
+#include <iterator>
 #include <atomic>
 #include <cstdint>
 #include <cstring>
@@ -1189,6 +1195,251 @@ TEST_SUITE("WPSceneParser::Parse (end-to-end)") {
         CHECK(m(1, 3) == doctest::Approx(70.0));
     }
 
+    // Image layers with an `alignment` anchor the origin on one of the layer's
+    // edges.  The node stays at the authored origin and only the layer's own
+    // card moves, in node-local space, so scale and rotation apply to the
+    // shift and children measure from the origin.
+    TEST_CASE("E2E: image alignment offsets the layer's card, not its node") {
+        ensureGlslangInit();
+        auto vfs = makeAssetsVfsWith({
+            { "/models/_wide.json",
+              R"({ "material": "materials/_plain.json", "width": 508, "height": 354 })" },
+            { "/models/_bar.json",
+              R"({ "material": "materials/_plain.json", "width": 832, "height": 100 })" },
+            { "/models/_pupwide.json",
+              R"({ "material": "materials/_plain.json", "puppet": "models/_pup.mdl",
+                   "width": 508, "height": 354 })" },
+            { "/models/_pup.mdl", makeOneBonePuppetMdl() },
+            { "/effects/tint.json", kEffectFileJson },
+            { "/models/util/composelayer.json", kPlainImageJson },
+            { "/materials/util/effectpassthrough.json", kPlainMaterialJson },
+        });
+
+        auto parse = [&](const std::string& objects) {
+            audio::SoundManager sm;
+            WPUserProperties    props {};
+            WPSceneParser       parser;
+            return parser.Parse("scene_image_alignment",
+                                R"JSON({ "general": { "clearcolor": "0 0 0",
+               "orthogonalprojection": { "width": 3840, "height": 2160 } },
+  "objects": [)JSON" + objects + "]}",
+                                *vfs,
+                                sm,
+                                props);
+        };
+
+        struct Box {
+            float minX, maxX, minY, maxY;
+        };
+        // World-space bounds of a node's own card.
+        auto worldBox = [](SceneNode* node) {
+            REQUIRE(node->Mesh() != nullptr);
+            node->UpdateTrans();
+            const auto& va      = node->Mesh()->GetVertexArray(0);
+            const auto  offsets = va.GetAttrOffsetMap();
+            const usize posOff  = offsets.at(std::string(WE_IN_POSITION)).offset / sizeof(float);
+            Box         b { 1e9f, -1e9f, 1e9f, -1e9f };
+            for (usize i = 0; i < va.VertexCount(); i++) {
+                const float*          v = va.Data() + i * va.OneSize() + posOff;
+                const Eigen::Vector4d w = node->ModelTrans() * Eigen::Vector4d(v[0], v[1], 0, 1);
+                b.minX                  = std::min(b.minX, (float)w.x());
+                b.maxX                  = std::max(b.maxX, (float)w.x());
+                b.minY                  = std::min(b.minY, (float)w.y());
+                b.maxY                  = std::max(b.maxY, (float)w.y());
+            }
+            return b;
+        };
+
+        SUBCASE("a scaled bottom anchor ends at the origin, a top anchor starts at it") {
+            auto scene = parse(R"JSON(
+    { "id": 1119, "name": "top_frame", "image": "models/_plain.json",
+      "origin": "1920 2160 0", "scale": "32 32 1", "angles": "0 0 0",
+      "alignment": "bottom", "visible": true },
+    { "id": 1117, "name": "bottom_frame", "image": "models/_plain.json",
+      "origin": "1920 0 0", "scale": "32 32 1", "angles": "0 0 0",
+      "alignment": "top", "visible": true })JSON");
+            REQUIRE(scene != nullptr);
+            SceneNode* topFrame    = scene->nodeById.at(1119);
+            SceneNode* bottomFrame = scene->nodeById.at(1117);
+            CHECK(topFrame->Translate().y() == doctest::Approx(2160.0f));
+            CHECK(bottomFrame->Translate().y() == doctest::Approx(0.0f));
+            // 256 * 32 = 8192 tall: the shift is 4096, not the unscaled 128.
+            CHECK(worldBox(topFrame).minY == doctest::Approx(2160.0f));
+            CHECK(worldBox(bottomFrame).maxY == doctest::Approx(0.0f));
+        }
+
+        SUBCASE("the layer's initial state records the anchor for hit testing") {
+            auto scene = parse(R"JSON(
+    { "id": 110, "name": "right_aligned", "image": "models/_wide.json",
+      "origin": "1864 538 0", "scale": "1 1 1", "angles": "0 0 0",
+      "alignment": "right", "visible": true },
+    { "id": 111, "name": "centred", "image": "models/_wide.json",
+      "origin": "100 100 0", "scale": "1 1 1", "angles": "0 0 0",
+      "visible": true })JSON");
+            REQUIRE(scene != nullptr);
+            const auto& a = scene->layerInitialStates.at("right_aligned").anchor;
+            CHECK(a[0] == doctest::Approx(-254.0f));
+            CHECK(a[1] == doctest::Approx(0.0f));
+            const auto& c = scene->layerInitialStates.at("centred").anchor;
+            CHECK(c[0] == doctest::Approx(0.0f));
+            CHECK(c[1] == doctest::Approx(0.0f));
+        }
+
+        SUBCASE("a puppet layer is drawn centred, so its hit box carries no anchor") {
+            // The puppet mesh is skinned: its vertices cannot take a card
+            // offset, so the layer draws on its origin and must hit-test there.
+            auto scene = parse(R"JSON(
+    { "id": 114, "name": "puppet_right", "image": "models/_pupwide.json",
+      "origin": "1000 538 0", "scale": "1 1 1", "angles": "0 0 0",
+      "alignment": "right", "visible": true })JSON");
+            REQUIRE(scene != nullptr);
+            const auto& st = scene->layerInitialStates.at("puppet_right");
+            CHECK(st.anchor[0] == doctest::Approx(0.0f));
+            CHECK(st.anchor[1] == doctest::Approx(0.0f));
+            CHECK(st.worldAnchor[0] == doctest::Approx(0.0f));
+            CHECK(st.worldAnchor[1] == doctest::Approx(0.0f));
+        }
+
+        SUBCASE("the world anchor follows the layer's mirrored scale") {
+            auto scene = parse(R"JSON(
+    { "id": 112, "name": "mirrored", "image": "models/_wide.json",
+      "origin": "1000 538 0", "scale": "-1 1 1", "angles": "0 0 0",
+      "alignment": "right", "visible": true },
+    { "id": 113, "name": "plain", "image": "models/_wide.json",
+      "origin": "1000 538 0", "scale": "1 1 1", "angles": "0 0 0",
+      "alignment": "right", "visible": true })JSON");
+            REQUIRE(scene != nullptr);
+            const auto& m = scene->layerInitialStates.at("mirrored").worldAnchor;
+            CHECK(m[0] == doctest::Approx(254.0f));
+            CHECK(m[1] == doctest::Approx(0.0f));
+            const auto& p = scene->layerInitialStates.at("plain").worldAnchor;
+            CHECK(p[0] == doctest::Approx(-254.0f));
+        }
+
+        SUBCASE("a left anchor with a small scale shifts by the scaled half width") {
+            auto scene = parse(R"JSON(
+    { "id": 101, "name": "audio_off", "image": "models/_bar.json",
+      "origin": "51 800 0", "scale": "0.1 0.1 1", "angles": "0 0 0",
+      "alignment": "left", "visible": true })JSON");
+            REQUIRE(scene != nullptr);
+            SceneNode* node = scene->nodeById.at(101);
+            CHECK(node->Translate().x() == doctest::Approx(51.0f));
+            const Box b = worldBox(node);
+            CHECK(b.minX == doctest::Approx(51.0f));
+            CHECK(b.maxX == doctest::Approx(51.0f + 83.2f));
+        }
+
+        SUBCASE("a negative scale mirrors the shift with the card") {
+            auto scene = parse(R"JSON(
+    { "id": 102, "name": "mirrored", "image": "models/_bar.json",
+      "origin": "1000 800 0", "scale": "-0.5 1 1", "angles": "0 0 0",
+      "alignment": "left", "visible": true })JSON");
+            REQUIRE(scene != nullptr);
+            const Box b = worldBox(scene->nodeById.at(102));
+            CHECK(b.maxX == doctest::Approx(1000.0f));
+            CHECK(b.minX == doctest::Approx(1000.0f - 416.0f));
+        }
+
+        SUBCASE("a rotated layer's shift turns with it") {
+            auto scene = parse(R"JSON(
+    { "id": 103, "name": "turned", "image": "models/_bar.json",
+      "origin": "500 500 0", "scale": "1 1 1", "angles": "0 0 1.5707963",
+      "alignment": "left", "visible": true })JSON");
+            REQUIRE(scene != nullptr);
+            const Box b = worldBox(scene->nodeById.at(103));
+            // Quarter turn: the card's left edge stays on the origin and the
+            // 832 run now points up the Y axis.
+            CHECK(b.minY == doctest::Approx(500.0f).epsilon(1e-4));
+            CHECK(b.maxY == doctest::Approx(500.0f + 832.0f).epsilon(1e-4));
+        }
+
+        SUBCASE("a child of an aligned parent measures from the parent's origin") {
+            auto scene = parse(R"JSON(
+    { "id": 1049, "name": "clock", "image": "models/_wide.json",
+      "origin": "1864 538 0", "scale": "1 1 1", "angles": "0 0 0",
+      "alignment": "right", "visible": true },
+    { "id": 457, "name": "video", "parent": 1049, "image": "models/_wide.json",
+      "origin": "-253 -1 0", "scale": "0.5 0.5 1", "angles": "0 0 0",
+      "visible": true })JSON");
+            REQUIRE(scene != nullptr);
+            SceneNode* parentNode = scene->nodeById.at(1049);
+            SceneNode* child      = scene->nodeById.at(457);
+            const Box  pb         = worldBox(parentNode);
+            CHECK(pb.minX == doctest::Approx(1356.0f));
+            CHECK(pb.maxX == doctest::Approx(1864.0f));
+            child->UpdateTrans();
+            CHECK(child->ModelTrans()(0, 3) == doctest::Approx(1864.0 - 253.0));
+            CHECK(child->ModelTrans()(1, 3) == doctest::Approx(537.0));
+        }
+
+        SUBCASE("with an effect, the final composite carries the shift and the base stays "
+                "centred in the effect camera") {
+            auto scene = parse(R"JSON(
+    { "id": 301, "name": "fx", "image": "models/_wide.json",
+      "origin": "1864 538 0", "scale": "2 2 1", "angles": "0 0 0",
+      "alignment": "right", "visible": true,
+      "effects": [ { "id": 10, "name": "tint", "visible": true,
+                     "file": "effects/tint.json" } ] })JSON");
+            REQUIRE(scene != nullptr);
+            REQUIRE(scene->nodeEffectLayerMap.count(301) == 1);
+            SceneImageEffectLayer* layer = scene->nodeEffectLayerMap.at(301);
+
+            auto extentOf = [](const SceneMesh& mesh) {
+                const auto& va      = mesh.GetVertexArray(0);
+                const auto  offsets = va.GetAttrOffsetMap();
+                const usize posOff = offsets.at(std::string(WE_IN_POSITION)).offset / sizeof(float);
+                Box         b { 1e9f, -1e9f, 1e9f, -1e9f };
+                for (usize i = 0; i < va.VertexCount(); i++) {
+                    const float* v = va.Data() + i * va.OneSize() + posOff;
+                    b.minX         = std::min(b.minX, v[0]);
+                    b.maxX         = std::max(b.maxX, v[0]);
+                    b.minY         = std::min(b.minY, v[1]);
+                    b.maxY         = std::max(b.maxY, v[1]);
+                }
+                return b;
+            };
+            const Box base = extentOf(*scene->nodeById.at(301)->Mesh());
+            CHECK(base.minX == doctest::Approx(-254.0f));
+            CHECK(base.maxX == doctest::Approx(254.0f));
+
+            const SceneNode& fn = layer->FinalNode();
+            CHECK(fn.Translate().x() == doctest::Approx(1864.0f));
+            const Box fin = extentOf(layer->FinalMesh());
+            // Final composite: right edge on the origin, scaled by the node.
+            CHECK(fn.Translate().x() + fn.Scale().x() * fin.maxX == doctest::Approx(1864.0f));
+            CHECK(fn.Translate().x() + fn.Scale().x() * fin.minX ==
+                  doctest::Approx(1864.0f - 2 * 508.0f));
+        }
+
+        // A compose layer captures the background through its base card and
+        // composites it with the final card, so both have to sit on the same
+        // rect or the captured pixels land half a layer off.
+        SUBCASE("a compose layer's base card carries the same shift as its final card") {
+            auto scene = parse(R"JSON(
+    { "id": 302, "name": "compose", "image": "models/util/composelayer.json",
+      "origin": "1000 500 0", "scale": "1 1 1", "angles": "0 0 0",
+      "alignment": "right", "visible": true })JSON");
+            REQUIRE(scene != nullptr);
+            REQUIRE(scene->nodeEffectLayerMap.count(302) == 1);
+            SceneImageEffectLayer* layer = scene->nodeEffectLayerMap.at(302);
+
+            auto minXOf = [](const SceneMesh& mesh) {
+                const auto& va     = mesh.GetVertexArray(0);
+                const auto  offs   = va.GetAttrOffsetMap();
+                const usize posOff = offs.at(std::string(WE_IN_POSITION)).offset / sizeof(float);
+                float       lo     = 1e9f;
+                for (usize i = 0; i < va.VertexCount(); i++) {
+                    lo = std::min(lo, va.Data()[i * va.OneSize() + posOff]);
+                }
+                return lo;
+            };
+            const float baseMin = minXOf(*scene->nodeById.at(302)->Mesh());
+            const float finMin  = minXOf(layer->FinalMesh());
+            CHECK(baseMin < -1.0f); // shifted left of the node, not centred
+            CHECK(baseMin == doctest::Approx(finMin));
+        }
+    }
+
     TEST_CASE("E2E: compose-dependency forces dependent image offscreen (b-1)") {
         ensureGlslangInit();
         // Build a compose-layer image descriptor in the VFS:
@@ -1867,6 +2118,549 @@ TEST_SUITE("WPSceneParser::Parse (end-to-end)") {
         CHECK(eff->commands.at(0).src == effLayer->FirstTarget());
         CHECK(eff->commands.at(0).dst.find("FullCompoBuffer1") != std::string::npos);
         CHECK(scene->renderTargets.count(eff->commands.at(0).dst) == 1);
+    }
+
+    // A text layer with an effect chain renders its base pass through a camera
+    // exactly one canvas wide, centred on the layer, so the base mesh must sit
+    // inside that camera.  The anchor (halign/valign) belongs on the final
+    // composite, which is what lands on screen.  Before this was split, a
+    // left-aligned layer's base mesh spanned [0, canvas] and the half outside
+    // the camera was lost.
+    TEST_CASE("E2E: an off-centre text layer with an effect keeps its anchor on the final "
+              "composite and its base mesh inside the effect camera") {
+        ensureGlslangInit();
+        if (ResolveSystemFontFallback("systemfont_sans").empty()) return;
+
+        auto vfs = makeAssetsVfsWith({
+            { "/effects/trail.json", kEffectWithCopyCommandJson },
+        });
+
+        auto sceneJson = [](const char* halign, const char* valign, int id, bool withEffect) {
+            return std::string(R"JSON({
+  "general": { "clearcolor": "0 0 0",
+               "orthogonalprojection": { "width": 1280, "height": 720 } },
+  "objects": [
+    { "id": )JSON") +
+                   std::to_string(id) + R"JSON(, "name": "anchored_text",
+      "origin": "100 200 0", "scale": "1 1 1", "angles": "0 0 0",
+      "size": "256 64",
+      "font": "systemfont_sans", "pointsize": 24,
+      "horizontalalign": ")JSON" +
+                   halign + R"JSON(", "verticalalign": ")JSON" + valign + R"JSON(",
+      "text": { "value": "12:00" },
+      "visible": true)JSON" +
+                   std::string(withEffect ? R"JSON(,
+      "effects": [
+        { "id": 11, "name": "trail", "visible": true,
+          "file": "effects/trail.json" }
+      ])JSON"
+                                          : "") +
+                   R"JSON( }
+  ]
+})JSON";
+        };
+
+        // x/y extent of a card mesh's position attribute (found by name, since
+        // the array pads attributes).
+        struct Extent {
+            float minX, maxX, minY, maxY;
+        };
+        auto extentOf = [](const SceneMesh& mesh) {
+            const auto& va = mesh.GetVertexArray(0);
+            REQUIRE(va.VertexCount() == 4);
+            const auto offsets = va.GetAttrOffsetMap();
+            REQUIRE(offsets.count(std::string(WE_IN_POSITION)) == 1);
+            const usize posOff = offsets.at(std::string(WE_IN_POSITION)).offset / sizeof(float);
+            Extent      e { 1e9f, -1e9f, 1e9f, -1e9f };
+            for (usize i = 0; i < 4; i++) {
+                const float* v = va.Data() + i * va.OneSize() + posOff;
+                e.minX         = std::min(e.minX, v[0]);
+                e.maxX         = std::max(e.maxX, v[0]);
+                e.minY         = std::min(e.minY, v[1]);
+                e.maxY         = std::max(e.maxY, v[1]);
+            }
+            return e;
+        };
+
+        auto parse = [&](const char* halign, const char* valign, int id, bool withEffect = true) {
+            audio::SoundManager sm;
+            WPUserProperties    props {};
+            WPSceneParser       parser;
+            return parser.Parse("scene_text_effect_anchor",
+                                sceneJson(halign, valign, id, withEffect),
+                                *vfs,
+                                sm,
+                                props);
+        };
+
+        SUBCASE("left/top: base fills the camera, final composite is anchored") {
+            auto scene = parse("left", "top", 510);
+            REQUIRE(scene != nullptr);
+            REQUIRE(scene->textLayers.size() == 1);
+            const auto& c = scene->textLayers[0].canvas;
+            const float w = (float)c.unitsW;
+            const float h = (float)c.unitsH;
+            REQUIRE(w > 0.0f);
+
+            SceneNode* node = scene->nodeById.at(510);
+            REQUIRE(node->Mesh() != nullptr);
+            auto base = extentOf(*node->Mesh());
+            CHECK(base.minX == doctest::Approx(-w / 2));
+            CHECK(base.maxX == doctest::Approx(w / 2));
+            CHECK(base.minY == doctest::Approx(-h / 2));
+            CHECK(base.maxY == doctest::Approx(h / 2));
+
+            // The text box's own corner, not the padded canvas corner, is at
+            // the origin: the padding hangs outside it.
+            auto* layer = scene->nodeEffectLayerMap.at(510);
+            REQUIRE(layer != nullptr);
+            auto fin = extentOf(layer->FinalMesh());
+            CHECK(fin.minX == doctest::Approx(-(float)c.marginX));
+            CHECK(fin.maxX == doctest::Approx(w - c.marginX));
+            CHECK(fin.minY == doctest::Approx(c.marginY - h));
+            CHECK(fin.maxY == doctest::Approx((float)c.marginY));
+        }
+
+        SUBCASE("right/bottom: final composite ends at the box edge on the origin") {
+            auto scene = parse("right", "bottom", 511);
+            REQUIRE(scene != nullptr);
+            const auto& c = scene->textLayers[0].canvas;
+            const float w = (float)c.unitsW;
+            const float h = (float)c.unitsH;
+
+            auto base = extentOf(*scene->nodeById.at(511)->Mesh());
+            CHECK(base.minX == doctest::Approx(-w / 2));
+            CHECK(base.maxX == doctest::Approx(w / 2));
+
+            auto fin = extentOf(scene->nodeEffectLayerMap.at(511)->FinalMesh());
+            CHECK(fin.minX == doctest::Approx(c.marginX - w));
+            CHECK(fin.maxX == doctest::Approx((float)c.marginX));
+            CHECK(fin.minY == doctest::Approx(-(float)c.marginY));
+            CHECK(fin.maxY == doctest::Approx(h - c.marginY));
+        }
+
+        // The canvas keeps a margin round the text box for ink that overhangs
+        // it, so the box edge, not the canvas edge, sits on the origin.
+        SUBCASE("without effects the base mesh carries the anchor itself") {
+            auto scene = parse("left", "top", 513, false);
+            REQUIRE(scene != nullptr);
+            const auto& tl = scene->textLayers[0];
+            REQUIRE(tl.growable);
+            const float w  = (float)tl.canvas.unitsW;
+            const float h  = (float)tl.canvas.unitsH;
+            const float mx = (float)tl.canvas.marginX;
+            const float my = (float)tl.canvas.marginY;
+
+            auto base = extentOf(*scene->nodeById.at(513)->Mesh());
+            CHECK(base.minX == doctest::Approx(-mx));
+            CHECK(base.maxX == doctest::Approx(w - mx));
+            CHECK(base.minY == doctest::Approx(my - h));
+            CHECK(base.maxY == doctest::Approx(my));
+            CHECK(scene->nodeEffectLayerMap.count(513) == 0);
+        }
+
+        SUBCASE("a parsed text layer seeds the scene's laid-out box mirror") {
+            auto scene = parse("left", "top", 513, false);
+            REQUIRE(scene != nullptr);
+            const auto& tl = scene->textLayers[0];
+            REQUIRE(tl.layoutW > 0);
+            i32 w = -1, h = -1;
+            REQUIRE(scene->GetTextLayerBox(tl.id, w, h));
+            CHECK(w == tl.layoutW);
+            CHECK(h == tl.layoutH);
+        }
+
+        SUBCASE("centre: final composite stays a centred quad") {
+            auto scene = parse("center", "center", 512);
+            REQUIRE(scene != nullptr);
+            const float w = (float)scene->textLayers[0].canvas.unitsW;
+            const float h = (float)scene->textLayers[0].canvas.unitsH;
+
+            auto fin = extentOf(scene->nodeEffectLayerMap.at(512)->FinalMesh());
+            CHECK(fin.minX == doctest::Approx(-w / 2));
+            CHECK(fin.maxX == doctest::Approx(w / 2));
+            CHECK(fin.minY == doctest::Approx(-h / 2));
+            CHECK(fin.maxY == doctest::Approx(h / 2));
+        }
+
+        // Effects draw into the whole canvas; cropping the final composite to
+        // the ink rows would cut off glow or shadow spread past them.
+        SUBCASE("autosize text keeps the whole canvas on the final composite") {
+            auto              json = sceneJson("left", "top", 514, true);
+            const std::string from = R"("size": "256 64")";
+            json.replace(json.find(from), from.size(), R"("size": "0 0")");
+            audio::SoundManager sm;
+            WPUserProperties    props {};
+            WPSceneParser       parser;
+            auto scene = parser.Parse("scene_text_effect_autosize", json, *vfs, sm, props);
+            REQUIRE(scene != nullptr);
+            const float h = (float)scene->textLayers[0].canvas.unitsH;
+
+            auto fin = extentOf(scene->nodeEffectLayerMap.at(514)->FinalMesh());
+            CHECK(fin.maxY - fin.minY == doctest::Approx(h));
+
+            const auto& va      = scene->nodeEffectLayerMap.at(514)->FinalMesh().GetVertexArray(0);
+            const auto  offsets = va.GetAttrOffsetMap();
+            const usize uvOff   = offsets.at(std::string(WE_IN_TEXCOORD)).offset / sizeof(float);
+            float       vMin = 1e9f, vMax = -1e9f;
+            for (usize i = 0; i < 4; i++) {
+                const float v = va.Data()[i * va.OneSize() + uvOff + 1];
+                vMin          = std::min(vMin, v);
+                vMax          = std::max(vMax, v);
+            }
+            CHECK(vMin == doctest::Approx(0.0f));
+            CHECK(vMax == doctest::Approx(1.0f));
+        }
+    }
+
+    // A text layer draws into a canvas planned once from its own text, and the
+    // saved `size` plays no part.  Layers drawn through an offscreen pass add the
+    // editor's padding round the box.
+    TEST_CASE("E2E: every text layer draws into a box canvas planned at parse") {
+        ensureGlslangInit();
+
+        const auto fontPath =
+            wallpaper::test::test_data_root() / "fonts" / "RobotoMono-Regular.ttf";
+        if (! wallpaper::test::font_fixtures_present()) {
+            MESSAGE("skipped: missing font fixture " << fontPath);
+            return;
+        }
+        std::ifstream fontIn(fontPath, std::ios::binary);
+        REQUIRE_MESSAGE(fontIn.good(), "missing font fixture " << fontPath);
+        const std::string fontBytes((std::istreambuf_iterator<char>(fontIn)),
+                                    std::istreambuf_iterator<char>());
+
+        auto vfs = makeAssetsVfsWith({
+            { "/fonts/RobotoMono-Regular.ttf", fontBytes },
+            { "/effects/trail.json", kEffectWithCopyCommandJson },
+        });
+
+        // `extra` is spliced into the object after the font fields.
+        auto parse = [&](const std::string& extra, const std::string& text = "Song Title") {
+            const std::string   json = R"JSON({
+  "general": { "clearcolor": "0 0 0",
+               "orthogonalprojection": { "width": 1280, "height": 720 } },
+  "objects": [
+    { "id": 601, "name": "box_text",
+      "origin": "100 200 0", "scale": "1 1 1", "angles": "0 0 0",
+      "size": "2 2",
+      "font": "fonts/RobotoMono-Regular.ttf",
+      "horizontalalign": "left", "verticalalign": "top",
+      "text": { "value": ")JSON" + text +
+                                       R"JSON(" },
+      "visible": true)JSON" + extra + R"JSON( }
+  ]
+})JSON";
+            audio::SoundManager sm;
+            WPUserProperties    props {};
+            WPSceneParser       parser;
+            return parser.Parse("scene_text_box_canvas", json, *vfs, sm, props);
+        };
+        const TextLimits noLimits;
+
+        SUBCASE("the canvas is planned from the laid-out text, not from size") {
+            auto scene = parse(R"(, "pointsize": 6)");
+            REQUIRE(scene != nullptr);
+            REQUIRE(scene->textLayers.size() == 1);
+            const auto& tl = scene->textLayers[0];
+            CHECK(tl.growable);
+
+            const auto m = WPTextRenderer::MeasureTextBox(
+                fontBytes, 6.0f, tl.unitsPerPoint, "Song Title", noLimits);
+            const auto expected = PlanTextCanvas(
+                m.width, m.height, m.rowPitch, TextEmUnits(6.0f, tl.unitsPerPoint), noLimits);
+            CHECK(tl.canvas.boxW == expected.boxW);
+            CHECK(tl.canvas.boxH == expected.boxH);
+            CHECK(tl.texWidth == expected.texW);
+            CHECK(tl.texHeight == expected.texH);
+            // An unlimited layer has room to grow even when it starts short.
+            CHECK(tl.canvas.boxW >= static_cast<int>(16 * TextEmUnits(6.0f, tl.unitsPerPoint)));
+            CHECK(tl.canvas.boxH >= 2 * m.rowPitch);
+        }
+
+        SUBCASE("width and row limits widen the canvas to the limit box") {
+            auto scene = parse(R"(, "pointsize": 6, "limitwidth": true, "maxwidth": 600,
+                                   "limitrows": true, "maxrows": 3)");
+            REQUIRE(scene != nullptr);
+            const auto& tl = scene->textLayers[0];
+            CHECK(tl.canvas.boxW == 600);
+            const auto m =
+                WPTextRenderer::MeasureTextBox(fontBytes, 6.0f, tl.unitsPerPoint, "x", noLimits);
+            CHECK(tl.canvas.boxH == 3 * m.rowPitch);
+        }
+
+        SUBCASE("the base mesh is the card, anchored at the box edge") {
+            auto scene = parse(R"(, "pointsize": 6)");
+            REQUIRE(scene != nullptr);
+            const auto& tl      = scene->textLayers[0];
+            const auto& va      = scene->nodeById.at(601)->Mesh()->GetVertexArray(0);
+            const auto  offsets = va.GetAttrOffsetMap();
+            const usize posOff  = offsets.at(std::string(WE_IN_POSITION)).offset / sizeof(float);
+            float       minX = 1e9f, maxX = -1e9f, minY = 1e9f, maxY = -1e9f;
+            for (usize i = 0; i < 4; i++) {
+                const float* v = va.Data() + i * va.OneSize() + posOff;
+                minX           = std::min(minX, v[0]);
+                maxX           = std::max(maxX, v[0]);
+                minY           = std::min(minY, v[1]);
+                maxY           = std::max(maxY, v[1]);
+            }
+            CHECK(minX == doctest::Approx(-tl.canvas.marginX));
+            CHECK(maxX == doctest::Approx(tl.canvas.unitsW - tl.canvas.marginX));
+            CHECK(maxY == doctest::Approx(tl.canvas.marginY));
+            CHECK(minY == doctest::Approx(tl.canvas.marginY - tl.canvas.unitsH));
+        }
+
+        SUBCASE("an empty text still gets a canvas to grow into") {
+            auto scene = parse(R"(, "pointsize": 6)", "");
+            REQUIRE(scene != nullptr);
+            const auto& tl = scene->textLayers[0];
+            CHECK(tl.growable);
+            CHECK(tl.canvas.boxW >= static_cast<int>(16 * TextEmUnits(6.0f, tl.unitsPerPoint)));
+            CHECK(tl.texWidth > 2);
+            CHECK(tl.texHeight > 2);
+        }
+
+        const std::string trailEffect = R"("effects": [ { "id": 11, "name": "trail",
+                             "visible": true, "file": "effects/trail.json" } ])";
+        auto              extentOf    = [](const SceneMesh& mesh) {
+            const auto& va = mesh.GetVertexArray(0);
+            REQUIRE(va.VertexCount() == 4);
+            const auto  offsets = va.GetAttrOffsetMap();
+            const usize posOff  = offsets.at(std::string(WE_IN_POSITION)).offset / sizeof(float);
+            std::array<float, 4> e { 1e9f, -1e9f, 1e9f, -1e9f }; // minX maxX minY maxY
+            for (usize i = 0; i < 4; i++) {
+                const float* v = va.Data() + i * va.OneSize() + posOff;
+                e[0]           = std::min(e[0], v[0]);
+                e[1]           = std::max(e[1], v[0]);
+                e[2]           = std::min(e[2], v[1]);
+                e[3]           = std::max(e[3], v[1]);
+            }
+            return e;
+        };
+
+        // The padding goes round the planned box, per axis, and the layer is
+        // not replaced at runtime: its render targets are cut from this canvas.
+        SUBCASE("an effect layer's canvas is the planned box plus its padding") {
+            auto scene = parse(R"(, "pointsize": 6, "padding": "40 12", )" + trailEffect);
+            REQUIRE(scene != nullptr);
+            const auto& tl = scene->textLayers[0];
+            const auto  m  = WPTextRenderer::MeasureTextBox(
+                fontBytes, 6.0f, tl.unitsPerPoint, "Song Title", noLimits);
+            const auto bare = PlanTextCanvas(
+                m.width, m.height, m.rowPitch, TextEmUnits(6.0f, tl.unitsPerPoint), noLimits);
+            CHECK(tl.canvas.boxW == bare.boxW);
+            CHECK(tl.canvas.boxH == bare.boxH);
+            CHECK(tl.canvas.marginX == 40);
+            CHECK(tl.canvas.marginY == 12);
+            CHECK(tl.canvas.unitsW == bare.boxW + 80);
+            CHECK(tl.canvas.unitsH == bare.boxH + 24);
+            CHECK(tl.texWidth == tl.canvas.texW);
+            CHECK(tl.texHeight == tl.canvas.texH);
+            CHECK_FALSE(tl.growable);
+            CHECK(tl.node == nullptr);
+        }
+
+        SUBCASE("a zero padding axis keeps the default half-row margin there") {
+            auto scene = parse(R"(, "pointsize": 6, "padding": "0 12", )" + trailEffect);
+            REQUIRE(scene != nullptr);
+            const auto& tl = scene->textLayers[0];
+            const auto  m  = WPTextRenderer::MeasureTextBox(
+                fontBytes, 6.0f, tl.unitsPerPoint, "Song Title", noLimits);
+            CHECK(tl.canvas.marginX == TextCanvasMargin(m.rowPitch));
+            CHECK(tl.canvas.marginY == 12);
+        }
+
+        SUBCASE("a single padding number pads both axes") {
+            auto scene = parse(R"(, "pointsize": 6, "padding": 20, )" + trailEffect);
+            REQUIRE(scene != nullptr);
+            CHECK(scene->textLayers[0].canvas.marginX == 20);
+            CHECK(scene->textLayers[0].canvas.marginY == 20);
+        }
+
+        SUBCASE("the effect camera, ping-pong targets and effect buffers come from the canvas") {
+            auto scene = parse(R"(, "pointsize": 6, "padding": "40 12", )" + trailEffect);
+            REQUIRE(scene != nullptr);
+            const auto& c    = scene->textLayers[0].canvas;
+            SceneNode*  node = scene->nodeById.at(601);
+            const auto& cams = scene->cameras;
+            REQUIRE(cams.count(node->Camera()) == 1);
+            CHECK(cams.at(node->Camera())->Width() == doctest::Approx(c.unitsW));
+            CHECK(cams.at(node->Camera())->Height() == doctest::Approx(c.unitsH));
+
+            auto* layer = scene->nodeEffectLayerMap.at(601);
+            REQUIRE(layer != nullptr);
+            const auto& a = scene->renderTargets.at(layer->FirstTarget());
+            CHECK(a.width == c.texW);
+            CHECK(a.height == c.texH);
+            usize pongB = 0;
+            for (const auto& [name, rt] : scene->renderTargets) {
+                if (name.rfind(std::string(WE_EFFECT_PPONG_PREFIX_B), 0) != 0) continue;
+                ++pongB;
+                CHECK(rt.width == c.texW);
+                CHECK(rt.height == c.texH);
+            }
+            CHECK(pongB == 1);
+
+            // The effect's own buffer, at scale 1, is a canvas too.
+            const auto& eff = layer->GetEffect(0);
+            REQUIRE(eff->commands.size() == 1);
+            const auto& fbo = scene->renderTargets.at(eff->commands.at(0).dst);
+            CHECK(fbo.width == c.texW);
+            CHECK(fbo.height == c.texH);
+        }
+
+        // Past the 4096 side cap the canvas is drawn at a reduced scale: the
+        // camera and the card stay in layer units, the targets in pixels.
+        SUBCASE("a capped canvas keeps the camera in units and the targets in pixels") {
+            auto scene = parse(
+                R"(, "pointsize": 6, "limitwidth": true, "maxwidth": 6000, "padding": "40 12", )" +
+                trailEffect);
+            REQUIRE(scene != nullptr);
+            const auto& c = scene->textLayers[0].canvas;
+            REQUIRE(c.pxPerUnit < 1.0f);
+            REQUIRE(c.texW != c.unitsW);
+
+            SceneNode*  node = scene->nodeById.at(601);
+            const auto& cams = scene->cameras;
+            REQUIRE(cams.count(node->Camera()) == 1);
+            CHECK(cams.at(node->Camera())->Width() == doctest::Approx(c.unitsW));
+            CHECK(cams.at(node->Camera())->Height() == doctest::Approx(c.unitsH));
+
+            auto* layer = scene->nodeEffectLayerMap.at(601);
+            REQUIRE(layer != nullptr);
+            const auto& a = scene->renderTargets.at(layer->FirstTarget());
+            CHECK(a.width == c.texW);
+            CHECK(a.height == c.texH);
+            usize pongB = 0;
+            for (const auto& [name, rt] : scene->renderTargets) {
+                if (name.rfind(std::string(WE_EFFECT_PPONG_PREFIX_B), 0) != 0) continue;
+                ++pongB;
+                CHECK(rt.width == c.texW);
+                CHECK(rt.height == c.texH);
+            }
+            CHECK(pongB == 1);
+
+            const auto& eff = layer->GetEffect(0);
+            REQUIRE(eff->commands.size() == 1);
+            const auto& fbo = scene->renderTargets.at(eff->commands.at(0).dst);
+            CHECK(fbo.width == c.texW);
+            CHECK(fbo.height == c.texH);
+
+            const auto fin = extentOf(scene->nodeEffectLayerMap.at(601)->FinalMesh());
+            CHECK(fin[0] == doctest::Approx(-(float)c.marginX));
+            CHECK(fin[1] == doctest::Approx((float)(c.unitsW - c.marginX)));
+        }
+
+        SUBCASE("an effect layer's base mesh fills the camera and the composite anchors the box") {
+            auto scene = parse(R"(, "pointsize": 6, "padding": "40 12", )" + trailEffect);
+            REQUIRE(scene != nullptr);
+            const auto& c = scene->textLayers[0].canvas;
+            const float w = (float)c.unitsW;
+            const float h = (float)c.unitsH;
+
+            const auto base = extentOf(*scene->nodeById.at(601)->Mesh());
+            CHECK(base[0] == doctest::Approx(-w / 2));
+            CHECK(base[1] == doctest::Approx(w / 2));
+            CHECK(base[2] == doctest::Approx(-h / 2));
+            CHECK(base[3] == doctest::Approx(h / 2));
+
+            // left/top: the box corner, not the padded corner, is the origin.
+            const auto fin = extentOf(scene->nodeEffectLayerMap.at(601)->FinalMesh());
+            CHECK(fin[0] == doctest::Approx(-40.0f));
+            CHECK(fin[1] == doctest::Approx(w - 40.0f));
+            CHECK(fin[2] == doctest::Approx(12.0f - h));
+            CHECK(fin[3] == doctest::Approx(12.0f));
+        }
+
+        // Effects can be shown later by a user property, so the padding is
+        // there either way and the layer does not move when it appears.
+        SUBCASE("a layer whose effects are all hidden is a bare box that keeps the padding") {
+            auto scene = parse(R"(, "pointsize": 6, "padding": "40 12",
+              "effects": [ { "id": 11, "name": "trail", "visible": false,
+                             "file": "effects/trail.json" } ])");
+            REQUIRE(scene != nullptr);
+            const auto& tl = scene->textLayers[0];
+            CHECK(tl.growable);
+            CHECK(tl.canvas.marginX == 40);
+            CHECK(tl.canvas.marginY == 12);
+            CHECK(scene->nodeEffectLayerMap.count(601) == 0);
+            CHECK(scene->nodeById.at(601)->Camera().empty());
+
+            // The card itself carries the anchor, like any plain layer.
+            const auto base = extentOf(*scene->nodeById.at(601)->Mesh());
+            CHECK(base[0] == doctest::Approx(-40.0f));
+            CHECK(base[3] == doctest::Approx(12.0f));
+        }
+
+        SUBCASE("a colour blend mode or an opaque background reserves the padding too") {
+            auto blend = parse(R"(, "pointsize": 6, "padding": "40 12", "colorBlendMode": 2)");
+            auto opaque =
+                parse(R"(, "pointsize": 6, "padding": "40 12", "opaquebackground": true)");
+            REQUIRE(blend != nullptr);
+            REQUIRE(opaque != nullptr);
+            for (const auto* sc : { blend.get(), opaque.get() }) {
+                const auto& tl = sc->textLayers[0];
+                CHECK(tl.growable);
+                CHECK(tl.canvas.marginX == 40);
+                CHECK(tl.canvas.marginY == 12);
+                CHECK(sc->nodeEffectLayerMap.count(601) == 0);
+            }
+        }
+
+        SUBCASE("a layer drawn straight to the screen ignores its padding") {
+            auto plain = parse(R"(, "pointsize": 6, "padding": "40 12")");
+            auto bare  = parse(R"(, "pointsize": 6)");
+            REQUIRE(plain != nullptr);
+            REQUIRE(bare != nullptr);
+            CHECK(plain->textLayers[0].canvas.marginX == bare->textLayers[0].canvas.marginX);
+            CHECK(plain->textLayers[0].canvas.unitsW == bare->textLayers[0].canvas.unitsW);
+            CHECK(plain->textLayers[0].canvas.marginY == bare->textLayers[0].canvas.marginY);
+        }
+
+        // The canvas grows at runtime, so a slider needs nothing reserved.
+        SUBCASE("a pointsize bound to a user property draws on the box canvas") {
+            auto scene = parse(R"(, "size": "256 64", "pointsize": { "user": "sz", "value": 24 })");
+            REQUIRE(scene != nullptr);
+            const auto& tl = scene->textLayers[0];
+            CHECK(tl.growable);
+            CHECK(tl.pointsizeUserProp == "sz");
+            CHECK(tl.initialPointsize == doctest::Approx(24.0f));
+            CHECK(tl.unitsPerPoint == doctest::Approx(300.0 / 72.0));
+            CHECK(tl.node != nullptr);
+            CHECK(tl.growLimitW >= tl.canvas.boxW);
+            CHECK(tl.growLimitH >= tl.canvas.boxH);
+        }
+
+        SUBCASE("a box-canvas layer may grow to what the scene shows at its scale") {
+            auto scene = parse(R"(, "pointsize": 6)");
+            REQUIRE(scene != nullptr);
+            const auto& tl = scene->textLayers[0];
+            CHECK(tl.growLimitW >= std::min(scene->ortho[0], kMaxTextGrowUnits));
+            CHECK(tl.growLimitW <= kMaxTextGrowUnits);
+            CHECK(tl.growLimitW >= tl.canvas.boxW);
+            CHECK(tl.growLimitH >= tl.canvas.boxH);
+        }
+
+        SUBCASE("a smaller layer scale lets the canvas grow further") {
+            auto full = parse(R"(, "pointsize": 6)");
+            auto half = parse(R"(, "pointsize": 6, "scale": "0.5 0.5 1")");
+            REQUIRE(full != nullptr);
+            REQUIRE(half != nullptr);
+            CHECK(half->textLayers[0].growLimitW > full->textLayers[0].growLimitW);
+        }
+
+        SUBCASE("box-canvas text lays out at the 300 dpi scale") {
+            auto scene = parse(R"(, "pointsize": 6)");
+            REQUIRE(scene != nullptr);
+            const auto& tl = scene->textLayers[0];
+            CHECK(tl.unitsPerPoint == doctest::Approx(300.0 / 72.0));
+            // RobotoMono 6pt: "Song Title" is the 150 by 33 units the editor
+            // saved for it.
+            const auto m = WPTextRenderer::MeasureTextBox(
+                fontBytes, 6.0f, tl.unitsPerPoint, "Song Title", noLimits);
+            CHECK(m.width == 150);
+            CHECK(m.height == 33);
+        }
     }
 
     // adjustBlendForTextEffects's own hasEffect gate turns out to already agree
@@ -3932,7 +4726,8 @@ void main() {
                         "user": "myprop",
                         "animation": {
                             "c0": [{ "frame": 0, "value": 1 }, { "frame": 30, "value": 0 }],
-                            "options": { "fps": 7.5, "length": 30, "mode": "single" }
+                            "options": { "fps": 7.5, "length": 30, "mode": "single",
+                                         "startpaused": true }
                         },
                         "value": 1
                     }
@@ -3964,7 +4759,28 @@ void main() {
 }
 )JSON";
 
-        auto parseWithSecond = [&](const char* secondMaterial) {
+        // Same layer with a hidden, unbound effect ahead of the animated one:
+        // that effect is never built, so the animated one lands at built (compacted)
+        // index 0 while it stays at index 1 of the scene.json effects array.
+        constexpr const char* kSkippedFirstSceneJson = R"JSON(
+{
+  "general": { "clearcolor": "0 0 0",
+               "orthogonalprojection": { "width": 1280, "height": 720 } },
+  "objects": [
+    { "id": 509, "name": "pair_layer",
+      "image": "models/_plain.json",
+      "origin": "0 0 0", "scale": "1 1 1", "angles": "0 0 0",
+      "visible": true,
+      "effects": [
+        { "id": 9, "name": "off", "visible": false, "file": "effects/tint.json" },
+        { "id": 10, "name": "pair", "visible": true, "file": "effects/pair.json" },
+        { "id": 11, "name": "tint", "visible": true, "file": "effects/tint.json" }
+      ] }
+  ]
+}
+)JSON";
+
+        auto parseWithSecond = [&](const char* secondMaterial, const char* sceneJson = kSceneJson) {
             std::string effectJson = kPairEffectJson;
             effectJson.replace(effectJson.find("SECOND"), 6, secondMaterial);
             auto                vfs = makeAssetsVfsWith({
@@ -3978,7 +4794,7 @@ void main() {
             audio::SoundManager sm;
             WPUserProperties    props {};
             WPSceneParser       parser;
-            return parser.Parse("scene_pair_effect", kSceneJson, *vfs, sm, props);
+            return parser.Parse("scene_pair_effect", sceneJson, *vfs, sm, props);
         };
 
         SUBCASE("the second pass fails to load") {
@@ -3999,7 +4815,98 @@ void main() {
 
             REQUIRE(scene->userPropUniformBindings.count("myprop") == 1u);
             CHECK(scene->userPropUniformBindings.at("myprop").size() == 1u);
-            CHECK(scene->effectUniformAnimations.size() == 1u);
+            REQUIRE(scene->effectUniformAnimations.size() == 1u);
+            const auto& a = scene->effectUniformAnimations[0];
+            CHECK(a.layerId == 509);
+            CHECK(a.effectIdx == 0);
+            // The author-facing key, not the GLSL name it resolves to.
+            CHECK(a.constName == "pulse");
+            CHECK(a.uniform == "g_Pulse");
+        }
+
+        SUBCASE("an unbuilt earlier effect does not shift the recorded index") {
+            auto scene = parseWithSecond("_plain", kSkippedFirstSceneJson);
+            REQUIRE(scene != nullptr);
+            REQUIRE(scene->nodeEffectLayerMap.count(509) == 1);
+            REQUIRE(scene->nodeEffectLayerMap.at(509)->EffectCount() == 2u);
+            REQUIRE(scene->effectUniformAnimations.size() == 1u);
+            // Numbered by the scene's own effects array (what scripts see), so
+            // the unbuilt effect still occupies index 0.
+            CHECK(scene->effectUniformAnimations[0].effectIdx == 1);
+            CHECK(scene->effectUniformAnimations[0].layerId == 509);
+        }
+
+        SUBCASE("a shader-value script's command reaches the track past an unbuilt effect") {
+            // The scene's pass override replaces the material file's constant
+            // whole, so the script, keyframes and startpaused all live in it.
+            std::string       sceneJson = kSkippedFirstSceneJson;
+            const std::string anchor    = R"("name": "pair", "visible": true,)";
+            const auto        at        = sceneJson.find(anchor);
+            REQUIRE(at != std::string::npos);
+            sceneJson.insert(at + anchor.size(),
+                             R"( "passes": [{ "constantshadervalues": { "pulse": {
+                                 "script": "export function update(v) { return v; }",
+                                 "animation": {
+                                     "c0": [{ "frame": 0, "value": 1 }, { "frame": 30, "value": 0 }],
+                                     "options": { "fps": 7.5, "length": 30, "mode": "single",
+                                                  "startpaused": true } },
+                                 "value": 1 } } }],)");
+            auto scene = parseWithSecond("_plain", sceneJson.c_str());
+            REQUIRE(scene != nullptr);
+            REQUIRE(scene->effectUniformAnimations.size() == 1u);
+            REQUIRE(scene->shaderValueScripts.size() == 1u);
+            const auto& sv = scene->shaderValueScripts[0];
+            auto&       a  = scene->effectUniformAnimations[0];
+            CHECK(sv.effectIdx == a.effectIdx);
+            REQUIRE_FALSE(a.anim.tracks.empty());
+            CHECK_FALSE(a.anim.tracks[0].second.playing);
+
+            // Held on the first keyframe until the script says play.
+            TickEffectUniformAnimations(scene->effectUniformAnimations, 1.0);
+            CHECK(a.anim.value[0] == doctest::Approx(1.0f));
+
+            const i32 unmatched =
+                ApplyEffectAnimCommands(scene->effectUniformAnimations,
+                                        { { sv.id, sv.effectIdx, sv.uniformName, "play" } });
+            CHECK(unmatched == 0);
+            CHECK(a.anim.tracks[0].second.playing);
+            TickEffectUniformAnimations(scene->effectUniformAnimations, 1.0);
+            CHECK(a.anim.value[0] < 0.9f);
+        }
+
+        // The render thread indexes the layer's built effects, so a script's
+        // material write has to be addressed by that position, not the array's.
+        auto withScriptOnPair = [&](const char* secondMaterial) {
+            std::string       sceneJson = kSkippedFirstSceneJson;
+            const std::string anchor    = R"("name": "pair", "visible": true,)";
+            const auto        at        = sceneJson.find(anchor);
+            REQUIRE(at != std::string::npos);
+            sceneJson.insert(at + anchor.size(),
+                             R"( "passes": [{ "constantshadervalues": { "pulse": {
+                                 "script": "export function update(v) { return v; }",
+                                 "value": 1 } } }],)");
+            return parseWithSecond(secondMaterial, sceneJson.c_str());
+        };
+
+        SUBCASE("a shader-value script past an unbuilt effect addresses the built effect") {
+            auto scene = withScriptOnPair("_plain");
+            REQUIRE(scene != nullptr);
+            REQUIRE(scene->shaderValueScripts.size() == 1u);
+            const auto& sv = scene->shaderValueScripts[0];
+            CHECK(sv.effectIdx == 1);
+            REQUIRE(sv.builtEffectIdx == 0);
+            auto* layer = scene->nodeEffectLayerMap.at(509);
+            REQUIRE(layer->EffectCount() == 2u);
+            CHECK(layer->GetEffect((std::size_t)sv.builtEffectIdx)->name == "pair");
+            CHECK(layer->GetEffect((std::size_t)sv.builtEffectIdx)->sourceIndex == 1);
+        }
+
+        SUBCASE("a shader-value script on an effect that failed to load has no built index") {
+            auto scene = withScriptOnPair("broken");
+            REQUIRE(scene != nullptr);
+            REQUIRE(scene->shaderValueScripts.size() == 1u);
+            CHECK(scene->shaderValueScripts[0].effectIdx == 1);
+            CHECK(scene->shaderValueScripts[0].builtEffectIdx == -1);
         }
     }
 
@@ -5187,6 +6094,143 @@ void main() {
         CHECK_FALSE(scene->nodePropertyAnimations.at(400)[0].playing);
     }
 
+    // A text layer's keyframed alpha/scale/origin used to be dropped at parse,
+    // so a one-shot intro title sat over the clock forever.
+    TEST_CASE("E2E: a text layer registers its alpha and relative scale tracks") {
+        ensureGlslangInit();
+        if (ResolveSystemFontFallback("systemfont_sans").empty()) return;
+        auto                vfs        = makeAssetsVfsWith({});
+        const char*         kSceneJson = R"JSON(
+        {
+          "general": { "clearcolor": "0 0 0",
+                       "orthogonalprojection": { "width": 1280, "height": 720 } },
+          "objects": [
+            { "id": 1896, "name": "Intro Text", "origin": "100 200 0",
+              "font": "systemfont_sans", "pointsize": 24, "text": { "value": "Now Playing" },
+              "visible": true,
+              "alpha": { "value": 1.0, "animation": {
+                  "c0": [ { "frame": 0, "value": 0 }, { "frame": 15, "value": 1 },
+                          { "frame": 23, "value": 0 } ],
+                  "options": { "fps": 7.5, "length": 30, "mode": "single" } } },
+              "scale": { "value": "1 1 1", "animation": {
+                  "c0": [ { "frame": 0, "value": 0.5 }, { "frame": 15, "value": 0 },
+                          { "frame": 30, "value": 0 } ],
+                  "c1": [ { "frame": 0, "value": 0.5 }, { "frame": 15, "value": 0 },
+                          { "frame": 30, "value": 0 } ],
+                  "c2": [ { "frame": 0, "value": 0.5 }, { "frame": 15, "value": 0 },
+                          { "frame": 30, "value": 0 } ],
+                  "options": { "fps": 7.5, "length": 30, "mode": "single" },
+                  "relative": true } } }
+          ]
+        }
+        )JSON";
+        audio::SoundManager sm;
+        WPUserProperties    props {};
+        WPSceneParser       parser;
+        auto scene = parser.Parse("scene_text_prop_anim", kSceneJson, *vfs, sm, props);
+        REQUIRE(scene != nullptr);
+
+        REQUIRE(scene->nodePropertyAnimations.count(1896) == 1u);
+        const auto& anims = scene->nodePropertyAnimations.at(1896);
+        REQUIRE(anims.size() == 4u);
+
+        auto find = [&](const char* prop) -> const PropertyAnimation* {
+            for (const auto& a : anims)
+                if (a.property == prop) return &a;
+            return nullptr;
+        };
+        const auto* alpha = find("alpha");
+        REQUIRE(alpha != nullptr);
+        CHECK(alpha->playing);
+        CHECK(ComposePropertyAnimation(*alpha, 0.0) == doctest::Approx(0.0f));
+        CHECK(ComposePropertyAnimation(*alpha, 2.0) == doctest::Approx(1.0f));
+        CHECK(ComposePropertyAnimation(*alpha, 5.0) == doctest::Approx(0.0f));
+
+        for (const char* axis : { "scale.x", "scale.y", "scale.z" }) {
+            const auto* sc = find(axis);
+            REQUIRE(sc != nullptr);
+            CHECK(sc->initialValue == doctest::Approx(1.0f));
+            CHECK(ComposePropertyAnimation(*sc, 0.0) == doctest::Approx(1.5f));
+            CHECK(ComposePropertyAnimation(*sc, 5.0) == doctest::Approx(1.0f));
+        }
+    }
+
+    // Placeholder text nodes (empty font / empty text) take the same tracks so
+    // getAnimation() finds them.
+    TEST_CASE("E2E: a placeholder text layer registers its alpha track") {
+        ensureGlslangInit();
+        auto                vfs        = makeEmptyAssetsVfs();
+        const char*         kSceneJson = R"JSON(
+        {
+          "general": { "clearcolor": "0 0 0",
+                       "orthogonalprojection": { "width": 1280, "height": 720 } },
+          "objects": [
+            { "id": 902, "name": "fading_caption", "origin": "0 0 0",
+              "text": { "value": "" }, "visible": true,
+              "alpha": { "value": 1.0, "animation": {
+                  "c0": [ { "frame": 0, "value": 0 }, { "frame": 15, "value": 1 },
+                          { "frame": 23, "value": 0 } ],
+                  "options": { "fps": 7.5, "length": 30, "mode": "single" } } } }
+          ]
+        }
+        )JSON";
+        audio::SoundManager sm;
+        WPUserProperties    props {};
+        WPSceneParser       parser;
+        auto scene = parser.Parse("scene_text_placeholder_anim", kSceneJson, *vfs, sm, props);
+        REQUIRE(scene != nullptr);
+
+        REQUIRE(scene->nodePropertyAnimations.count(902) == 1u);
+        const auto& anims = scene->nodePropertyAnimations.at(902);
+        REQUIRE(anims.size() == 1u);
+        CHECK(anims[0].property == "alpha");
+        CHECK(anims[0].playing);
+        CHECK(ComposePropertyAnimation(anims[0], 5.0) == doctest::Approx(0.0f));
+    }
+
+    // The text node sits at the anchor-adjusted origin, but the keyframes are
+    // authored against the raw origin, so the track must carry the shift or
+    // the layer jumps by it on the first tick.
+    TEST_CASE("E2E: a text origin track on an anchor-shifted layer keeps the anchor shift") {
+        ensureGlslangInit();
+        if (ResolveSystemFontFallback("systemfont_sans").empty()) return;
+        auto                vfs        = makeAssetsVfsWith({});
+        const char*         kSceneJson = R"JSON(
+        {
+          "general": { "clearcolor": "0 0 0",
+                       "orthogonalprojection": { "width": 1280, "height": 720 } },
+          "objects": [
+            { "id": 777, "name": "Song Title", "anchor": "right",
+              "maxwidth": 400, "font": "systemfont_sans", "pointsize": 24,
+              "text": { "value": "Song Title" }, "visible": true,
+              "origin": { "value": "100 200 0", "animation": {
+                  "c0": [ { "frame": 0, "value": 100 }, { "frame": 30, "value": 300 } ],
+                  "c1": [ { "frame": 0, "value": 200 }, { "frame": 30, "value": 200 } ],
+                  "options": { "fps": 30, "length": 30, "mode": "single" } } } }
+          ]
+        }
+        )JSON";
+        audio::SoundManager sm;
+        WPUserProperties    props {};
+        WPSceneParser       parser;
+        auto scene = parser.Parse("scene_text_origin_anim", kSceneJson, *vfs, sm, props);
+        REQUIRE(scene != nullptr);
+
+        REQUIRE(scene->nodePropertyAnimations.count(777) == 1u);
+        const auto&              anims = scene->nodePropertyAnimations.at(777);
+        const PropertyAnimation *x = nullptr, *y = nullptr;
+        for (const auto& a : anims) {
+            if (a.property == "origin.x") x = &a;
+            if (a.property == "origin.y") y = &a;
+        }
+        REQUIRE(x != nullptr);
+        REQUIRE(y != nullptr);
+        // anchor "right" + maxwidth 400 moves the node 200 units right of the authored origin.
+        CHECK(ComposePropertyAnimation(*x, 0.0) == doctest::Approx(300.0f));
+        CHECK(ComposePropertyAnimation(*x, 1.0) == doctest::Approx(500.0f));
+        CHECK(ComposePropertyAnimation(*y, 0.0) == doctest::Approx(200.0f));
+    }
+
     TEST_CASE("E2E: hide-pattern hides a matching light object, "
               "leaves a non-matching light untouched") {
         LogCapture          log;
@@ -6104,6 +7148,265 @@ TEST_SUITE("WPSceneParser particle slot reuse") {
         // Control for the rope case: without it the rope check would pass for any emitter
         // that never frees a slot.
         CHECK(leavesDeadParticleBetweenLiveOnes("sprite"));
+    }
+}
+
+TEST_SUITE("WPSceneParser layers sharing a name") {
+    // Two objects with one name used to resolve to the later one: the name
+    // table was last-wins and the initial state was looked up by name, so a
+    // script's getLayer(name) drove the wrong layer with the right layer's
+    // numbers.  The first object owns the name; each later one stays
+    // reachable by id under a key derived from its name and id.
+    static std::shared_ptr<Scene> parseNamed(const std::string& objects,
+                                             const std::string& fontBytes = {}) {
+        ensureGlslangInit();
+        auto                vfs = makeAssetsVfsWith({
+            { "/effects/tint.json", kEffectFileJson },
+            { "/fonts/RobotoMono-Regular.ttf", fontBytes },
+        });
+        audio::SoundManager sm;
+        WPUserProperties    props {};
+        WPSceneParser       parser;
+        return parser.Parse("scene_duplicate_names",
+                            R"JSON({ "general": { "clearcolor": "0 0 0",
+               "orthogonalprojection": { "width": 1280, "height": 720 } },
+  "objects": [)JSON" + objects + "]}",
+                            *vfs,
+                            sm,
+                            props);
+    }
+
+    TEST_CASE("a group keeps the name over a later hidden image with the same name") {
+        auto scene = parseNamed(R"JSON(
+    { "id": 10, "name": "X", "origin": "0 0 0", "scale": "0.2 0.2 0.2",
+      "angles": "0 0 0", "visible": true },
+    { "id": 20, "name": "X", "image": "models/_plain.json",
+      "origin": "5 6 0", "scale": "0.0001 0.0001 0.0001", "angles": "0 0 0",
+      "visible": false })JSON");
+        REQUIRE(scene != nullptr);
+        REQUIRE(scene->nodeNameToId.count("X") == 1);
+        CHECK(scene->nodeNameToId.at("X") == 10);
+        const auto& st = scene->layerInitialStates.at("X");
+        CHECK(st.scale[0] == doctest::Approx(0.2f));
+        CHECK(st.visible);
+        CHECK(st.origin[0] == doctest::Approx(0.0f));
+    }
+
+    TEST_CASE("a group does not inherit the state of an earlier image with its name") {
+        auto scene = parseNamed(R"JSON(
+    { "id": 20, "name": "X", "image": "models/_plain.json",
+      "origin": "5 6 0", "scale": "3 3 1", "angles": "0 0 0", "visible": true },
+    { "id": 10, "name": "X", "origin": "7 8 0", "scale": "0.2 0.2 0.2",
+      "angles": "0 0 0", "visible": true })JSON");
+        REQUIRE(scene != nullptr);
+        CHECK(scene->nodeNameToId.at("X") == 20);
+        const std::string key = DuplicateLayerKey("X", 10);
+        REQUIRE(scene->layerInitialStates.count(key) == 1);
+        const auto& st = scene->layerInitialStates.at(key);
+        CHECK(st.scale[0] == doctest::Approx(0.2f));
+        CHECK(st.origin[0] == doctest::Approx(7.0f));
+    }
+
+    TEST_CASE("the later duplicate is registered under its own key and id") {
+        auto scene = parseNamed(R"JSON(
+    { "id": 10, "name": "X", "origin": "0 0 0", "scale": "0.2 0.2 0.2",
+      "angles": "0 0 0", "visible": true },
+    { "id": 20, "name": "X", "image": "models/_plain.json",
+      "origin": "5 6 0", "scale": "0.5 0.5 1", "angles": "0 0 0",
+      "visible": false })JSON");
+        REQUIRE(scene != nullptr);
+        const std::string key = DuplicateLayerKey("X", 20);
+        REQUIRE(scene->nodeNameToId.count(key) == 1);
+        CHECK(scene->nodeNameToId.at(key) == 20);
+        const auto& st = scene->layerInitialStates.at(key);
+        CHECK(st.scale[0] == doctest::Approx(0.5f));
+        CHECK_FALSE(st.visible);
+        CHECK(st.origin[0] == doctest::Approx(5.0f));
+    }
+
+    TEST_CASE("a uniquely named group beside an unrelated image keeps its own state") {
+        auto scene = parseNamed(R"JSON(
+    { "id": 10, "name": "G", "origin": "1 2 0", "scale": "0.5 0.5 0.5",
+      "angles": "0 0 0", "visible": true },
+    { "id": 20, "name": "T", "image": "models/_plain.json",
+      "origin": "5 6 0", "scale": "0.0001 0.0001 1", "angles": "0 0 0",
+      "visible": false })JSON");
+        REQUIRE(scene != nullptr);
+        CHECK(scene->layerInitialStates.at("G").scale[0] == doctest::Approx(0.5f));
+        CHECK(scene->layerInitialStates.at("G").visible);
+        CHECK(scene->layerInitialStates.at("T").scale[0] == doctest::Approx(0.0001f));
+        CHECK(scene->nodeNameToId.size() == 2);
+    }
+
+    TEST_CASE("a later duplicate's effects do not replace the owner's effect list") {
+        auto scene = parseNamed(R"JSON(
+    { "id": 10, "name": "X", "image": "models/_plain.json",
+      "origin": "0 0 0", "scale": "1 1 1", "angles": "0 0 0", "visible": true },
+    { "id": 20, "name": "X", "image": "models/_plain.json",
+      "origin": "5 6 0", "scale": "1 1 1", "angles": "0 0 0", "visible": true,
+      "effects": [ { "id": 11, "name": "tint", "visible": true,
+                     "file": "effects/tint.json" } ] })JSON");
+        REQUIRE(scene != nullptr);
+        CHECK(scene->layerEffectNames.count("X") == 0);
+        const std::string key = DuplicateLayerKey("X", 20);
+        REQUIRE(scene->layerEffectNames.count(key) == 1);
+        CHECK(scene->layerEffectNames.at(key) == std::vector<std::string> { "tint" });
+    }
+
+    TEST_CASE("a later duplicate's property script binds to its own key, not the owner's name") {
+        auto scene = parseNamed(R"JSON(
+    { "id": 10, "name": "X", "image": "models/_plain.json",
+      "origin": "0 0 0", "scale": "1 1 1", "angles": "0 0 0", "visible": true },
+    { "id": 20, "name": "X", "image": "models/_plain.json",
+      "origin": "5 6 0", "scale": "1 1 1", "angles": "0 0 0",
+      "visible": { "script": "export function update(v){ return v; }", "value": true } })JSON");
+        REQUIRE(scene != nullptr);
+        int seen = 0;
+        for (const auto& ps : scene->propertyScripts) {
+            if (ps.id != 20) continue;
+            ++seen;
+            CHECK(ps.layerName == DuplicateLayerKey("X", 20));
+            CHECK(scene->nodeNameToId.at(ps.layerName) == 20);
+        }
+        CHECK(seen == 1);
+    }
+
+    TEST_CASE("the owner's property script keeps the bare name") {
+        auto scene = parseNamed(R"JSON(
+    { "id": 10, "name": "X", "image": "models/_plain.json",
+      "origin": "0 0 0", "scale": "1 1 1", "angles": "0 0 0",
+      "visible": { "script": "export function update(v){ return v; }", "value": true } },
+    { "id": 20, "name": "X", "image": "models/_plain.json",
+      "origin": "5 6 0", "scale": "1 1 1", "angles": "0 0 0", "visible": true })JSON");
+        REQUIRE(scene != nullptr);
+        int seen = 0;
+        for (const auto& ps : scene->propertyScripts) {
+            if (ps.id != 10) continue;
+            ++seen;
+            CHECK(ps.layerName == "X");
+        }
+        CHECK(seen == 1);
+    }
+
+    TEST_CASE("a later hidden text layer does not take the name from a group" *
+              doctest::skip(! wallpaper::test::font_fixtures_present())) {
+        const auto fontPath =
+            wallpaper::test::test_data_root() / "fonts" / "RobotoMono-Regular.ttf";
+        std::ifstream fontIn(fontPath, std::ios::binary);
+        REQUIRE_MESSAGE(fontIn.good(), "missing font fixture " << fontPath);
+        const std::string fontBytes((std::istreambuf_iterator<char>(fontIn)),
+                                    std::istreambuf_iterator<char>());
+        auto              scene = parseNamed(R"JSON(
+    { "id": 10, "name": "X", "origin": "0 0 0", "scale": "0.2 0.2 0.2",
+      "angles": "0 0 0", "visible": true },
+    { "id": 20, "name": "X", "origin": "0 0.01 0.3", "scale": "0.0001 0.0001 0.0001",
+      "angles": "0 0 0", "size": "256 64", "font": "fonts/RobotoMono-Regular.ttf",
+      "pointsize": 32, "text": { "value": "1.000" }, "visible": false })JSON",
+                                             fontBytes);
+        REQUIRE(scene != nullptr);
+        CHECK(scene->nodeNameToId.at("X") == 10);
+        CHECK(scene->layerInitialStates.at("X").scale[0] == doctest::Approx(0.2f));
+        CHECK(scene->layerInitialStates.at("X").visible);
+        CHECK(scene->nodeNameToId.at(DuplicateLayerKey("X", 20)) == 20);
+    }
+
+    static const char* soundObj(int id, const char* name) {
+        static std::string buf[4];
+        static int         n = 0;
+        std::string&       b = buf[n++ % 4];
+        b = R"JSON({ "id": )JSON" + std::to_string(id) + R"JSON(, "name": ")JSON" + name +
+            R"JSON(", "playbackmode": "loop", "sound": ["a.ogg"],
+      "volume": { "value": 0.5, "script": "export function update(v){ return v; }" } })JSON";
+        return b.c_str();
+    }
+
+    TEST_CASE("a sound sharing an image layer's name binds its volume script to its own key") {
+        const std::string objects =
+            R"JSON({ "id": 10, "name": "X", "image": "models/_plain.json",
+      "origin": "0 0 0", "scale": "1 1 1", "angles": "0 0 0", "visible": true },
+    )JSON" + std::string(soundObj(40, "X"));
+        auto scene = parseNamed(objects);
+        REQUIRE(scene != nullptr);
+        const std::string key = DuplicateLayerKey("X", 40);
+        REQUIRE(scene->soundVolumeScripts.size() == 1);
+        CHECK(scene->soundVolumeScripts[0].layerName == key);
+        REQUIRE(scene->soundLayers.size() == 1);
+        CHECK(scene->soundLayers[0].name == key);
+        CHECK(scene->soundLayers[0].displayName == "X");
+    }
+
+    TEST_CASE("a later sound with a shared name takes a key; the first keeps the name") {
+        const std::string objects = std::string(soundObj(40, "Song")) + "," + soundObj(41, "Song");
+        auto              scene   = parseNamed(objects);
+        REQUIRE(scene != nullptr);
+        REQUIRE(scene->soundVolumeScripts.size() == 2);
+        CHECK(scene->soundVolumeScripts[0].layerName == "Song");
+        CHECK(scene->soundVolumeScripts[1].layerName == DuplicateLayerKey("Song", 41));
+        CHECK(scene->soundLayers[0].displayName.empty());
+        CHECK(scene->soundLayers[1].displayName == "Song");
+    }
+
+    TEST_CASE("a uniquely named sound keeps its bare name") {
+        auto scene = parseNamed(soundObj(40, "Song"));
+        REQUIRE(scene != nullptr);
+        REQUIRE(scene->soundVolumeScripts.size() == 1);
+        CHECK(scene->soundVolumeScripts[0].layerName == "Song");
+        CHECK(scene->soundLayers[0].displayName.empty());
+    }
+
+    TEST_CASE("a later duplicate keeps the authored name as its display name") {
+        auto scene = parseNamed(R"JSON(
+    { "id": 10, "name": "X", "origin": "0 0 0", "scale": "1 1 1",
+      "angles": "0 0 0", "visible": true },
+    { "id": 20, "name": "X", "origin": "0 0 0", "scale": "1 1 1",
+      "angles": "0 0 0", "visible": true })JSON");
+        REQUIRE(scene != nullptr);
+        CHECK(scene->layerInitialStates.at("X").displayName.empty());
+        CHECK(scene->layerInitialStates.at(DuplicateLayerKey("X", 20)).displayName == "X");
+        const auto j = nlohmann::json::parse(scene->SerializeLayerInitialStates());
+        CHECK(j.at(DuplicateLayerKey("X", 20)).at("dn") == "X");
+        CHECK_FALSE(j.at("X").contains("dn"));
+    }
+
+    TEST_CASE("a layer authored under a would-be duplicate key keeps its name") {
+        const std::string key = DuplicateLayerKey("X", 20);
+        SUBCASE("authored before the duplicate") {
+            auto scene = parseNamed(R"JSON(
+    { "id": 10, "name": "X", "origin": "0 0 0", "scale": "1 1 1", "angles": "0 0 0" },
+    { "id": 30, "name": "X#20", "origin": "0 0 0", "scale": "1 1 1", "angles": "0 0 0" },
+    { "id": 20, "name": "X", "origin": "0 0 0", "scale": "1 1 1", "angles": "0 0 0" })JSON");
+            REQUIRE(scene != nullptr);
+            CHECK(scene->nodeNameToId.at(key) == 30);
+            CHECK(scene->nodeNameToId.at("X") == 10);
+            CHECK(scene->nodeNameToId.size() == 3);
+            CHECK(scene->layerInitialStates.at(key).displayName.empty());
+        }
+        SUBCASE("authored after the duplicate") {
+            auto scene = parseNamed(R"JSON(
+    { "id": 10, "name": "X", "origin": "0 0 0", "scale": "1 1 1", "angles": "0 0 0" },
+    { "id": 20, "name": "X", "origin": "0 0 0", "scale": "1 1 1", "angles": "0 0 0" },
+    { "id": 30, "name": "X#20", "origin": "0 0 0", "scale": "1 1 1", "angles": "0 0 0" })JSON");
+            REQUIRE(scene != nullptr);
+            CHECK(scene->nodeNameToId.at(key) == 30);
+            CHECK(scene->nodeNameToId.at("X") == 10);
+            CHECK(scene->nodeNameToId.size() == 3);
+            CHECK(scene->layerInitialStates.at(key).displayName.empty());
+        }
+    }
+}
+
+TEST_SUITE("UniqueDuplicateLayerKey") {
+    TEST_CASE("an untaken key is the plain name#id") {
+        CHECK(UniqueDuplicateLayerKey("X", 20, [](const std::string&) {
+                  return false;
+              }) == "X#20");
+    }
+
+    TEST_CASE("a taken key is extended until it is free") {
+        std::unordered_set<std::string> taken { "X#20", "X#20#20" };
+        CHECK(UniqueDuplicateLayerKey("X", 20, [&](const std::string& k) {
+                  return taken.count(k) != 0;
+              }) == "X#20#20#20");
     }
 }
 

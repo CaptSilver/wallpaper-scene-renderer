@@ -1,4 +1,6 @@
 #include "WPTextRenderer.hpp"
+#include "TextLayout.hpp"
+#include "TextBoxLayout.hpp"
 #include "SystemFontFallback.hpp"
 #include "WPGlyphCoverageMessage.hpp"
 #include "Utils/Logging.h"
@@ -293,11 +295,16 @@ int getKerningDelta(FT_Face face, FT_UInt prevIdx, FT_UInt idx, bool hasKerning)
 // (U+3000..U+303F, used in Chinese/Japanese punctuation), Hiragana
 // (U+3040..U+309F), Katakana (U+30A0..U+30FF), Hangul Syllables
 // (U+AC00..U+D7AF), CJK Compatibility Ideographs (U+F900..U+FAFF), and the
-// supplementary Han plane (U+20000..U+2FFFF).  Narrow enough to skip
+// supplementary Han plane (U+20000..U+2FFFF), CJK Radicals and Kangxi
+// Radicals (U+2E80..U+2FDF), Bopomofo and Hangul Compatibility Jamo
+// (U+3100..U+31FF), and Halfwidth/Fullwidth Forms (U+FF00..U+FFEF, the
+// full-width punctuation CJK text mixes with Latin).  Narrow enough to skip
 // Cyrillic, Arabic, Devanagari (which would need their own fallback fonts).
 bool isHanCodepoint(uint32_t cp) {
-    return (cp >= 0x3000u && cp <= 0x9FFFu) || (cp >= 0xAC00u && cp <= 0xD7AFu) ||
-           (cp >= 0xF900u && cp <= 0xFAFFu) || (cp >= 0x20000u && cp <= 0x2FFFFu);
+    return (cp >= 0x2E80u && cp <= 0x2FDFu) || (cp >= 0x3100u && cp <= 0x31FFu) ||
+           (cp >= 0xFF00u && cp <= 0xFFEFu) || (cp >= 0x3000u && cp <= 0x9FFFu) ||
+           (cp >= 0xAC00u && cp <= 0xD7AFu) || (cp >= 0xF900u && cp <= 0xFAFFu) ||
+           (cp >= 0x20000u && cp <= 0x2FFFFu);
 }
 
 // Lazily-loaded CJK Han fallback face.  One static face per process; lives
@@ -561,11 +568,13 @@ bool cjkFallbackEnabled() {
 // the two disagree on (Han routed to the fallback in one, .notdef in the
 // other) drops the line off its anchor by the full difference in advances.
 struct PenGlyph {
-    const CachedGlyph* glyph;    // nullptr on FT_Load_Glyph failure
-    int                kerning;  // pen delta to apply before the glyph
-    FT_Face            face;     // primary face, or the CJK fallback
-    bool               missing;  // primary face has no glyph for this codepoint
-    bool               fellBack; // codepoint was resolved through the CJK fallback face
+    const CachedGlyph* glyph;       // nullptr on FT_Load_Glyph failure
+    int                kerning;     // pen delta to apply before the glyph
+    FT_Face            face;        // primary face, or the CJK fallback
+    bool               missing;     // primary face has no glyph for this codepoint
+    bool               fellBack;    // codepoint was resolved through the CJK fallback face
+    bool               advanceOnly; // a space the face lacks: no glyph, just advancePx
+    int                advancePx;   // pen delta of an advance-only codepoint
 };
 
 // MUST be called under s_ftLibMutex.  `prevIdx` carries kerning state across
@@ -576,8 +585,17 @@ PenGlyph advanceGlyphLocked(FT_Face face, FT_UInt pixelSize, uint32_t cp, bool h
     // Explicit glyph-index lookup.  FT_Load_Char would silently substitute
     // .notdef on a miss; FT_Get_Char_Index returns 0 so we can count the miss
     // and (optionally) route to the fallback face.
-    PenGlyph out { nullptr, 0, face, false, false };
-    FT_UInt  idx = FT_Get_Char_Index(face, cp);
+    PenGlyph out { nullptr, 0, face, false, false, false, 0 };
+    FT_UInt  idx     = FT_Get_Char_Index(face, cp);
+    double   spaceEm = 0.0;
+    if (idx == 0 && AdvanceOnlyEm(cp, spaceEm)) {
+        // Not missing: the codepoint is a gap, and the face is not at fault
+        // for having no ink for it.
+        out.advanceOnly = true;
+        out.advancePx   = static_cast<int>(std::floor(spaceEm * pixelSize + 1e-6));
+        prevIdx         = 0;
+        return out;
+    }
     if (idx == 0) {
         out.missing = true;
         // Tier-2 CJK fallback.  Only attempted for codepoints in the Han
@@ -649,6 +667,10 @@ static int MeasureLineWidth(FT_Face face, FT_UInt pixelSize, const std::string& 
         // .notdef box otherwise.
         PenGlyph g = advanceGlyphLocked(face, pixelSize, cp, hasKerning, cjkFallbackOn, prevIdx);
         pen_x += g.kerning;
+        if (g.advanceOnly) {
+            pen_x += g.advancePx;
+            continue;
+        }
         if (! g.glyph) {
             ++loadGlyphFails;
             lastLoadGlyphErr = -1; // synthetic; underlying FT error LOG_INFO'd at miss time
@@ -675,208 +697,76 @@ static int MeasureLineWidthUnkerned(FT_Face face, const std::string& line) {
     return pen_x;
 }
 
-std::shared_ptr<Image> WPTextRenderer::RenderText(const std::string& fontData, float pointsize,
-                                                  const std::string& text, i32 width, i32 height,
-                                                  const std::string& halign,
-                                                  const std::string& valign, i32 padding) {
-    // Hold the FT_Library mutex for the full body: the FT_Face created
-    // below references s_ftLib internally, and a concurrent Shutdown that
-    // freed the library while we still held the face would invalidate it
-    // mid-raster.
-    std::lock_guard<std::mutex> ftLock(s_ftLibMutex);
-    if (! s_ftLib) {
-        // Lazy init — scene parser shuts down after Parse(), but render
-        // thread needs FreeType for dynamic text re-rasterization.
-        // We're already holding s_ftLibMutex, so call FT_Init_FreeType
-        // directly instead of recursing through Init() (which would
-        // re-take the same mutex).
-        FT_Error err = FT_Init_FreeType(&s_ftLib);
-        if (err) {
-            LOG_ERROR("WPTextRenderer: FreeType lazy init failed: %d", err);
-            s_ftLib = nullptr;
-            return nullptr;
+namespace
+{
+// Zeroed RGBA8 pixels (white text, alpha = coverage) for a canvas.  The Image
+// below keeps the vector alive, so the bytes need no extra copy.
+std::shared_ptr<std::vector<uint8_t>> makeBlankBuffer(i32 width, i32 height) {
+    const usize size = static_cast<usize>(width) * static_cast<usize>(height) * 4;
+    return std::make_shared<std::vector<uint8_t>>(size, 0);
+}
+
+// Wrap a canvas buffer as the Image the texture upload takes.  The captured
+// shared_ptr keeps the bytes alive until the consumer releases them, typically
+// right after the upload stages them.
+std::shared_ptr<Image> makeRgbaImage(i32 width, i32 height,
+                                     const std::shared_ptr<std::vector<uint8_t>>& buf) {
+    auto  img_ptr        = std::make_shared<Image>();
+    auto& img            = *img_ptr;
+    img.header.width     = width;
+    img.header.height    = height;
+    img.header.mapWidth  = width;
+    img.header.mapHeight = height;
+    img.header.format    = TextureFormat::RGBA8;
+    img.header.count     = 1;
+
+    Image::Slot slot;
+    slot.width  = width;
+    slot.height = height;
+
+    ImageData mipmap;
+    mipmap.width  = width;
+    mipmap.height = height;
+    mipmap.size   = static_cast<isize>(buf->size());
+    mipmap.data   = ImageDataPtr(buf->data(), [buf](uint8_t*) {
+    });
+
+    slot.mipmaps.push_back(std::move(mipmap));
+    img.slots.push_back(std::move(slot));
+    return img_ptr;
+}
+
+// White text, alpha = glyph coverage, max-blended where glyphs overlap.
+// Pixels outside the canvas are dropped.
+void blitGlyph(std::vector<uint8_t>& buf, i32 width, i32 height, const CachedGlyph& cg, i32 bx,
+               i32 by) {
+    for (u32 row = 0; row < cg.rows; ++row) {
+        for (u32 col = 0; col < cg.width; ++col) {
+            const i32 px = bx + static_cast<i32>(col);
+            const i32 py = by + static_cast<i32>(row);
+            if (px < 0 || px >= width || py < 0 || py >= height) continue;
+
+            const uint8_t alpha = cg.pixels[static_cast<std::size_t>(row) * cg.width + col];
+            if (alpha == 0) continue;
+
+            const usize bidx =
+                (static_cast<usize>(py) * static_cast<usize>(width) + static_cast<usize>(px)) * 4;
+            buf[bidx + 0] = 255;
+            buf[bidx + 1] = 255;
+            buf[bidx + 2] = 255;
+            buf[bidx + 3] = std::max(buf[bidx + 3], alpha);
         }
     }
-    if (fontData.empty()) {
-        LOG_ERROR("WPTextRenderer: empty font data");
-        return nullptr;
-    }
-    if (width <= 0 || height <= 0) {
-        LOG_ERROR("WPTextRenderer: invalid dimensions %dx%d", width, height);
-        return nullptr;
-    }
+}
+} // namespace
 
-    // Empty text: return a fully-transparent canvas of the requested size.
-    // Scripts clearing a label (e.g. wallpaper 2866203962 playervolume
-    // cursorUp does `percentageLayer.text = ""`) rely on this to actually
-    // blank the texture — without it the old bitmap (e.g. "100%") persists.
-    if (text.empty()) {
-        usize bufSize    = static_cast<usize>(width) * static_cast<usize>(height) * 4;
-        auto  img_ptr    = std::make_shared<Image>();
-        auto& img        = *img_ptr;
-        img.header.width = img.header.mapWidth = width;
-        img.header.height = img.header.mapHeight = height;
-        img.header.format                        = TextureFormat::RGBA8;
-        img.header.count                         = 1;
-        Image::Slot slot;
-        slot.width  = width;
-        slot.height = height;
-        ImageData mipmap;
-        mipmap.width  = width;
-        mipmap.height = height;
-        mipmap.size   = static_cast<isize>(bufSize);
-        // Own the buffer via shared_ptr<vector> captured in ImageDataPtr's
-        // type-erased deleter — vector zero-initialises to RGBA=(0,0,0,0),
-        // matching the previous `new uint8_t[bufSize]()` value-init.
-        auto bufHolder = std::make_shared<std::vector<uint8_t>>(bufSize, 0);
-        mipmap.data    = ImageDataPtr(bufHolder->data(), [bufHolder](uint8_t*) {
-            // Buffer is owned by the captured shared_ptr<vector>;
-            // its destructor frees the bytes when the deleter dies.
-        });
-        slot.mipmaps.push_back(std::move(mipmap));
-        img.slots.push_back(std::move(slot));
-        return img_ptr;
-    }
-
-    // Convert pointsize from typographic points to pixels.
-    // WE authors a scene against a 3840x2160 virtual ortho — pointsize is
-    // intended to render at the native full-resolution scale, not at 96 DPI
-    // of the VIEWER.  At the 2x implied "Retina"-style DPI the glyphs end
-    // up the correct relative size for the reference look (comparing against
-    // the YouTube capture of wallpaper 2866203962's VHS Time/Date label).
-    // Net formula: points * 96/72 * 2 = points * 8/3 ≈ 2.67 × pointsize.
-    // ParseTextObj applies the same kRasterDpiScale to the texture canvas
-    // so glyphs don't clip at the edges of an authored 1× size.
-    i32 pixelSize = static_cast<i32>(pointsize * 96.0f / 72.0f * kRasterDpiScale + 0.5f);
-    if (pixelSize < 4) pixelSize = 4;
-
-    // Cached FT_Face acquisition.  Replaces per-call
-    // FT_New_Memory_Face + FT_Set_Pixel_Sizes + FT_Done_Face with an LRU
-    // lookup under s_ftLibMutex (already held).  The cache owns the face;
-    // we do NOT FT_Done_Face it here.
-    FT_Face face = acquireFaceLocked(fontData, static_cast<FT_UInt>(pixelSize));
-    if (! face) return nullptr;
-
-    i32 usableW = width - padding * 2;
-    i32 usableH = height - padding * 2;
-    if (usableW < 1) usableW = 1;
-    if (usableH < 1) usableH = 1;
-
-    // Allocate RGBA buffer (white text, alpha = coverage).  Own via a
-    // shared_ptr<vector> so the final ImageDataPtr can keep the bytes alive
-    // without an extra new[]+memcpy.  `buf` stays a reference so the existing
-    // raster body (buf[idx + n] = ...) is unchanged.  The vector is never
-    // resize()/reserve()-ed after construction; bufHolder->data() is stable
-    // for its lifetime.
-    usize bufSize   = static_cast<usize>(width) * static_cast<usize>(height) * 4;
-    auto  bufHolder = std::make_shared<std::vector<uint8_t>>(bufSize, 0);
-    auto& buf       = *bufHolder;
-
-    i32 ascender  = static_cast<i32>(face->size->metrics.ascender >> 6);
-    i32 descender = static_cast<i32>(face->size->metrics.descender >> 6); // negative
-    i32 lineH     = ascender - descender;
-
-    auto lines  = SplitLines(text);
-    i32  totalH = lineH * static_cast<i32>(lines.size());
-
-    // Vertical start position (baseline of first line)
-    i32 startY;
-    if (valign == "top") {
-        startY = padding + ascender;
-    } else if (valign == "bottom") {
-        startY = height - padding - totalH + ascender;
-    } else { // center
-        startY = padding + (usableH - totalH) / 2 + ascender;
-    }
-
-    // Kerning is queried once per call (cheap — single FT_HAS_KERNING flag
-    // bit).  Both MeasureLineWidth and the raster loop honour the same
-    // hasKerning verdict so alignment stays in sync.
-    const bool hasKerning             = FT_HAS_KERNING(face);
-    int        notdefGlyphsThisCall   = 0; // no glyph in any face; .notdef drawn
-    int        fallbackGlyphsThisCall = 0; // resolved through the CJK fallback face
-    int        loadGlyphFailsThisCall = 0;
-    FT_Error   lastLoadGlyphErr       = 0;
-    const bool cjkFallbackOn          = cjkFallbackEnabled();
-
-    for (usize li = 0; li < lines.size(); ++li) {
-        const auto& line = lines[li];
-        if (line.empty()) continue;
-
-        i32 lineWidth = MeasureLineWidth(face,
-                                         static_cast<FT_UInt>(pixelSize),
-                                         line,
-                                         cjkFallbackOn,
-                                         loadGlyphFailsThisCall,
-                                         lastLoadGlyphErr);
-
-        // Horizontal offset
-        i32 startX;
-        if (halign == "left") {
-            startX = padding;
-        } else if (halign == "right") {
-            startX = padding + usableW - lineWidth;
-        } else { // center
-            startX = padding + (usableW - lineWidth) / 2;
-        }
-
-        i32 baselineY = startY + static_cast<i32>(li) * lineH;
-        i32 pen_x     = startX;
-        // Track previous glyph index for FT_Get_Kerning.  Reset per line —
-        // kerning across a newline is not a thing.
-        FT_UInt prevIdx = 0;
-
-        const char* p   = line.data();
-        const char* end = p + line.size();
-        while (p < end) {
-            uint32_t cp = WPTextRenderer::DecodeUtf8(p, end);
-            if (cp == 0) break;
-            // Same resolution MeasureLineWidth ran, so the pen lands where
-            // the alignment maths assumed it would.
-            PenGlyph g = advanceGlyphLocked(
-                face, static_cast<FT_UInt>(pixelSize), cp, hasKerning, cjkFallbackOn, prevIdx);
-            if (g.missing) {
-                if (g.fellBack)
-                    ++fallbackGlyphsThisCall;
-                else
-                    ++notdefGlyphsThisCall;
-            }
-            pen_x += g.kerning;
-            // nullptr means a pathological FT_Load_Glyph failure (corrupt
-            // glyf, OOM); the rate-limited LOG_ERROR fires after the loop.
-            const CachedGlyph* cg = g.glyph;
-            if (! cg) {
-                ++loadGlyphFailsThisCall;
-                lastLoadGlyphErr = -1;
-                continue;
-            }
-
-            i32 bx = pen_x + cg->bitmap_left;
-            i32 by = baselineY - cg->bitmap_top;
-
-            for (u32 row = 0; row < cg->rows; ++row) {
-                for (u32 col = 0; col < cg->width; ++col) {
-                    i32 px = bx + static_cast<i32>(col);
-                    i32 py = by + static_cast<i32>(row);
-                    if (px < 0 || px >= width || py < 0 || py >= height) continue;
-
-                    uint8_t alpha = cg->pixels[static_cast<std::size_t>(row) * cg->width + col];
-                    if (alpha == 0) continue;
-
-                    usize bidx = (static_cast<usize>(py) * static_cast<usize>(width) +
-                                  static_cast<usize>(px)) *
-                                 4;
-                    // White text, alpha = glyph coverage (max blend for overlapping glyphs)
-                    buf[bidx + 0] = 255;
-                    buf[bidx + 1] = 255;
-                    buf[bidx + 2] = 255;
-                    buf[bidx + 3] = std::max(buf[bidx + 3], alpha);
-                }
-            }
-            pen_x += cg->advance_x_pixels;
-        }
-    }
-
+namespace
+{
+// Rate-limited reports of glyphs the face could not give.  Called once per
+// raster with that call's counts.
+void logGlyphIssues(int notdefGlyphsThisCall, int fallbackGlyphsThisCall,
+                    int loadGlyphFailsThisCall, FT_Error lastLoadGlyphErr,
+                    const std::string& text) {
     // Rate-limited glyph-coverage log.  ~once per 32 calls that hit a
     // codepoint the primary face lacked.  Acceptable journal density for a
     // clock wallpaper that ticks through missing CJK glyphs at 1Hz (~one
@@ -915,40 +805,217 @@ std::shared_ptr<Image> WPTextRenderer::RenderText(const std::string& fontData, f
                       text.c_str());
         }
     }
+}
+} // namespace
+
+std::shared_ptr<Image> WPTextRenderer::RenderText(const std::string& fontData, float pointsize,
+                                                  const std::string& text, i32 width, i32 height,
+                                                  const std::string& halign,
+                                                  const std::string& valign, i32 padding,
+                                                  const TextLimits& limits) {
+    // Hold the FT_Library mutex for the full body: the FT_Face created
+    // below references s_ftLib internally, and a concurrent Shutdown that
+    // freed the library while we still held the face would invalidate it
+    // mid-raster.
+    std::lock_guard<std::mutex> ftLock(s_ftLibMutex);
+    if (! s_ftLib) {
+        // Lazy init — scene parser shuts down after Parse(), but render
+        // thread needs FreeType for dynamic text re-rasterization.
+        // We're already holding s_ftLibMutex, so call FT_Init_FreeType
+        // directly instead of recursing through Init() (which would
+        // re-take the same mutex).
+        FT_Error err = FT_Init_FreeType(&s_ftLib);
+        if (err) {
+            LOG_ERROR("WPTextRenderer: FreeType lazy init failed: %d", err);
+            s_ftLib = nullptr;
+            return nullptr;
+        }
+    }
+    if (fontData.empty()) {
+        LOG_ERROR("WPTextRenderer: empty font data");
+        return nullptr;
+    }
+    if (width <= 0 || height <= 0) {
+        LOG_ERROR("WPTextRenderer: invalid dimensions %dx%d", width, height);
+        return nullptr;
+    }
+
+    // Empty text: return a fully-transparent canvas of the requested size.
+    // Scripts clearing a label (e.g. wallpaper 2866203962 playervolume
+    // cursorUp does `percentageLayer.text = ""`) rely on this to actually
+    // blank the texture — without it the old bitmap (e.g. "100%") persists.
+    if (text.empty()) return makeRgbaImage(width, height, makeBlankBuffer(width, height));
+
+    // Convert pointsize from typographic points to pixels.
+    // WE authors a scene against a 3840x2160 virtual ortho — pointsize is
+    // intended to render at the native full-resolution scale, not at 96 DPI
+    // of the VIEWER.  At the 2x implied "Retina"-style DPI the glyphs end
+    // up the correct relative size for the reference look (comparing against
+    // the YouTube capture of wallpaper 2866203962's VHS Time/Date label).
+    // Net formula: points * 96/72 * 2 = points * 8/3 ≈ 2.67 × pointsize.
+    // No text layer draws through here any more (see RenderTextBox).
+    i32 pixelSize = static_cast<i32>(pointsize * 96.0f / 72.0f * kRasterDpiScale + 0.5f);
+    if (pixelSize < 4) pixelSize = 4;
+
+    // Cached FT_Face acquisition.  Replaces per-call
+    // FT_New_Memory_Face + FT_Set_Pixel_Sizes + FT_Done_Face with an LRU
+    // lookup under s_ftLibMutex (already held).  The cache owns the face;
+    // we do NOT FT_Done_Face it here.
+    FT_Face face = acquireFaceLocked(fontData, static_cast<FT_UInt>(pixelSize));
+    if (! face) return nullptr;
+
+    i32 usableW = width - padding * 2;
+    i32 usableH = height - padding * 2;
+    if (usableW < 1) usableW = 1;
+    if (usableH < 1) usableH = 1;
+
+    // Allocate RGBA buffer (white text, alpha = coverage).  Own via a
+    // shared_ptr<vector> so the final ImageDataPtr can keep the bytes alive
+    // without an extra new[]+memcpy.  `buf` stays a reference so the existing
+    // raster body (buf[idx + n] = ...) is unchanged.  The vector is never
+    // resize()/reserve()-ed after construction; bufHolder->data() is stable
+    // for its lifetime.
+    auto  bufHolder = makeBlankBuffer(width, height);
+    auto& buf       = *bufHolder;
+
+    i32 ascender  = static_cast<i32>(face->size->metrics.ascender >> 6);
+    i32 descender = static_cast<i32>(face->size->metrics.descender >> 6); // negative
+    i32 lineH     = ascender - descender;
+
+    // Unlimited text keeps the plain '\n' split; limits go through the
+    // measuring layout so rows fit the wrap width and the row cap.  The
+    // layout's measuring has its own failure counters: the raster loop below
+    // reports glyph failures once per call and must not count them twice.
+    const i32                wrapW = TextCanvasWrapWidth(limits, width, padding);
+    std::vector<std::string> lines;
+    if (wrapW == 0 && limits.maxRows == 0) {
+        lines = SplitLines(text);
+    } else {
+        const bool cjkOn        = cjkFallbackEnabled();
+        int        measureFails = 0;
+        FT_Error   measureErr   = 0;
+        lines                   = LayoutTextLines(
+            text, wrapW, limits.maxRows, limits.useEllipsis, [&](const std::string& s) {
+                return MeasureLineWidth(
+                    face, static_cast<FT_UInt>(pixelSize), s, cjkOn, measureFails, measureErr);
+            });
+        // Width and row limits are inferred from authored scenes; when a
+        // layer wraps or cuts wrongly, these are the numbers to check.
+        LOG_INFO("text layout: limitWidth=%d maxWidth=%.1f wrapW=%d maxRows=%d ellipsis=%d "
+                 "canvas=%dx%d padding=%d rows=%zu text='%.40s'",
+                 limits.limitWidth ? 1 : 0,
+                 static_cast<double>(limits.maxWidth),
+                 wrapW,
+                 limits.maxRows,
+                 limits.useEllipsis ? 1 : 0,
+                 width,
+                 height,
+                 padding,
+                 lines.size(),
+                 text.c_str());
+    }
+    i32 totalH = lineH * static_cast<i32>(lines.size());
+
+    // Vertical start position (baseline of first line)
+    i32 startY;
+    if (valign == "top") {
+        startY = padding + ascender;
+    } else if (valign == "bottom") {
+        startY = height - padding - totalH + ascender;
+    } else { // center
+        startY = padding + (usableH - totalH) / 2 + ascender;
+    }
+
+    // Kerning is queried once per call (cheap — single FT_HAS_KERNING flag
+    // bit).  Both MeasureLineWidth and the raster loop honour the same
+    // hasKerning verdict so alignment stays in sync.
+    const bool hasKerning             = FT_HAS_KERNING(face);
+    int        notdefGlyphsThisCall   = 0; // no glyph in any face; .notdef drawn
+    int        fallbackGlyphsThisCall = 0; // resolved through the CJK fallback face
+    int        loadGlyphFailsThisCall = 0;
+    FT_Error   lastLoadGlyphErr       = 0;
+    const bool cjkFallbackOn          = cjkFallbackEnabled();
+
+    for (usize li = 0; li < lines.size(); ++li) {
+        const auto& line = lines[li];
+        if (line.empty()) continue;
+
+        i32 lineWidth = MeasureLineWidth(face,
+                                         static_cast<FT_UInt>(pixelSize),
+                                         line,
+                                         cjkFallbackOn,
+                                         loadGlyphFailsThisCall,
+                                         lastLoadGlyphErr);
+        if (wrapW > 0 || limits.maxRows > 0)
+            LOG_INFO("text layout row %zu: measured=%d wrapW=%d pixelSize=%d '%.40s'",
+                     li,
+                     lineWidth,
+                     wrapW,
+                     pixelSize,
+                     line.c_str());
+
+        // Horizontal offset
+        i32 startX;
+        if (halign == "left") {
+            startX = padding;
+        } else if (halign == "right") {
+            startX = padding + usableW - lineWidth;
+        } else { // center
+            startX = padding + (usableW - lineWidth) / 2;
+        }
+
+        i32 baselineY = startY + static_cast<i32>(li) * lineH;
+        i32 pen_x     = startX;
+        // Track previous glyph index for FT_Get_Kerning.  Reset per line —
+        // kerning across a newline is not a thing.
+        FT_UInt prevIdx = 0;
+
+        const char* p   = line.data();
+        const char* end = p + line.size();
+        while (p < end) {
+            uint32_t cp = WPTextRenderer::DecodeUtf8(p, end);
+            if (cp == 0) break;
+            // Same resolution MeasureLineWidth ran, so the pen lands where
+            // the alignment maths assumed it would.
+            PenGlyph g = advanceGlyphLocked(
+                face, static_cast<FT_UInt>(pixelSize), cp, hasKerning, cjkFallbackOn, prevIdx);
+            if (g.missing) {
+                if (g.fellBack)
+                    ++fallbackGlyphsThisCall;
+                else
+                    ++notdefGlyphsThisCall;
+            }
+            pen_x += g.kerning;
+            if (g.advanceOnly) {
+                pen_x += g.advancePx;
+                continue;
+            }
+            // nullptr means a pathological FT_Load_Glyph failure (corrupt
+            // glyf, OOM); the rate-limited LOG_ERROR fires after the loop.
+            const CachedGlyph* cg = g.glyph;
+            if (! cg) {
+                ++loadGlyphFailsThisCall;
+                lastLoadGlyphErr = -1;
+                continue;
+            }
+
+            i32 bx = pen_x + cg->bitmap_left;
+            i32 by = baselineY - cg->bitmap_top;
+
+            blitGlyph(buf, width, height, *cg, bx, by);
+            pen_x += cg->advance_x_pixels;
+        }
+    }
+
+    logGlyphIssues(notdefGlyphsThisCall,
+                   fallbackGlyphsThisCall,
+                   loadGlyphFailsThisCall,
+                   lastLoadGlyphErr,
+                   text);
 
     // NB: no FT_Done_Face — face is owned by the LRU cache; Shutdown purges.
 
-    // Build Image
-    auto  img_ptr        = std::make_shared<Image>();
-    auto& img            = *img_ptr;
-    img.header.width     = width;
-    img.header.height    = height;
-    img.header.mapWidth  = width;
-    img.header.mapHeight = height;
-    img.header.format    = TextureFormat::RGBA8;
-    img.header.count     = 1;
-
-    Image::Slot slot;
-    slot.width  = width;
-    slot.height = height;
-
-    ImageData mipmap;
-    mipmap.width  = width;
-    mipmap.height = height;
-    mipmap.size   = static_cast<isize>(bufSize);
-
-    // Hand the existing shared_ptr<vector>'s buffer to ImageDataPtr.  The
-    // captured shared_ptr keeps the vector (and the bytes) alive until the
-    // consumer releases the ImageDataPtr — typically right after ReuploadTex
-    // (TextureCache.cpp) stages the bytes into a Vulkan staging buffer.
-    // Replaces a `new uint8_t[bufSize]` + full-bitmap memcpy that the
-    // delete[]-deleter pattern previously required.
-    mipmap.data = ImageDataPtr(bufHolder->data(), [bufHolder](uint8_t*) {
-        // Buffer is owned by the captured shared_ptr<vector>.
-    });
-
-    slot.mipmaps.push_back(std::move(mipmap));
-    img.slots.push_back(std::move(slot));
+    auto img_ptr = makeRgbaImage(width, height, bufHolder);
 
     LOG_DEBUG("WPTextRenderer: rasterized %dx%d, %zu lines, pointsize=%.0f, text=\"%s\"",
               width,
@@ -988,6 +1055,207 @@ std::shared_ptr<Image> WPTextRenderer::RenderText(const std::string& fontData, f
     }
 
     return img_ptr;
+}
+
+namespace
+{
+// Init FreeType if the scene parser has already shut it down.  MUST be called
+// under s_ftLibMutex.
+bool ensureFtLibLocked() {
+    if (s_ftLib) return true;
+    const FT_Error err = FT_Init_FreeType(&s_ftLib);
+    if (err) {
+        LOG_ERROR("WPTextRenderer: FreeType lazy init failed: %d", err);
+        s_ftLib = nullptr;
+        return false;
+    }
+    return true;
+}
+
+// Pixel size the face is set to for a given em: the em rounded to a pixel.
+FT_UInt facePixelSize(double emUnits, double pxPerUnit) {
+    return static_cast<FT_UInt>(std::max<long>(4, std::lround(emUnits * pxPerUnit)));
+}
+
+// The layout's width for one codepoint, in layer units.  A codepoint the
+// primary face lacks but the CJK fallback face has is as wide as the glyph
+// the raster will draw; anything else is the unhinted advance of the primary
+// face (a .notdef box when it has none).  MUST be called under s_ftLibMutex.
+i32 layoutAdvanceLocked(FT_Face face, FT_UInt pixelSize, uint32_t cp, double emUnits,
+                        double pxPerUnit, bool cjkFallbackOn) {
+    if (cjkFallbackOn && FT_Get_Char_Index(face, cp) == 0) {
+        FT_UInt        prev = 0;
+        const PenGlyph g    = advanceGlyphLocked(face, pixelSize, cp, false, true, prev);
+        if (g.fellBack && g.glyph)
+            return static_cast<i32>(std::floor(g.glyph->advance_x_pixels / pxPerUnit + 1e-6));
+    }
+    return TextGlyphAdvance(face, cp, emUnits);
+}
+
+// A row's width in layer units, advances cached per codepoint for the call.
+class RowMeasure {
+public:
+    RowMeasure(FT_Face face, FT_UInt pixelSize, double emUnits, double pxPerUnit, bool cjkOn)
+        : m_face(face),
+          m_pixelSize(pixelSize),
+          m_em(emUnits),
+          m_pxPerUnit(pxPerUnit),
+          m_cjk(cjkOn) {}
+
+    i32 advance(uint32_t cp) {
+        auto it = m_cache.find(cp);
+        if (it != m_cache.end()) return it->second;
+        const i32 a = layoutAdvanceLocked(m_face, m_pixelSize, cp, m_em, m_pxPerUnit, m_cjk);
+        m_cache.emplace(cp, a);
+        return a;
+    }
+
+    i32 width(const std::string& row) {
+        const char* p   = row.data();
+        const char* end = p + row.size();
+        i32         w   = 0;
+        while (p < end) w += advance(WPTextRenderer::DecodeUtf8(p, end));
+        return w;
+    }
+
+private:
+    FT_Face                           m_face;
+    FT_UInt                           m_pixelSize;
+    double                            m_em;
+    double                            m_pxPerUnit;
+    bool                              m_cjk;
+    std::unordered_map<uint32_t, i32> m_cache;
+};
+
+TextBoxLayout layoutBoxLocked(RowMeasure& measure, FT_Face face, double emUnits,
+                              const std::string& text, const TextLimits& limits) {
+    return LayoutTextBoxWith(text, limits, TextRowPitch(face, emUnits), [&](const std::string& s) {
+        return measure.width(s);
+    });
+}
+} // namespace
+
+TextBoxExtent WPTextRenderer::MeasureTextBox(const std::string& fontData, float pointsize,
+                                             double unitsPerPoint, const std::string& text,
+                                             const TextLimits& limits) {
+    std::lock_guard<std::mutex> ftLock(s_ftLibMutex);
+    if (fontData.empty() || ! ensureFtLibLocked()) return {};
+
+    const double  em        = TextEmUnits(pointsize, unitsPerPoint);
+    const FT_UInt pixelSize = facePixelSize(em, 1.0);
+    FT_Face       face      = acquireFaceLocked(fontData, pixelSize);
+    if (! face) return {};
+
+    const bool cjkOn = cjkFallbackEnabled();
+    RowMeasure measure(face, pixelSize, em, 1.0, cjkOn);
+    const auto layout = layoutBoxLocked(measure, face, em, text, limits);
+    return { layout.contentWidth, layout.contentHeight, layout.rowPitch };
+}
+
+std::shared_ptr<Image> WPTextRenderer::RenderTextBox(const std::string& fontData, float pointsize,
+                                                     double unitsPerPoint, const std::string& text,
+                                                     const TextCanvasPlan& plan,
+                                                     const std::string&    halign,
+                                                     const std::string&    valign,
+                                                     const TextLimits& limits, TextBoxFit* fit) {
+    // Held for the whole body for the reason RenderText explains.
+    std::lock_guard<std::mutex> ftLock(s_ftLibMutex);
+    if (! ensureFtLibLocked()) return nullptr;
+    if (fontData.empty()) {
+        LOG_ERROR("WPTextRenderer: empty font data");
+        return nullptr;
+    }
+    if (plan.texW <= 0 || plan.texH <= 0) {
+        LOG_ERROR("WPTextRenderer: invalid dimensions %dx%d", plan.texW, plan.texH);
+        return nullptr;
+    }
+    if (fit) *fit = {};
+
+    const double  em        = TextEmUnits(pointsize, unitsPerPoint);
+    const double  r         = plan.pxPerUnit;
+    const FT_UInt pixelSize = facePixelSize(em, r);
+    FT_Face       face      = acquireFaceLocked(fontData, pixelSize);
+    if (! face) return nullptr;
+
+    auto bufHolder = makeBlankBuffer(plan.texW, plan.texH);
+    // Empty text clears the canvas: a script blanking a label relies on it.
+    if (text.empty()) return makeRgbaImage(plan.texW, plan.texH, bufHolder);
+
+    const bool cjkOn = cjkFallbackEnabled();
+    RowMeasure measure(face, pixelSize, em, r, cjkOn);
+    const auto layout = layoutBoxLocked(measure, face, em, text, limits);
+    if (fit) {
+        fit->neededW  = layout.contentWidth;
+        fit->neededH  = layout.contentHeight;
+        fit->overflow = ! TextFitsCanvas(plan, layout.contentWidth, layout.contentHeight);
+    }
+
+    const i32    rows    = static_cast<i32>(layout.rows.size());
+    const double pitchPx = layout.rowPitch * r;
+    const i32    ascent  = static_cast<i32>(face->size->metrics.ascender >> 6);
+    const double usableW = std::max<i32>(1, plan.texW - 2 * plan.marginXPx);
+    const double usableH = std::max<i32>(1, plan.texH - 2 * plan.marginYPx);
+    const double totalH  = pitchPx * rows;
+    double       top;
+    if (valign == "top")
+        top = plan.marginYPx;
+    else if (valign == "bottom")
+        top = plan.texH - plan.marginYPx - totalH;
+    else
+        top = plan.marginYPx + (usableH - totalH) / 2.0;
+
+    int      notdefGlyphs   = 0;
+    int      fallbackGlyphs = 0;
+    int      loadFails      = 0;
+    FT_Error lastLoadErr    = 0;
+    for (i32 li = 0; li < rows; ++li) {
+        const std::string& row = layout.rows[static_cast<usize>(li)];
+        if (row.empty()) continue;
+
+        const double rowPx = measure.width(row) * r;
+        double       pen;
+        if (halign == "left")
+            pen = plan.marginXPx;
+        else if (halign == "right")
+            pen = plan.marginXPx + usableW - rowPx;
+        else
+            pen = plan.marginXPx + (usableW - rowPx) / 2.0;
+        const i32 baseline = static_cast<i32>(std::lround(top + li * pitchPx)) + ascent;
+
+        const char* p       = row.data();
+        const char* end     = p + row.size();
+        FT_UInt     prevIdx = 0;
+        while (p < end) {
+            const uint32_t cp = WPTextRenderer::DecodeUtf8(p, end);
+            if (cp == 0) break;
+            const PenGlyph g = advanceGlyphLocked(face, pixelSize, cp, false, cjkOn, prevIdx);
+            if (g.missing) {
+                if (g.fellBack)
+                    ++fallbackGlyphs;
+                else
+                    ++notdefGlyphs;
+            }
+            if (g.advanceOnly) {
+                // Nothing to draw; the layout's width below moves the pen.
+            } else if (g.glyph) {
+                blitGlyph(*bufHolder,
+                          plan.texW,
+                          plan.texH,
+                          *g.glyph,
+                          static_cast<i32>(std::lround(pen)) + g.glyph->bitmap_left,
+                          baseline - g.glyph->bitmap_top);
+            } else {
+                ++loadFails;
+                lastLoadErr = -1;
+            }
+            // The layout's width, not the hinted bitmap's: the canvas was
+            // planned from it.
+            pen += measure.advance(cp) * r;
+        }
+    }
+    logGlyphIssues(notdefGlyphs, fallbackGlyphs, loadFails, lastLoadErr, text);
+
+    return makeRgbaImage(plan.texW, plan.texH, bufHolder);
 }
 
 // -------- test-only accessors --------

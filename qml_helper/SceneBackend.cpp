@@ -132,7 +132,25 @@ namespace
 // Drop a scene reference off the calling thread; see BackgroundReleaser.hpp
 // for why ~TextureNode must not run a scene's teardown itself.
 void ReleaseSceneInBackground(sp_scene_t&& scene) {
-    static wek::qml_helper::BackgroundReleaser<wallpaper::SceneWallpaper> releaser("wek:reaper");
+    using Releaser = wek::qml_helper::BackgroundReleaser<wallpaper::SceneWallpaper>;
+    static Releaser releaser([] {
+        Releaser::Options o;
+        o.threadName = "wek:reaper";
+        // A scene waiting its turn would otherwise keep its frame timer, audio
+        // and video decoders running.  pause() only posts a looper message, so
+        // it is safe on the scenegraph render thread.
+        o.onSoleOwner = [](wallpaper::SceneWallpaper& s) {
+            s.pause();
+        };
+        const long long overdueSecs =
+            std::chrono::duration_cast<std::chrono::seconds>(o.teardownTimeout).count();
+        o.onOverdue = [overdueSecs] {
+            LOG_ERROR("scene teardown still running after %lld s; releasing later scenes "
+                      "without waiting for it",
+                      overdueSecs);
+        };
+        return o;
+    }());
     releaser.release(std::move(scene));
 }
 } // namespace
@@ -486,6 +504,11 @@ SceneObject::~SceneObject() {
     // switching): the same cooperative abort as the screen-removal path, so
     // the old load stops competing with the new one for the looper threads.
     if (m_scene) m_scene->abortLoad();
+    // m_dispatch holds the raw scene pointer; drop it before the reference.
+    // When the node is already gone this is the last owner, and the teardown
+    // belongs on the reaper rather than on the GUI thread.
+    m_dispatch.reset();
+    ReleaseSceneInBackground(std::move(m_scene));
     _Q_INFO("Destroy sceneobject");
 }
 
@@ -1094,7 +1117,14 @@ void SceneObject::dispatchMediaTexture(bool hasThumbnail, const QImage& image,
     if (hasThumbnail && ! image.isNull() && currentSlot)
         newImg = BuildResizedSystemImage(
             image, *currentSlot, std::string(wallpaper::WE_MEDIA_THUMBNAIL));
-    auto uploads = m_media_crossfade.apply(newImg, currentSlot, previousSlot);
+    // A Previous slot registered at a different size than Current (different
+    // fallback textures) needs the art resized for it; the crossfade has no Qt.
+    std::shared_ptr<wallpaper::Image> newImgForPrevious;
+    if (newImg && previousSlot &&
+        (previousSlot->width != currentSlot->width || previousSlot->height != currentSlot->height))
+        newImgForPrevious = BuildResizedSystemImage(
+            image, *previousSlot, std::string(wallpaper::WE_MEDIA_PREVIOUS_THUMBNAIL));
+    auto uploads = m_media_crossfade.apply(newImg, currentSlot, previousSlot, newImgForPrevious);
     LOG_INFO("dispatchMediaTexture: hasThumbnail=%d newImg=%d uploads=%zu",
              (int)hasThumbnail,
              (int)(bool)newImg,
@@ -1396,6 +1426,11 @@ void SceneObject::videoPlay(const QString& layerName) {
     if (it == m_nodeNameToId.end()) return;
     m_scene->videoPlay(it->second);
 }
+void SceneObject::effectAnimCommand(int layerId, int effectIdx, const QString& uniform,
+                                    const QString& cmd) {
+    if (m_dispatch)
+        m_dispatch->effectAnimCommand(layerId, effectIdx, uniform.toStdString(), cmd.toStdString());
+}
 void SceneObject::videoPause(const QString& layerName) {
     if (! m_scene) return;
     auto it = m_nodeNameToId.find(layerName.toStdString());
@@ -1485,6 +1520,21 @@ QJSValue SceneObject::getLayerSpriteInfo(const QString& layerName) const {
     obj.setProperty("duration", (double)snap.duration);
     obj.setProperty("isManualPin", snap.isManualPin);
     return obj;
+}
+
+// thisLayer.size bridge for text layers — [w, h] of the box the layer's text
+// currently lays out to, in layer units.  undefined for anything else, which
+// leaves the JS side on the saved size.
+QJSValue SceneObject::getLayerTextBox(const QString& layerName) const {
+    if (! m_scene || ! m_jsEngine) return QJSValue();
+    auto it = m_nodeNameToId.find(layerName.toStdString());
+    if (it == m_nodeNameToId.end()) return QJSValue();
+    int32_t w = 0, h = 0;
+    if (! m_scene->getLayerTextBox(it->second, w, h)) return QJSValue();
+    QJSValue arr = m_jsEngine->newArray(2);
+    arr.setProperty(0, w);
+    arr.setProperty(1, h);
+    return arr;
 }
 
 // thisLayer.getBoneIndex(name) bridge — resolves the named MDAT attachment
@@ -1934,10 +1984,9 @@ static void stripESModuleSyntax(QString& src) {
     src.replace(
         QRegularExpression("^\\s*['\"]use strict['\"];?\\s*", QRegularExpression::MultilineOption),
         "");
-    // Strip import statements
-    src.replace(QRegularExpression("^\\s*import\\s+.*?from\\s+['\"].*?['\"];?\\s*$",
-                                   QRegularExpression::MultilineOption),
-                "");
+    // Rewrite import declarations to bindings of the module globals.  Not
+    // line-anchored: obfuscated single-line sources carry the import mid-line.
+    wek::qml_helper::normalizeEsImports(src);
     // Strip 'export default ' before function/class/expression
     src.replace(QRegularExpression("\\bexport\\s+default\\s+"), "");
     // Strip 'export' before declarations
@@ -2498,6 +2547,16 @@ static const char kMediaHandlerReturnFieldsJs[] =
     "           mediaThumbnailChanged: _mtbc, mediaTimelineChanged: _mtlc,\n"
     "           mediaStatusChanged: _mstc";
 
+// Compile failures used to reach only the wekde.scene Qt category, which the
+// journal and sweep logs never capture, so a script that failed to compile
+// vanished without a trace.  `detail` is an optional preformatted suffix.
+static void logScriptCompileError(const char* kind, int32_t id, const QString& detail,
+                                  const QJSValue& result) {
+    const QString what = result.isError() ? result.toString() : QStringLiteral("no result");
+    LOG_ERROR(
+        "%s script compile error id=%d%s: %s", kind, id, qPrintable(detail), qPrintable(what));
+}
+
 // Text-property script IIFE wrapper.  Used both by setupTextScripts()'s real
 // compile loop and by seedTextScriptFromSourceForTesting(), so a test and
 // production can never drift apart on what a text script's `exports` surface
@@ -2522,6 +2581,12 @@ static QString buildTextScriptWrapperJs(const QString& propsInit, const QString&
                    "              (typeof applyUserProperties === 'function' ? applyUserProperties "
                    ": null);\n"
                    "%3"
+                   // A text script may exist only for applyUserProperties or the
+                   // media handlers (it switches fonts, say) and leave the text
+                   // itself to the authored value; a no-op update keeps those
+                   // handlers wired without touching the text.
+                   "  if (!_upd && (_aup || _mpbc || _mprc || _mtbc || _mtlc || _mstc))\n"
+                   "    _upd = function() {};\n"
                    "  if (!_upd) return null;\n"
                    "  return { update: _upd, init: _init, applyUserProperties: _aup,\n"
                    "           %4 };\n"
@@ -2777,6 +2842,43 @@ static QString buildPropertyScriptWrapperJs(const QString& propsInit, const QStr
         .arg(propsInit, body);
 }
 
+QJSValue SceneObject::makeShaderValueThisObject(const QJSValue& thisLayerProxy, int32_t id,
+                                                int32_t effectIdx, const std::string& uniformName) {
+    // The Proxy forwards everything to the layer except getAnimation(): a
+    // layer animation is addressed by name, while a script on a keyframed
+    // constant calls it bare to restart that constant's own fade.  The
+    // controller talks to the bridge directly; the layer proxy's own command
+    // queue only drains into named layer animations.
+    QJSValue factory = m_jsEngine->evaluate(QStringLiteral(
+        "(function(layer, id, eff, uni) {\n"
+        "  var playing = false, ctrl = null;\n"
+        "  function send(c) { __sceneBridge.effectAnimCommand(id, eff, uni, c); }\n"
+        "  function getAnimation(name) {\n"
+        "    if (name !== undefined && name !== null && name !== '' && name !== uni)\n"
+        "      return (layer && typeof layer.getAnimation === 'function')\n"
+        "        ? layer.getAnimation(name) : null;\n"
+        "    if (!ctrl) ctrl = {\n"
+        "      play:  function() { playing = true;  send('play'); },\n"
+        "      pause: function() { playing = false; send('pause'); },\n"
+        "      stop:  function() { playing = false; send('stop'); },\n"
+        "      isPlaying: function() { return playing; }\n"
+        "    };\n"
+        "    return ctrl;\n"
+        "  }\n"
+        "  return new Proxy(layer, { get: function(t, k, r) {\n"
+        "    return k === 'getAnimation' ? getAnimation : Reflect.get(t, k); } });\n"
+        "})"));
+    QJSValue obj     = factory.call({ thisLayerProxy,
+                                      QJSValue(id),
+                                      QJSValue(effectIdx),
+                                      QJSValue(QString::fromStdString(uniformName)) });
+    if (obj.isError()) {
+        LOG_INFO("shader-value thisObject build failed id=%d: %s", id, qPrintable(obj.toString()));
+        return thisLayerProxy;
+    }
+    return obj;
+}
+
 QJSValue SceneObject::resolvePropertyScriptThisObject(const QJSValue& thisLayerProxy,
                                                       int32_t         effectIndex,
                                                       int32_t         animationLayerIndex) {
@@ -2935,6 +3037,7 @@ void SceneObject::setupTextScripts() {
 
         QJSValue result = m_jsEngine->evaluate(wrapped);
         if (result.isError()) {
+            logScriptCompileError("Color", csi.id, QString(), result);
             qCWarning(wekdeScene,
                       "Color script error for id=%d: %s",
                       csi.id,
@@ -3031,6 +3134,12 @@ void SceneObject::setupTextScripts() {
 
         QJSValue result = m_jsEngine->evaluate(wrapped);
         if (result.isError() || result.isNull() || result.isUndefined()) {
+            logScriptCompileError("Shader-value",
+                                  svi.id,
+                                  QStringLiteral(" effect=%1 uniform=%2")
+                                      .arg(svi.effectIdx)
+                                      .arg(QString::fromStdString(svi.uniformName)),
+                                  result);
             qCWarning(wekdeScene,
                       "Shader-value script compile error id=%d effect=%d uniform=%s: %s",
                       svi.id,
@@ -3041,13 +3150,15 @@ void SceneObject::setupTextScripts() {
         }
 
         ShaderValueScriptState state;
-        state.id                       = svi.id;
-        state.effectIdx                = svi.effectIdx;
-        state.uniformName              = svi.uniformName;
-        state.layerName                = layerName;
-        state.updateFn                 = result.property("update");
-        state.thisLayerProxy           = m_jsEngine->globalObject().property("thisLayer");
-        state.thisObjectProxy          = state.thisLayerProxy;
+        state.id             = svi.id;
+        state.effectIdx      = svi.effectIdx;
+        state.builtEffectIdx = svi.builtEffectIdx;
+        state.uniformName    = svi.uniformName;
+        state.layerName      = layerName;
+        state.updateFn       = result.property("update");
+        state.thisLayerProxy = m_jsEngine->globalObject().property("thisLayer");
+        state.thisObjectProxy =
+            makeShaderValueThisObject(state.thisLayerProxy, svi.id, svi.effectIdx, svi.uniformName);
         state.cursorEnterFn            = result.property("cursorEnter");
         state.cursorLeaveFn            = result.property("cursorLeave");
         state.cursorUpFn               = result.property("cursorUp");
@@ -3458,18 +3569,23 @@ void SceneObject::setupTextScripts() {
             // — smallest-area selection depends on these values matching what
             // hitTestLayerProxy sees at click time.  Run once at load.
             for (size_t i = 0; i < m_cursorTargets.size(); i++) {
-                auto&    t   = m_cursorTargets[i];
-                QJSValue st  = t.thisLayerProxy.property("_state");
-                double   ox  = st.property("origin").property("x").toNumber();
-                double   oy  = st.property("origin").property("y").toNumber();
-                double   sw  = st.property("size").property("x").toNumber();
-                double   sh  = st.property("size").property("y").toNumber();
-                double   sx  = st.property("scale").property("x").toNumber();
-                double   sy  = st.property("scale").property("y").toNumber();
-                double   pdx = st.property("parallaxDepth").property("x").toNumber();
-                double   pdy = st.property("parallaxDepth").property("y").toNumber();
+                auto&    t     = m_cursorTargets[i];
+                QJSValue st    = t.thisLayerProxy.property("_state");
+                double   ox    = st.property("origin").property("x").toNumber();
+                double   oy    = st.property("origin").property("y").toNumber();
+                double   sw    = st.property("size").property("x").toNumber();
+                double   sh    = st.property("size").property("y").toNumber();
+                double   sx    = st.property("scale").property("x").toNumber();
+                double   sy    = st.property("scale").property("y").toNumber();
+                double   pdx   = st.property("parallaxDepth").property("x").toNumber();
+                double   pdy   = st.property("parallaxDepth").property("y").toNumber();
+                double   anchX = st.property("anchor").property("x").toNumber();
+                double   anchY = st.property("anchor").property("y").toNumber();
+                double   wax   = st.property("worldAnchor").property("x").toNumber();
+                double   way   = st.property("worldAnchor").property("y").toNumber();
                 LOG_INFO("  cursor[%zu] '%s': origin=(%.1f,%.1f) size=%.0fx%.0f "
-                         "scale=(%.3f,%.3f) parallax=(%.2f,%.2f) handlers=%s%s%s%s%s%s",
+                         "scale=(%.3f,%.3f) parallax=(%.2f,%.2f) anchor=(%.1f,%.1f) "
+                         "worldAnchor=(%.1f,%.1f) handlers=%s%s%s%s%s%s",
                          i,
                          t.layerName.c_str(),
                          ox,
@@ -3480,6 +3596,10 @@ void SceneObject::setupTextScripts() {
                          sy,
                          pdx,
                          pdy,
+                         anchX,
+                         anchY,
+                         wax,
+                         way,
                          t.clickFn.isCallable() ? "click " : "",
                          t.downFn.isCallable() ? "down " : "",
                          t.upFn.isCallable() ? "up " : "",
@@ -3641,8 +3761,15 @@ void SceneObject::setupTextScripts() {
         // for what the wrapper itself extracts.
         QString wrapped = buildTextScriptWrapperJs(propsInit, scriptSrc);
 
+        // Same binding the colour and shader-value loops make: without it
+        // `thisLayer` is whichever layer the previous loop left behind.
+        m_globalObj.setProperty(
+            "thisLayer",
+            m_jsEngine->evaluate(QString("thisScene.getLayerByID(%1) || _nullProxy").arg(tsi.id)));
+
         QJSValue result = m_jsEngine->evaluate(wrapped);
         if (result.isError()) {
+            logScriptCompileError("Text", tsi.id, QString(), result);
             qCWarning(wekdeScene,
                       "Text script error for id=%d: %s",
                       tsi.id,
@@ -4492,29 +4619,8 @@ void SceneObject::buildLayerProxyStates() {
             "  }\n"
             "};\n");
 
-        m_jsEngine->evaluate(
-            idToName + nameToId +
-            "thisScene.getLayerByID = function(id) {\n"
-            "  var name = _layerIdToName[id];\n"
-            "  return name ? thisScene.getLayer(name) : null;\n"
-            "};\n"
-            "thisScene.getLayerCount = function() {\n"
-            "  return Object.keys(_layerInitStates).length;\n"
-            "};\n"
-            // Override the earlier stub (which read a
-            // never-set _index) with a real id lookup.
-            // Accepts either a name string or a layer
-            // proxy (Blue Archive 2764537029 visualizer
-            // calls `getLayerIndex(thisLayer)` with the
-            // proxy directly).
-            "thisScene.getLayerIndex = function(arg) {\n"
-            "  var key = arg;\n"
-            "  if (arg && typeof arg === 'object' && typeof arg.name === 'string')\n"
-            "    key = arg.name;\n"
-            "  if (typeof key !== 'string') return -1;\n"
-            "  var id = _layerNameToId[key];\n"
-            "  return (typeof id === 'number') ? id : -1;\n"
-            "};\n");
+        m_jsEngine->evaluate(idToName + nameToId +
+                             QString::fromLatin1(wek::qml_helper::kLayerIdLookupJs));
     }
 }
 
@@ -4542,11 +4648,17 @@ void SceneObject::buildSoundStates() {
                 QString nameEsc =
                     wek::qml_helper::escapeForJsSingleQuoted(QString::fromStdString(sl.name));
                 if (i > 0) statesJson += ",\n";
-                statesJson += QString("  '%1': { idx: %2, vol: %3, silent: %4 }")
+                const QString dn = sl.displayName.empty()
+                                       ? QString()
+                                       : QString(", dn: '%1'")
+                                             .arg(wek::qml_helper::escapeForJsSingleQuoted(
+                                                 QString::fromStdString(sl.displayName)));
+                statesJson += QString("  '%1': { idx: %2, vol: %3, silent: %4%5 }")
                                   .arg(nameEsc)
                                   .arg(i)
                                   .arg(sl.initialVolume, 0, 'f', 3)
-                                  .arg(sl.startsilent ? "true" : "false");
+                                  .arg(sl.startsilent ? "true" : "false")
+                                  .arg(dn);
             }
             statesJson += "\n}";
 
@@ -4557,120 +4669,128 @@ void SceneObject::buildSoundStates() {
 
             // Sound layer proxy factory with dirty tracking and command queue
             m_jsEngine->evaluate(
-                "var _soundLayerCache = {};\n"
-                "function _makeSoundLayerProxy(name) {\n"
-                "  var info = _soundLayerStates[name];\n"
-                "  if (!info) return null;\n"
-                "  var _s = { name: name, volume: info.vol, _dirty: {}, _cmds: [] };\n"
-                "  var p = {};\n"
-                "  Object.defineProperty(p, 'name', { get: function(){return _s.name;}, "
-                "enumerable:true });\n"
-                "  Object.defineProperty(p, 'volume', {\n"
-                "    get: function(){ return _s.volume; },\n"
-                "    set: function(v){ _s.volume = v; _s._dirty.volume = true; },\n"
-                "    enumerable: true\n"
-                "  });\n"
-                // Update _soundPlayingStates synchronously on play/pause/stop
-                // so subsequent isPlaying() reads within the same tick are
-                // consistent.  C++ drains the _cmds queue AFTER the script
-                // pass, AND the stream state can take one more render tick
-                // to reflect the command, so without this shadow a
-                // wallpaper script that pauses and then reads isPlaying()
-                // would see stale "still playing" and act on it (on
-                // 2866203962 playerplay.origin.update's anyPlaying() uses
-                // the reading to side-effect playStatus=true, which
-                // triggers skip() when C++ finally reports paused).
-                //
-                // `_soundPlayingStatesDirty[name] = true` blocks the next
-                // C++ refresh from overwriting our shadow until C++
-                // actually matches the intended state.
-                "  p.play = function(){ _s._cmds.push('play');\n"
-                "    if (!engine._soundPlayingStates) engine._soundPlayingStates = {};\n"
-                "    if (!engine._soundPlayingStatesDirty) engine._soundPlayingStatesDirty = {};\n"
-                "    engine._soundPlayingStates[name] = true;\n"
-                "    engine._soundPlayingStatesDirty[name] = true; };\n"
-                "  p.stop = function(){ _s._cmds.push('stop');\n"
-                "    if (!engine._soundPlayingStates) engine._soundPlayingStates = {};\n"
-                "    if (!engine._soundPlayingStatesDirty) engine._soundPlayingStatesDirty = {};\n"
-                "    engine._soundPlayingStates[name] = false;\n"
-                "    engine._soundPlayingStatesDirty[name] = true; };\n"
-                "  p.pause = function(){ _s._cmds.push('pause');\n"
-                "    if (!engine._soundPlayingStates) engine._soundPlayingStates = {};\n"
-                "    if (!engine._soundPlayingStatesDirty) engine._soundPlayingStatesDirty = {};\n"
-                "    engine._soundPlayingStates[name] = false;\n"
-                "    engine._soundPlayingStatesDirty[name] = true; };\n"
-                "  p.isPlaying = function(){\n"
-                "    return !!(engine._soundPlayingStates && engine._soundPlayingStates[name]);\n"
-                "  };\n"
-                "  // No-op stubs for properties that only apply to image layers\n"
-                "  Object.defineProperty(p, 'origin', { get: function(){return {x:0,y:0,z:0};}, "
-                "set: function(){}, enumerable:true });\n"
-                "  Object.defineProperty(p, 'scale', { get: function(){return {x:1,y:1,z:1};}, "
-                "set: function(){}, enumerable:true });\n"
-                "  Object.defineProperty(p, 'angles', { get: function(){return {x:0,y:0,z:0};}, "
-                "set: function(){}, enumerable:true });\n"
-                "  Object.defineProperty(p, 'visible', { get: function(){return true;}, set: "
-                "function(){}, enumerable:true });\n"
-                "  Object.defineProperty(p, 'alpha', { get: function(){return 1;}, set: "
-                "function(){}, enumerable:true });\n"
-                "  p.getTextureAnimation = function(){\n"
-                "    return { rate: 0, frameCount: 1, _frame: 0,\n"
-                "      getFrame: function(){ return this._frame; },\n"
-                "      setFrame: function(f){ this._frame = f; },\n"
-                "      play: function(){ this.rate = 1; },\n"
-                "      pause: function(){ this.rate = 0; },\n"
-                "      stop: function(){ this.rate = 0; this._frame = 0; },\n"
-                "      isPlaying: function(){ return this.rate > 0; }\n"
-                "    };\n"
-                "  };\n"
-                "  // Sound-layer proxy getVideoTexture: same functional shape as image\n"
-                "  // proxies — scripts that probe any layer type should get a usable\n"
-                "  // object rather than undefined.  Bridge returns 0/no-op when the\n"
-                "  // sound layer has no associated video (typical case).\n"
-                "  p.getVideoTexture = function() {\n"
-                "    var name = _s.name;\n"
-                "    var _rate = 1.0;\n"
-                "    var o = {\n"
-                "      getCurrentTime: function(){ return __sceneBridge.videoGetCurrentTime(name); "
-                "},\n"
-                "      setCurrentTime: function(t){ __sceneBridge.videoSetCurrentTime(name, +t || "
-                "0); },\n"
-                "      isPlaying: function(){ return !!__sceneBridge.videoIsPlaying(name); },\n"
-                "      play:  function(){ __sceneBridge.videoPlay(name); },\n"
-                "      pause: function(){ __sceneBridge.videoPause(name); },\n"
-                "      stop:  function(){ __sceneBridge.videoStop(name); }\n"
-                "    };\n"
-                "    Object.defineProperty(o, 'duration', {\n"
-                "      get: function(){ return __sceneBridge.videoGetDuration(name); }, "
-                "enumerable:true });\n"
-                "    Object.defineProperty(o, 'rate', {\n"
-                "      get: function(){ return _rate; },\n"
-                "      set: function(v){ _rate = +v || 1.0; __sceneBridge.videoSetRate(name, "
-                "_rate); },\n"
-                "      enumerable:true });\n"
-                "    return o;\n"
-                "  };\n"
-                "  // Volume animation controller (getAnimation returns same interface as WE)\n"
-                "  if (!_s._animCtrl) _s._animCtrl = {};\n"
-                "  p.getAnimation = function(animName) {\n"
-                "    if (_s._animCtrl[animName]) return _s._animCtrl[animName];\n"
-                "    var ctrl = { _playing: false, _name: animName,\n"
-                "      play:  function(){ this._playing = true;  _s._cmds.push('anim_play:'  + "
-                "animName); },\n"
-                "      pause: function(){ this._playing = false; _s._cmds.push('anim_pause:' + "
-                "animName); },\n"
-                "      stop:  function(){ this._playing = false; _s._cmds.push('anim_stop:'  + "
-                "animName); },\n"
-                "      isPlaying: function(){ return this._playing; }\n"
-                "    };\n"
-                "    _s._animCtrl[animName] = ctrl;\n"
-                "    return ctrl;\n"
-                "  };\n"
-                "  p._state = _s;\n"
-                // Sound-layer hierarchy stubs — no transform, methods no-op.
-                "  _installSoundHierarchyStubs(p);\n"
-                "  return p;\n"
-                "}\n");
+                QString("var _soundLayerCache = {};\n"
+                        "function _makeSoundLayerProxy(name) {\n"
+                        "  var info = _soundLayerStates[name];\n"
+                        "  if (!info) return null;\n"
+                        "  var _s = { name: name, volume: info.vol, _dirty: {}, _cmds: [] };\n"
+                        "  var p = {};\n") +
+                QString::fromLatin1(wek::qml_helper::kSoundProxyNameJs) +
+                QString(
+                    "  Object.defineProperty(p, 'volume', {\n"
+                    "    get: function(){ return _s.volume; },\n"
+                    "    set: function(v){ _s.volume = v; _s._dirty.volume = true; },\n"
+                    "    enumerable: true\n"
+                    "  });\n"
+                    // Update _soundPlayingStates synchronously on play/pause/stop
+                    // so subsequent isPlaying() reads within the same tick are
+                    // consistent.  C++ drains the _cmds queue AFTER the script
+                    // pass, AND the stream state can take one more render tick
+                    // to reflect the command, so without this shadow a
+                    // wallpaper script that pauses and then reads isPlaying()
+                    // would see stale "still playing" and act on it (on
+                    // 2866203962 playerplay.origin.update's anyPlaying() uses
+                    // the reading to side-effect playStatus=true, which
+                    // triggers skip() when C++ finally reports paused).
+                    //
+                    // `_soundPlayingStatesDirty[name] = true` blocks the next
+                    // C++ refresh from overwriting our shadow until C++
+                    // actually matches the intended state.
+                    "  p.play = function(){ _s._cmds.push('play');\n"
+                    "    if (!engine._soundPlayingStates) engine._soundPlayingStates = {};\n"
+                    "    if (!engine._soundPlayingStatesDirty) engine._soundPlayingStatesDirty = "
+                    "{};\n"
+                    "    engine._soundPlayingStates[name] = true;\n"
+                    "    engine._soundPlayingStatesDirty[name] = true; };\n"
+                    "  p.stop = function(){ _s._cmds.push('stop');\n"
+                    "    if (!engine._soundPlayingStates) engine._soundPlayingStates = {};\n"
+                    "    if (!engine._soundPlayingStatesDirty) engine._soundPlayingStatesDirty = "
+                    "{};\n"
+                    "    engine._soundPlayingStates[name] = false;\n"
+                    "    engine._soundPlayingStatesDirty[name] = true; };\n"
+                    "  p.pause = function(){ _s._cmds.push('pause');\n"
+                    "    if (!engine._soundPlayingStates) engine._soundPlayingStates = {};\n"
+                    "    if (!engine._soundPlayingStatesDirty) engine._soundPlayingStatesDirty = "
+                    "{};\n"
+                    "    engine._soundPlayingStates[name] = false;\n"
+                    "    engine._soundPlayingStatesDirty[name] = true; };\n"
+                    "  p.isPlaying = function(){\n"
+                    "    return !!(engine._soundPlayingStates && "
+                    "engine._soundPlayingStates[name]);\n"
+                    "  };\n"
+                    "  // No-op stubs for properties that only apply to image layers\n"
+                    "  Object.defineProperty(p, 'origin', { get: function(){return "
+                    "{x:0,y:0,z:0};}, "
+                    "set: function(){}, enumerable:true });\n"
+                    "  Object.defineProperty(p, 'scale', { get: function(){return {x:1,y:1,z:1};}, "
+                    "set: function(){}, enumerable:true });\n"
+                    "  Object.defineProperty(p, 'angles', { get: function(){return "
+                    "{x:0,y:0,z:0};}, "
+                    "set: function(){}, enumerable:true });\n"
+                    "  Object.defineProperty(p, 'visible', { get: function(){return true;}, set: "
+                    "function(){}, enumerable:true });\n"
+                    "  Object.defineProperty(p, 'alpha', { get: function(){return 1;}, set: "
+                    "function(){}, enumerable:true });\n"
+                    "  p.getTextureAnimation = function(){\n"
+                    "    return { rate: 0, frameCount: 1, _frame: 0,\n"
+                    "      getFrame: function(){ return this._frame; },\n"
+                    "      setFrame: function(f){ this._frame = f; },\n"
+                    "      play: function(){ this.rate = 1; },\n"
+                    "      pause: function(){ this.rate = 0; },\n"
+                    "      stop: function(){ this.rate = 0; this._frame = 0; },\n"
+                    "      isPlaying: function(){ return this.rate > 0; }\n"
+                    "    };\n"
+                    "  };\n"
+                    "  // Sound-layer proxy getVideoTexture: same functional shape as image\n"
+                    "  // proxies — scripts that probe any layer type should get a usable\n"
+                    "  // object rather than undefined.  Bridge returns 0/no-op when the\n"
+                    "  // sound layer has no associated video (typical case).\n"
+                    "  p.getVideoTexture = function() {\n"
+                    "    var name = _s.name;\n"
+                    "    var _rate = 1.0;\n"
+                    "    var o = {\n"
+                    "      getCurrentTime: function(){ return "
+                    "__sceneBridge.videoGetCurrentTime(name); "
+                    "},\n"
+                    "      setCurrentTime: function(t){ __sceneBridge.videoSetCurrentTime(name, +t "
+                    "|| "
+                    "0); },\n"
+                    "      isPlaying: function(){ return !!__sceneBridge.videoIsPlaying(name); },\n"
+                    "      play:  function(){ __sceneBridge.videoPlay(name); },\n"
+                    "      pause: function(){ __sceneBridge.videoPause(name); },\n"
+                    "      stop:  function(){ __sceneBridge.videoStop(name); }\n"
+                    "    };\n"
+                    "    Object.defineProperty(o, 'duration', {\n"
+                    "      get: function(){ return __sceneBridge.videoGetDuration(name); }, "
+                    "enumerable:true });\n"
+                    "    Object.defineProperty(o, 'rate', {\n"
+                    "      get: function(){ return _rate; },\n"
+                    "      set: function(v){ _rate = +v || 1.0; __sceneBridge.videoSetRate(name, "
+                    "_rate); },\n"
+                    "      enumerable:true });\n"
+                    "    return o;\n"
+                    "  };\n"
+                    "  // Volume animation controller (getAnimation returns same interface as WE)\n"
+                    "  if (!_s._animCtrl) _s._animCtrl = {};\n"
+                    "  p.getAnimation = function(animName) {\n"
+                    "    if (_s._animCtrl[animName]) return _s._animCtrl[animName];\n"
+                    "    var ctrl = { _playing: false, _name: animName,\n"
+                    "      play:  function(){ this._playing = true;  _s._cmds.push('anim_play:'  + "
+                    "animName); },\n"
+                    "      pause: function(){ this._playing = false; _s._cmds.push('anim_pause:' + "
+                    "animName); },\n"
+                    "      stop:  function(){ this._playing = false; _s._cmds.push('anim_stop:'  + "
+                    "animName); },\n"
+                    "      isPlaying: function(){ return this._playing; }\n"
+                    "    };\n"
+                    "    _s._animCtrl[animName] = ctrl;\n"
+                    "    return ctrl;\n"
+                    "  };\n"
+                    "  p._state = _s;\n"
+                    // Sound-layer hierarchy stubs — no transform, methods no-op.
+                    "  _installSoundHierarchyStubs(p);\n"
+                    "  return p;\n"
+                    "}\n"));
 
             // Patch thisScene.getLayer to check sound layers too.  Shared
             // verbatim with scenescript_tests via kSoundLayerGetLayerPatchJs.
@@ -5131,8 +5251,9 @@ void SceneObject::evaluateColorScripts() {
             if (std::abs(floats[i] - state.cachedValue[i]) > 0.0001f) changed = true;
         if (! changed) continue;
         state.cachedValue = floats;
+        if (state.builtEffectIdx < 0) continue; // the effect never built: nothing to write
         m_dispatch->updateEffectMaterialValue(
-            state.id, state.effectIdx, state.uniformName, std::move(floats));
+            state.id, state.builtEffectIdx, state.uniformName, std::move(floats));
     }
 
     // A3-T2 back-off: color + shader-value share one latch (same method/timer).
@@ -6390,26 +6511,38 @@ void SceneObject::seedColorScriptForTesting(int32_t id, const std::string& jsSou
 
 void SceneObject::seedShaderValueScriptForTesting(int32_t id, int32_t effectIdx,
                                                   const std::string& uniformName, int argShape,
-                                                  const std::string& jsSource) {
+                                                  const std::string&     jsSource,
+                                                  std::optional<int32_t> builtEffectIdx) {
     bootstrapScriptEngineForTesting();
 
     ShaderValueScriptState state;
-    state.id          = id;
-    state.effectIdx   = effectIdx;
-    state.uniformName = uniformName;
-    state.argShape    = argShape;
-    state.updateFn    = m_jsEngine->evaluate(QString::fromStdString(jsSource));
+    state.id             = id;
+    state.effectIdx      = effectIdx;
+    state.builtEffectIdx = builtEffectIdx.value_or(effectIdx);
+    state.uniformName    = uniformName;
+    state.argShape       = argShape;
+    state.updateFn       = m_jsEngine->evaluate(QString::fromStdString(jsSource));
     m_shaderValueScriptStates.push_back(std::move(state));
 }
 
-void SceneObject::seedTextScriptFromSourceForTesting(int32_t id, const std::string& jsSource) {
+void SceneObject::seedTextScriptFromSourceForTesting(int32_t id, const std::string& jsSource,
+                                                     const std::string& layerName) {
     bootstrapScriptEngineForTesting();
-    // Unnamed-object stand-in, matching setupTextScripts' own fallback for a
-    // script with no layer to bind (see its "Unnamed scripted object" comment).
-    m_globalObj.setProperty("thisLayer", m_jsEngine->newObject());
+    if (layerName.empty()) {
+        // Unnamed-object stand-in, matching setupTextScripts' own fallback for a
+        // script with no layer to bind (see its "Unnamed scripted object" comment).
+        m_globalObj.setProperty("thisLayer", m_jsEngine->newObject());
+    } else {
+        bootstrapLayerProxyForTesting(id, layerName, {}); // leaves it in thisLayer
+    }
 
-    QJSValue result =
-        m_jsEngine->evaluate(buildTextScriptWrapperJs(QString(), QString::fromStdString(jsSource)));
+    QString body = QString::fromStdString(jsSource);
+    stripESModuleSyntax(body);
+    QJSValue result = m_jsEngine->evaluate(buildTextScriptWrapperJs(QString(), body));
+    if (result.isError() || result.isNull() || result.isUndefined()) {
+        if (result.isError()) logScriptCompileError("Text", id, QString(), result);
+        return;
+    }
 
     TextScriptState state;
     state.id                       = id;
@@ -6420,6 +6553,11 @@ void SceneObject::seedTextScriptFromSourceForTesting(int32_t id, const std::stri
     state.mediaThumbnailChangedFn  = result.property("mediaThumbnailChanged");
     state.mediaTimelineChangedFn   = result.property("mediaTimelineChanged");
     state.mediaStatusChangedFn     = result.property("mediaStatusChanged");
+    // Mirror setupTextScripts: hand applyUserProperties the full bag once after compile.
+    if (state.applyUserPropertiesFn.isCallable()) {
+        QJSValue props = m_jsEngine->globalObject().property("engine").property("userProperties");
+        state.applyUserPropertiesFn.call({ props });
+    }
     m_textScriptStates.push_back(std::move(state));
 }
 
@@ -6427,8 +6565,13 @@ void SceneObject::seedColorScriptFromSourceForTesting(int32_t id, const std::str
     bootstrapScriptEngineForTesting();
     m_globalObj.setProperty("thisLayer", m_jsEngine->newObject());
 
-    QJSValue result = m_jsEngine->evaluate(
-        buildColorScriptWrapperJs(QString(), QString::fromStdString(jsSource)));
+    QString body = QString::fromStdString(jsSource);
+    stripESModuleSyntax(body);
+    QJSValue result = m_jsEngine->evaluate(buildColorScriptWrapperJs(QString(), body));
+    if (result.isError()) {
+        logScriptCompileError("Color", id, QString(), result);
+        return;
+    }
 
     ColorScriptState state;
     state.id                       = id;
@@ -6451,19 +6594,34 @@ void SceneObject::seedShaderValueScriptFromSourceForTesting(int32_t id, int32_t 
                                                             int                argShape,
                                                             const std::string& jsSource) {
     bootstrapScriptEngineForTesting();
-    m_globalObj.setProperty("thisLayer", m_jsEngine->newObject());
+    // Keep a layer proxy a test already bound; only fall back to an inert stand-in.
+    if (! m_globalObj.property("thisLayer").isObject())
+        m_globalObj.setProperty("thisLayer", m_jsEngine->newObject());
 
-    QJSValue result = m_jsEngine->evaluate(buildShaderValueScriptWrapperJs(
-        QString(), QString::fromStdString(jsSource), QStringLiteral("undefined")));
+    QString body = QString::fromStdString(jsSource);
+    stripESModuleSyntax(body);
+    QJSValue result = m_jsEngine->evaluate(
+        buildShaderValueScriptWrapperJs(QString(), body, QStringLiteral("undefined")));
+    if (result.isError() || result.isNull() || result.isUndefined()) {
+        logScriptCompileError("Shader-value",
+                              id,
+                              QStringLiteral(" effect=%1 uniform=%2")
+                                  .arg(effectIdx)
+                                  .arg(QString::fromStdString(uniformName)),
+                              result);
+        return;
+    }
 
     ShaderValueScriptState state;
-    state.id                       = id;
-    state.effectIdx                = effectIdx;
-    state.uniformName              = uniformName;
-    state.argShape                 = argShape;
-    state.updateFn                 = result.property("update");
-    state.thisLayerProxy           = m_jsEngine->globalObject().property("thisLayer");
-    state.thisObjectProxy          = state.thisLayerProxy;
+    state.id             = id;
+    state.effectIdx      = effectIdx;
+    state.builtEffectIdx = effectIdx;
+    state.uniformName    = uniformName;
+    state.argShape       = argShape;
+    state.updateFn       = result.property("update");
+    state.thisLayerProxy = m_jsEngine->globalObject().property("thisLayer");
+    state.thisObjectProxy =
+        makeShaderValueThisObject(state.thisLayerProxy, id, effectIdx, uniformName);
     state.mediaPlaybackChangedFn   = result.property("mediaPlaybackChanged");
     state.mediaPropertiesChangedFn = result.property("mediaPropertiesChanged");
     state.mediaThumbnailChangedFn  = result.property("mediaThumbnailChanged");
@@ -6667,6 +6825,10 @@ QJSValue SceneScriptBridge::getLayerWorldTransform(const QString& layerName) con
     return m_owner ? m_owner->getLayerWorldTransform(layerName) : QJSValue();
 }
 
+QJSValue SceneScriptBridge::getLayerTextBox(const QString& layerName) const {
+    return m_owner ? m_owner->getLayerTextBox(layerName) : QJSValue();
+}
+
 int SceneScriptBridge::getBoneIndex(const QString& layerName, const QString& boneName) const {
     return m_owner ? m_owner->getBoneIndex(layerName, boneName) : 0;
 }
@@ -6709,6 +6871,11 @@ double SceneScriptBridge::videoGetDuration(const QString& layerName) const {
 
 bool SceneScriptBridge::videoIsPlaying(const QString& layerName) const {
     return m_owner ? m_owner->videoIsPlaying(layerName) : false;
+}
+
+void SceneScriptBridge::effectAnimCommand(int layerId, int effectIdx, const QString& uniform,
+                                          const QString& cmd) {
+    if (m_owner) m_owner->effectAnimCommand(layerId, effectIdx, uniform, cmd);
 }
 
 void SceneScriptBridge::videoPlay(const QString& layerName) {

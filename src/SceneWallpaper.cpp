@@ -8,6 +8,7 @@
 #include "Looper/Looper.hpp"
 
 #include "Timer/FrameTimer.hpp"
+#include "Timer/FrameTimerResume.hpp"
 #include "Utils/FpsCounter.h"
 #include "WPJson.hpp"
 #include "AttachmentLinkOrder.hpp"
@@ -48,10 +49,13 @@
 
 #include "RenderGraph/RenderGraph.hpp"
 
+#include "VulkanRender/RecoveryBackoff.hpp"
 #include "VulkanRender/SceneToRenderGraph.hpp"
 #include "VulkanRender/VolumetricChain.hpp"
 #include "VulkanRender/VulkanRender.hpp"
 #include "WPTextRenderer.hpp"
+#include "TextLayerRaster.hpp"
+#include "TextPointsizePost.hpp"
 #include "WPPuppet.hpp" // for getLayerBoneIndex attachment lookup
 
 #include "WPUserProperties.hpp"
@@ -410,7 +414,9 @@ private:
     mutable std::mutex   m_scene_init_mutex;
     std::string          m_scene_init_json;
     mutable std::mutex   m_user_props_mutex;
-    WPUserProperties     m_user_props_resolved; // for runtime re-resolution
+    // Last pointsize posted per bound text layer; touched only on the main looper.
+    std::unordered_map<i32, float> m_posted_pointsize;
+    WPUserProperties               m_user_props_resolved; // for runtime re-resolution
 
 private:
     std::shared_ptr<looper::Looper> m_main_loop;
@@ -552,6 +558,14 @@ public:
         auto                        it = scene->nodeSpriteSnapshot.find(nodeId);
         if (it == scene->nodeSpriteSnapshot.end()) return {};
         return it->second;
+    }
+
+    // SceneScript thisLayer.size for a text layer: the box its current text lays
+    // out to, mirrored into Scene under a mutex when the render thread settles
+    // each re-raster.  False for a layer that is not text.
+    bool getLayerTextBox(i32 nodeId, i32& w, i32& h) const {
+        auto scene = m_scene.load();
+        return scene && scene->GetTextLayerBox(nodeId, w, h);
     }
 
     // SceneScript thisLayer.getBoneIndex(name) — resolves a named MDAT
@@ -781,8 +795,9 @@ private:
     }
     MHANDLER_CMD(DRAW) {
         WEK_PROFILE_SCOPE("RenderHandler::DRAW");
-        // If device was lost, attempt recovery
-        if (m_render->deviceLost()) {
+        // Recover on a reported loss, or when an earlier rebuild failed to
+        // init (the fresh renderer reports no loss of its own).
+        if (m_render->deviceLost() || m_recovery_backoff.pending()) {
             recoverFromDeviceLost();
             return;
         }
@@ -943,19 +958,10 @@ private:
                         // Re-rasterize if text, pointsize, or style changed
                         if (tl.currentText == newText && ! tl.pointsizeDirty && ! tl.textStyleDirty)
                             break;
-                        auto img = WPTextRenderer::RenderText(tl.fontData,
-                                                              tl.pointsize,
-                                                              newText,
-                                                              tl.texWidth,
-                                                              tl.texHeight,
-                                                              tl.halign,
-                                                              tl.valign,
-                                                              tl.padding);
-                        if (img) {
-                            img->key = tl.textureKey;
-                            retry    = ! commitTextUpload(
-                                tl, &newText, m_render->reuploadTexture(tl.textureKey, *img));
-                        }
+                        auto raster = RasterizeTextLayerGrowing(tl, newText);
+                        if (raster.image)
+                            retry = ! commitTextUpload(
+                                tl, &newText, UploadTextLayerRaster(*scene, tl, raster, *m_render));
                         break;
                     }
                     if (retry)
@@ -979,21 +985,12 @@ private:
                         tl.pointsizeDirty = false;
                         continue;
                     }
-                    auto img = WPTextRenderer::RenderText(tl.fontData,
-                                                          tl.pointsize,
-                                                          tl.currentText,
-                                                          tl.texWidth,
-                                                          tl.texHeight,
-                                                          tl.halign,
-                                                          tl.valign,
-                                                          tl.padding);
-                    if (img) {
-                        img->key = tl.textureKey;
-                        // Flags stay set on a refused upload so the next frame
-                        // re-renders instead of forgetting the change.
+                    auto raster = RasterizeTextLayerGrowing(tl, tl.currentText);
+                    // Flags stay set on a refused upload so the next frame
+                    // re-renders instead of forgetting the change.
+                    if (raster.image)
                         commitTextUpload(
-                            tl, nullptr, m_render->reuploadTexture(tl.textureKey, *img));
-                    }
+                            tl, nullptr, UploadTextLayerRaster(*scene, tl, raster, *m_render));
                 }
                 // The text map is drained entry-by-entry above (a refused
                 // upload keeps its entry for the next frame); the pointsize and
@@ -1001,6 +998,9 @@ private:
                 // dirty flags carry any retry.
                 m_pending_pointsize_updates.clear();
                 m_pending_text_style_updates.clear();
+                // Cards rewritten by canvas growth above go up together.
+                if (! m_render->flushMeshUploads())
+                    LOG_ERROR("text canvas growth: card vertices could not be uploaded");
             });
 
             // Process video texture frame updates — only decode visible videos
@@ -1628,8 +1628,8 @@ private:
 
             // Check for device lost after draw
             if (m_render->deviceLost()) {
-                LOG_ERROR(
-                    "VK_ERROR_DEVICE_LOST detected during drawFrame, will recover next frame");
+                LOG_ERROR("%s detected during drawFrame, will recover next frame",
+                          deviceLostCause());
                 frame_timer.FrameEnd();
                 return;
             }
@@ -1725,6 +1725,7 @@ private:
             // scripts (Miku 3363252053 s13: `1000 / (Date.now() - last)`)
             // measure the real render rate.
             m_frame_idx.fetch_add(1, std::memory_order_release);
+            m_recovery_backoff.frameDrawn();
         }
         frame_timer.FrameEnd();
     }
@@ -1936,10 +1937,16 @@ private:
             m_render->destroy();
             m_render = std::make_unique<vulkan::VulkanRender>();
             if (! m_render->init(m_init_info)) {
-                LOG_ERROR("Failed to reinitialize Vulkan for HDR toggle");
+                LOG_ERROR("Failed to reinitialize Vulkan for HDR toggle, retrying after backoff");
+                // Hand the retry to the device-recovery path, with its first
+                // attempt already counted so it is throttled too.
+                m_recovery_backoff.recoveryStarted(vulkan::RecoveryBackoff::Clock::now());
+                m_recovery_backoff.rebuildFailed();
+                RunUnlessStopped(frame_timer, m_stopped);
                 return;
             }
-            frame_timer.Run();
+            m_recovery_backoff.rebuildSucceeded();
+            RunUnlessStopped(frame_timer, m_stopped);
             main_handler.sendCmdLoadScene();
         }
     }
@@ -2037,6 +2044,9 @@ public:
     void tickPropertyAnimations(double dt) {
         auto scene = m_scene.load();
         if (! scene) return;
+        // Before the tick and before the early return below: a scene whose only
+        // animations are effect constants has no node animations at all.
+        applyPendingEffectAnimCommands(*scene);
         TickEffectUniformAnimations(scene->effectUniformAnimations, dt);
         if (scene->nodePropertyAnimations.empty()) return;
         applyPendingPropertyAnimCommands();
@@ -2166,6 +2176,33 @@ public:
         return false;
     }
 
+    void effectAnimCommand(int32_t nodeId, int32_t effectIdx, const std::string& uniform,
+                           const std::string& cmd) {
+        std::lock_guard<std::mutex> lock(m_effect_anim_cmds_mutex);
+        m_effect_anim_cmds.push_back({ nodeId, effectIdx, uniform, cmd });
+    }
+
+    void applyPendingEffectAnimCommands(Scene& scene) {
+        std::vector<EffectAnimCommand> cmds;
+        {
+            std::lock_guard<std::mutex> lock(m_effect_anim_cmds_mutex);
+            cmds.swap(m_effect_anim_cmds);
+        }
+        if (cmds.empty()) return;
+        std::vector<EffectAnimCommand> misses;
+        ApplyEffectAnimCommands(scene.effectUniformAnimations, cmds, &misses);
+        // Error level: the script's command is dropped, and INFO is off by default.
+        for (const auto& m : misses) {
+            if (! m_effect_anim_miss_log.firstMiss(m)) continue;
+            LOG_ERROR("effect animation '%s' matched no keyframed constant: layer id=%d "
+                      "effect index=%d uniform '%s' (differs from the parsed tracks)",
+                      m.cmd.c_str(),
+                      m.layerId,
+                      m.effectIdx,
+                      m.uniform.c_str());
+        }
+    }
+
     void applyPendingPropertyAnimCommands() {
         std::vector<PropertyAnimCmd> cmds;
         {
@@ -2187,8 +2224,39 @@ public:
     }
 
 private:
+    // What the renderer reports as the reason it asked for a rebuild.
+    const char* deviceLostCause() const {
+        return vulkan::RecoveryBackoff::cause(m_render->deviceLost(),
+                                              m_render->deviceLostFromStrandedFence(),
+                                              m_recovery_backoff.pending());
+    }
+
     void recoverFromDeviceLost() {
-        LOG_INFO("Recovering from VK_ERROR_DEVICE_LOST...");
+        // A fault that survives the rebuild would otherwise rebuild the device
+        // on every tick.  Defer instead of sleeping: the timer keeps ticking
+        // and each tick lands back here until the wait is over, so the render
+        // looper stays responsive to STOP and scene changes meanwhile.
+        const auto now  = vulkan::RecoveryBackoff::Clock::now();
+        const auto wait = m_recovery_backoff.remaining(now);
+        if (wait > std::chrono::milliseconds::zero()) {
+            if (! m_recovery_deferral_logged) {
+                m_recovery_deferral_logged = true;
+                LOG_ERROR("Device recovery attempt %u deferred %lld ms after %s",
+                          m_recovery_backoff.attempts() + 1,
+                          static_cast<long long>(wait.count()),
+                          deviceLostCause());
+            }
+            // The tick that got us here was counted as busy; FrameEnd gives
+            // the slot back or four deferred ticks freeze the timer.
+            frame_timer.FrameBegin();
+            frame_timer.FrameEnd();
+            return;
+        }
+        m_recovery_deferral_logged = false;
+        m_recovery_backoff.recoveryStarted(now);
+
+        LOG_INFO(
+            "Recovering from %s (attempt %u)...", deviceLostCause(), m_recovery_backoff.attempts());
 
         // Stop the frame timer during recovery
         frame_timer.Stop();
@@ -2207,15 +2275,17 @@ private:
         m_render = std::make_unique<vulkan::VulkanRender>();
 
         if (! m_render->init(m_init_info)) {
-            LOG_ERROR("Failed to reinitialize Vulkan after device lost, retrying in 1s");
-            // Post a delayed draw message to retry
-            frame_timer.SetRequiredFps(1);
-            frame_timer.Run();
+            LOG_ERROR("Failed to reinitialize Vulkan after device lost, retrying after backoff");
+            // The next tick lands back here and waits out the backoff; the
+            // configured fps stays as the user set it.
+            m_recovery_backoff.rebuildFailed();
+            RunUnlessStopped(frame_timer, m_stopped);
             return;
         }
 
         LOG_INFO("Vulkan device recreated successfully, reloading scene");
-        frame_timer.Run();
+        m_recovery_backoff.rebuildSucceeded();
+        RunUnlessStopped(frame_timer, m_stopped);
 
         // Trigger scene reload on the main thread
         main_handler.sendCmdLoadScene();
@@ -2309,6 +2379,9 @@ private:
     std::vector<VideoDecoderEntry> m_video_decoders;
     // Set by STOP.  DRAW keeps video textures paused while it is set.
     bool m_stopped { false };
+    // Spaces out device rebuilds; render-thread only.
+    vulkan::RecoveryBackoff m_recovery_backoff;
+    bool                    m_recovery_deferral_logged { false };
     // Guards m_video_decoders when read from outside the render thread
     // (SceneScript bridge methods: videoPlay / videoGetCurrentTime / ...).
     mutable std::mutex m_video_decoders_mutex;
@@ -2336,6 +2409,10 @@ private:
     };
     mutable std::mutex           m_prop_anim_cmds_mutex;
     std::vector<PropertyAnimCmd> m_prop_anim_cmds;
+    // Same idea for keyframed effect constants, drained ahead of their tick.
+    mutable std::mutex             m_effect_anim_cmds_mutex;
+    std::vector<EffectAnimCommand> m_effect_anim_cmds;
+    EffectAnimMissLog              m_effect_anim_miss_log;
 };
 } // namespace wallpaper
 
@@ -2503,6 +2580,11 @@ int32_t SceneWallpaper::getLayerBoneIndex(int32_t nodeId, const std::string& bon
     return rh->getLayerBoneIndex(nodeId, boneName);
 }
 
+bool SceneWallpaper::getLayerTextBox(int32_t nodeId, int32_t& w, int32_t& h) const {
+    auto rh = m_main_handler->renderHandler();
+    return rh && rh->getLayerTextBox(nodeId, w, h);
+}
+
 Scene::NodeSpriteSnapshot SceneWallpaper::getLayerSpriteSnapshot(int32_t nodeId) const {
     auto rh = m_main_handler->renderHandler();
     if (! rh) return {};
@@ -2617,6 +2699,10 @@ void SceneWallpaper::propertyAnimPause(int32_t nodeId, const std::string& name) 
 }
 void SceneWallpaper::propertyAnimStop(int32_t nodeId, const std::string& name) {
     m_main_handler->renderHandler()->propertyAnimCommand(nodeId, name, "stop");
+}
+void SceneWallpaper::effectAnimCommand(int32_t nodeId, int32_t effectIdx,
+                                       const std::string& uniform, const std::string& cmd) {
+    m_main_handler->renderHandler()->effectAnimCommand(nodeId, effectIdx, uniform, cmd);
 }
 bool SceneWallpaper::propertyAnimIsPlaying(int32_t nodeId, const std::string& name) const {
     return m_main_handler->renderHandler()->propertyAnimIsPlaying(nodeId, name);
@@ -3015,23 +3101,25 @@ bool MainHandler::applyUserPropsRuntime(const std::string& newJson) {
 
     m_render_handler->postUserPropUniforms(scene, props);
 
-    // Check text layer pointsize bindings for runtime re-rasterization
-    for (auto& tl : scene.textLayers) {
+    // Text layers bound to a pointsize property.  The layer itself belongs to
+    // the render thread (its drain writes pointsize and currentText), so this
+    // only posts the new size; the drain re-rasters with the text it holds.
+    for (const auto& tl : scene.textLayers) {
         if (tl.pointsizeUserProp.empty()) continue;
         if (! props.contains(tl.pointsizeUserProp)) continue;
         try {
-            float newPointsize = props[tl.pointsizeUserProp].get<float>();
-            if (newPointsize > 0 && newPointsize != tl.pointsize) {
+            const float newPointsize = props[tl.pointsizeUserProp].get<float>();
+            auto [it, fresh]         = m_posted_pointsize.try_emplace(tl.id, tl.initialPointsize);
+            if (const auto post = NextPointsizePost(it->second, newPointsize)) {
                 LOG_INFO("Runtime text pointsize: id=%d '%s' %.1f -> %.1f",
                          tl.id,
                          tl.pointsizeUserProp.c_str(),
-                         tl.pointsize,
-                         newPointsize);
-                tl.pointsize      = newPointsize;
-                tl.pointsizeDirty = true;
-                // Queue re-rasterization with current text
-                m_render_handler->setTextUpdate(tl.id, tl.currentText);
+                         it->second,
+                         *post);
+                it->second = *post;
+                m_render_handler->setTextPointsize(tl.id, *post);
             }
+            (void)fresh;
         } catch (...) {
         }
     }
@@ -3085,6 +3173,7 @@ std::set<std::string> activeUserPropBindingNames(const std::set<std::string>& al
 void MainHandler::loadScene() {
     WEK_PROFILE_SCOPE("MainHandler::loadScene");
     if (m_source.empty() || m_assets.empty()) return;
+    m_posted_pointsize.clear();
 
     // Reset the cooperative-abort flag at the top of every new load so a stale
     // abort (e.g. from a previous screen-removal that fired before this load
@@ -3423,6 +3512,7 @@ void MainHandler::loadScene() {
             ShaderValueScriptInfo svi;
             svi.id               = sv.id;
             svi.effectIdx        = sv.effectIdx;
+            svi.builtEffectIdx   = sv.builtEffectIdx;
             svi.uniformName      = sv.uniformName;
             svi.script           = sv.script;
             svi.scriptProperties = sv.scriptProperties;
@@ -3502,6 +3592,7 @@ void MainHandler::loadScene() {
         for (const auto& sl : scene->soundLayers) {
             SoundLayerControlInfo info;
             info.name          = sl.name;
+            info.displayName   = sl.displayName;
             info.initialVolume = sl.initialVolume;
             info.startsilent   = sl.startsilent;
             infos.push_back(std::move(info));

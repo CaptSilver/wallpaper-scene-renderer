@@ -44,3 +44,24 @@ TEST_SUITE("Vulkan present target selection") {
               PresentTarget::None);
     }
 }
+
+TEST_SUITE("Vulkan readback layout and usage") {
+    // PRESENT_SRC_KHR needs VK_KHR_swapchain; the offscreen path never enables
+    // it and hands its image off in GENERAL, so a barrier naming PRESENT_SRC
+    // there is invalid.
+    TEST_CASE("on-screen swapchain images are read back from and returned to PRESENT_SRC") {
+        CHECK(readbackLayout(PresentTarget::Surface) == VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
+    }
+    TEST_CASE(
+        "exported images are read back from and returned to the layout they are handed off in") {
+        CHECK(readbackLayout(PresentTarget::ExportedOffscreen) == VK_IMAGE_LAYOUT_GENERAL);
+        CHECK(readbackLayout(PresentTarget::None) == VK_IMAGE_LAYOUT_GENERAL);
+    }
+    TEST_CASE("exported images can be rendered into, sampled, blitted to and copied from") {
+        constexpr VkImageUsageFlags u = kExImageUsage;
+        CHECK((u & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) != 0);
+        CHECK((u & VK_IMAGE_USAGE_SAMPLED_BIT) != 0);
+        CHECK((u & VK_IMAGE_USAGE_TRANSFER_DST_BIT) != 0);
+        CHECK((u & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0);
+    }
+}

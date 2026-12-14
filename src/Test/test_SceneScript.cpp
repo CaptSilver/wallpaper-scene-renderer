@@ -2495,19 +2495,19 @@ static const char* JS_OVERLAY_SCRIPT_PROPS =
     "  return w;\n"
     "}\n";
 
-static const char* JS_SOUND_INFRA =
-    "var _soundLayerStates = {\n"
-    "  'music.mp3': { idx: 0, vol: 0.8, silent: false },\n"
-    "  'sfx.mp3': { idx: 1, vol: 0.5, silent: true }\n"
-    "};\n"
-    "engine._soundPlayingStates = {};\n"
-    "var _soundLayerCache = {};\n"
-    "function _makeSoundLayerProxy(name) {\n"
-    "  var info = _soundLayerStates[name];\n"
-    "  if (!info) return null;\n"
-    "  var _s = { name: name, volume: info.vol, _dirty: {}, _cmds: [] };\n"
-    "  var p = {};\n"
-    "  Object.defineProperty(p, 'name', { get: function(){return _s.name;}, enumerable:true });\n"
+static const std::string JS_SOUND_INFRA =
+    std::string("var _soundLayerStates = {\n"
+                "  'music.mp3': { idx: 0, vol: 0.8, silent: false },\n"
+                "  'sfx.mp3': { idx: 1, vol: 0.5, silent: true }\n"
+                "};\n"
+                "engine._soundPlayingStates = {};\n"
+                "var _soundLayerCache = {};\n"
+                "function _makeSoundLayerProxy(name) {\n"
+                "  var info = _soundLayerStates[name];\n"
+                "  if (!info) return null;\n"
+                "  var _s = { name: name, volume: info.vol, _dirty: {}, _cmds: [] };\n"
+                "  var p = {};\n") +
+    wek::qml_helper::kSoundProxyNameJs +
     "  Object.defineProperty(p, 'volume', {\n"
     "    get: function(){ return _s.volume; },\n"
     "    set: function(v){ _s.volume = v; _s._dirty.volume = true; },\n"
@@ -2699,7 +2699,7 @@ struct ScriptEnv {
         engine.evaluate(wek::qml_helper::kLayerRuntimeJs);
 
         // Sound layer infrastructure
-        engine.evaluate(JS_SOUND_INFRA);
+        engine.evaluate(QString::fromStdString(JS_SOUND_INFRA));
 
         // getLayer patches — shared verbatim with production via
         // SceneScriptShimsJs.hpp.  Same order buildSoundStates() then the
@@ -2710,23 +2710,9 @@ struct ScriptEnv {
         engine.evaluate(wek::qml_helper::kSoundLayerGetLayerPatchJs);
         engine.evaluate(wek::qml_helper::kFinalGetLayerSafetyJs);
 
-        // Indexed-access methods layered on top of the production layer
-        // block above (kLayerProxyJs defines thisScene.getLayer; kLayerRuntimeJs
-        // defines getLayerIndex/sortLayer).  These match the definitions
-        // injected by SceneBackend right after m_nodeNameToId is built, using
-        // the same maps.  getLayerIndex here intentionally re-defines the
-        // production one with the deterministic test id map.
-        engine.evaluate("thisScene.getLayerByID = function(id) {\n"
-                        "  var name = _layerIdToName[id];\n"
-                        "  return name ? thisScene.getLayer(name) : null;\n"
-                        "};\n"
-                        "thisScene.getLayerCount = function() {\n"
-                        "  return Object.keys(_layerInitStates).length;\n"
-                        "};\n"
-                        "thisScene.getLayerIndex = function(name) {\n"
-                        "  var id = _layerNameToId[name];\n"
-                        "  return (typeof id === 'number') ? id : -1;\n"
-                        "};\n");
+        // Id/index lookups, the same script SceneBackend injects after it
+        // builds _layerIdToName / _layerNameToId.
+        engine.evaluate(wek::qml_helper::kLayerIdLookupJs);
 
         // Cursor globals on engine: alias the `input` sub-objects and
         // install cursorHitTest (mirrors SceneBackend after Mat3/Mat4).
@@ -4552,6 +4538,46 @@ TEST_SUITE("Layer Proxy") {
         CHECK(env.engine.evaluate("thisScene.getLayer('bg').size.y").toInt() == 1080);
     }
 
+    TEST_CASE("size reads are fresh Vec2s so in-place edits never reach the layer") {
+        ScriptEnv env;
+        CHECK(env.engine.evaluate("thisScene.getLayer('bg').size.toString()").toString() ==
+              "1920 1080");
+        CHECK(env.engine.evaluate("typeof thisScene.getLayer('bg').size.length").toString() ==
+              "function");
+        // A drag-clamp script writes through the value it read.
+        env.engine.evaluate("var sz = thisScene.getLayer('bg').size; sz.x = 5; sz.y = 6;");
+        CHECK(env.engine.evaluate("thisScene.getLayer('bg').size.x").toInt() == 1920);
+        CHECK(env.engine.evaluate("thisScene.getLayer('bg').size.y").toInt() == 1080);
+        CHECK(env.engine.evaluate("thisScene.getLayer('bg').size === thisScene.getLayer('bg').size")
+                  .toBool() == false);
+    }
+
+    TEST_CASE("getInitialLayerConfig size is a fresh Vec2") {
+        ScriptEnv env;
+        CHECK(
+            env.engine.evaluate("thisScene.getLayer('bg').getInitialLayerConfig().size.toString()")
+                .toString() == "1920 1080");
+        env.engine.evaluate("thisScene.getLayer('bg').getInitialLayerConfig().size.x = 1;");
+        CHECK(env.engine.evaluate("thisScene.getLayer('bg').getInitialLayerConfig().size.x")
+                  .toInt() == 1920);
+    }
+
+    TEST_CASE("size follows the laid-out text box the bridge reports") {
+        ScriptEnv env;
+        // No answer yet: the saved size stands.
+        env.engine.evaluate("var __sceneBridge = { getLayerTextBox: function(n) {\n"
+                            "  return undefined; } };\n");
+        CHECK(env.engine.evaluate("thisScene.getLayer('bg').size.toString()").toString() ==
+              "1920 1080");
+        env.engine.evaluate("__sceneBridge.getLayerTextBox = function(n) {\n"
+                            "  return n === 'bg' ? [321, 45] : undefined; };\n");
+        CHECK(env.engine.evaluate("thisScene.getLayer('bg').size.toString()").toString() ==
+              "321 45");
+        CHECK(env.engine.evaluate("typeof thisScene.getLayer('bg').size.length").toString() ==
+              "function");
+        CHECK(env.engine.evaluate("thisScene.getLayer('fg').size.x").toInt() != 321);
+    }
+
     TEST_CASE("initial visible from init state") {
         ScriptEnv env;
         CHECK(env.engine.evaluate("thisScene.getLayer('bg').visible").toBool() == true);
@@ -4756,6 +4782,66 @@ TEST_SUITE("Layer Proxy") {
         env.engine.evaluate("thisScene.getLayer('bg').alpha = 0.7;");
         CHECK(env.engine.evaluate("thisScene.getLayer('bg').opacity").toNumber() ==
               doctest::Approx(0.7));
+    }
+
+    TEST_CASE("layer state carries the baked card anchor, zero when absent") {
+        ScriptEnv env;
+        env.engine.evaluate("_layerInitStates['aligned'] = { o: [0,0,0], s: [1,1,1],\n"
+                            "  a: [0,0,0], sz: [100,50], an: [-50,25], v: true };\n");
+        CHECK(env.engine.evaluate("thisScene.getLayer('aligned')._state.anchor.x").toNumber() ==
+              doctest::Approx(-50.0));
+        CHECK(env.engine.evaluate("thisScene.getLayer('aligned')._state.anchor.y").toNumber() ==
+              doctest::Approx(25.0));
+        CHECK(env.engine.evaluate("thisScene.getLayer('bg')._state.anchor.x").toNumber() == 0.0);
+    }
+
+    TEST_CASE("worldAnchor carries the anchor through the world matrix, sign and rotation") {
+        ScriptEnv env;
+        env.engine.evaluate("_layerInitStates['aligned'] = { o: [0,0,0], s: [1,1,1],\n"
+                            "  a: [0,0,0], sz: [100,50], an: [-50,25], wa: [7,8], v: true };\n");
+        // Baked value until the bridge answers.
+        CHECK(
+            env.engine.evaluate("thisScene.getLayer('aligned')._state.worldAnchor.x").toNumber() ==
+            doctest::Approx(7.0));
+        // Column-major mirror in x: (ax, ay) -> (-ax, ay).
+        env.engine.evaluate("var __sceneBridge = { getLayerWorldTransform: function(n) {\n"
+                            "  return [-1,0,0,0, 0,1,0,0, 0,0,1,0, 10,20,0,1]; } };\n");
+        CHECK(
+            env.engine.evaluate("thisScene.getLayer('aligned')._state.worldAnchor.x").toNumber() ==
+            doctest::Approx(50.0));
+        CHECK(
+            env.engine.evaluate("thisScene.getLayer('aligned')._state.worldAnchor.y").toNumber() ==
+            doctest::Approx(25.0));
+        // Quarter turn: x axis -> +y, y axis -> -x.
+        env.engine.evaluate("__sceneBridge.getLayerWorldTransform = function(n) {\n"
+                            "  return [0,1,0,0, -1,0,0,0, 0,0,1,0, 10,20,0,1]; };\n");
+        CHECK(
+            env.engine.evaluate("thisScene.getLayer('aligned')._state.worldAnchor.x").toNumber() ==
+            doctest::Approx(-25.0));
+        CHECK(
+            env.engine.evaluate("thisScene.getLayer('aligned')._state.worldAnchor.y").toNumber() ==
+            doctest::Approx(-50.0));
+    }
+
+    TEST_CASE("worldAnchor and worldOrigin fall back to the baked value while the world "
+              "cache is not ready") {
+        // The first read after load enables the per-frame cache, so the bridge
+        // answers identity until a frame has filled it.
+        ScriptEnv env;
+        env.engine.evaluate("_layerInitStates['aligned'] = { o: [0,0,0], s: [1,1,1],\n"
+                            "  a: [0,0,0], sz: [100,50], an: [-50,25], wa: [50,25],\n"
+                            "  wo: [300,400,0], v: true };\n"
+                            "var __sceneBridge = { getLayerWorldTransform: function(n) {\n"
+                            "  return [1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1]; } };\n");
+        CHECK(
+            env.engine.evaluate("thisScene.getLayer('aligned')._state.worldAnchor.x").toNumber() ==
+            doctest::Approx(50.0));
+        CHECK(
+            env.engine.evaluate("thisScene.getLayer('aligned')._state.worldAnchor.y").toNumber() ==
+            doctest::Approx(25.0));
+        CHECK(
+            env.engine.evaluate("thisScene.getLayer('aligned')._state.worldOrigin.x").toNumber() ==
+            doctest::Approx(300.0));
     }
 
     TEST_CASE("solid defaults to true and is writeable") {
@@ -5898,6 +5984,19 @@ TEST_SUITE("Sound Layer Proxy") {
         ScriptEnv env;
         CHECK(env.engine.evaluate("thisScene.getLayer('music.mp3').name").toString() ==
               "music.mp3");
+    }
+
+    TEST_CASE("a sound registered under a derived key reports its authored name") {
+        ScriptEnv env;
+        env.engine.evaluate("_soundLayerStates['X#40'] = { idx: 2, vol: 1, silent: false, "
+                            "dn: 'X' };");
+        CHECK(env.engine.evaluate("thisScene.getLayer('X#40').name").toString() == "X");
+    }
+
+    TEST_CASE("a sound with no authored-name entry reports its key") {
+        ScriptEnv env;
+        env.engine.evaluate("_soundLayerStates['Y'] = { idx: 2, vol: 1, silent: false };");
+        CHECK(env.engine.evaluate("thisScene.getLayer('Y').name").toString() == "Y");
     }
 
     TEST_CASE("initial volume from state") {
@@ -7083,6 +7182,13 @@ struct MediaDispatchTestSink : scenebackend::IPropertyDispatchSink {
     std::vector<ColorCall>          colorCalls;
     std::vector<EffectMaterialCall> effectMaterialCalls;
     std::vector<EffectVisibleCall>  effectVisibleCalls;
+    struct EffectAnimCall {
+        int32_t     id;
+        int32_t     effectIdx;
+        std::string uniform;
+        std::string cmd;
+    };
+    std::vector<EffectAnimCall> effectAnimCalls;
     // updateNodeVisible calls -- separate from effectVisibleCalls so a test
     // can assert a script toggled ONE effect and never the whole object.
     std::vector<std::pair<int32_t, bool>> visibleCalls;
@@ -7109,6 +7215,10 @@ struct MediaDispatchTestSink : scenebackend::IPropertyDispatchSink {
     void updateEffectMaterialValue(int32_t id, int32_t effectIdx, std::string name,
                                    std::vector<float> floats) override {
         effectMaterialCalls.push_back({ id, effectIdx, std::move(name), std::move(floats) });
+    }
+    void effectAnimCommand(int32_t id, int32_t effectIdx, std::string uniform,
+                           std::string cmd) override {
+        effectAnimCalls.push_back({ id, effectIdx, std::move(uniform), std::move(cmd) });
     }
     void setLayerSpriteFrame(int32_t, bool, int32_t) override {}
     void updateTextStyle(int32_t, std::string, std::string, std::string) override {}
@@ -7370,6 +7480,142 @@ TEST_SUITE("Media dispatch reaches text/color/shader-value scripts") {
         INFO("log: " << DispatchLogCapture::text);
         CHECK(DispatchLogCapture::mentions("mediaPropertiesChanged error id=177"));
         CHECK(DispatchLogCapture::mentions("boom"));
+    }
+
+    TEST_CASE("text script with a mid-line import compiles through the production wrapper") {
+        scenebackend::SceneObject obj;
+        auto                      sink    = std::make_unique<MediaDispatchTestSink>();
+        auto*                     sinkPtr = sink.get();
+        obj.setDispatchSinkForTesting(std::move(sink));
+        obj.seedTextScriptFromSourceForTesting(
+            499,
+            "var artist='';'use strict';import*as _a from'WEMath';"
+            "function mediaPropertiesChanged(e){artist=e.artist;}"
+            "function update(v){return artist;}");
+
+        obj.mediaPropertiesChanged("Instant Crush", "Daft Punk", "RAM", "Daft Punk", "", 337.0);
+        obj.evaluateTextScriptsForTesting();
+
+        REQUIRE(sinkPtr->textCalls.size() == 1);
+        CHECK(sinkPtr->textCalls[0].id == 499);
+        CHECK(sinkPtr->textCalls[0].text == "Daft Punk");
+    }
+
+    TEST_CASE("shader-value script with a mid-line import compiles and drives its uniform") {
+        scenebackend::SceneObject obj;
+        auto                      sink    = std::make_unique<MediaDispatchTestSink>();
+        auto*                     sinkPtr = sink.get();
+        obj.setDispatchSinkForTesting(std::move(sink));
+        obj.seedShaderValueScriptFromSourceForTesting(
+            1212,
+            3,
+            "opacity",
+            1,
+            "var k=0.25;'use strict';import*as _a from'WEMath';"
+            "function update(v){return k;}");
+
+        obj.evaluateColorScriptsForTesting();
+
+        REQUIRE_FALSE(sinkPtr->effectMaterialCalls.empty());
+        const auto& last = sinkPtr->effectMaterialCalls.back();
+        CHECK(last.id == 1212);
+        CHECK(last.name == "opacity");
+        REQUIRE(last.floats.size() == 1);
+        CHECK(last.floats[0] == doctest::Approx(0.25));
+    }
+
+    TEST_CASE("color script with a mid-line import compiles through the production wrapper") {
+        scenebackend::SceneObject obj;
+        auto                      sink    = std::make_unique<MediaDispatchTestSink>();
+        auto*                     sinkPtr = sink.get();
+        obj.setDispatchSinkForTesting(std::move(sink));
+        obj.seedColorScriptFromSourceForTesting(
+            7,
+            "var c=new Vec3(0.5,0.25,0.125);'use strict';import*as _a from'WEColor';"
+            "function update(v){return c;}");
+
+        obj.evaluateColorScriptsForTesting();
+
+        REQUIRE_FALSE(sinkPtr->colorCalls.empty());
+        CHECK(sinkPtr->colorCalls.back().id == 7);
+        CHECK(sinkPtr->colorCalls.back().r == doctest::Approx(0.5));
+    }
+
+    TEST_CASE("text script without update but with a media handler is kept and its handler runs") {
+        scenebackend::SceneObject obj;
+        auto                      sink    = std::make_unique<MediaDispatchTestSink>();
+        auto*                     sinkPtr = sink.get();
+        obj.setDispatchSinkForTesting(std::move(sink));
+        obj.seedTextScriptFromSourceForTesting(
+            1205,
+            "var got=0;"
+            "function mediaPropertiesChanged(e){ got++; engine.userProperties.seen=e.title; }");
+
+        obj.mediaPropertiesChanged("Song", "A", "B", "C", "", 1.0);
+        obj.evaluateTextScriptsForTesting();
+
+        // The handler ran: it wrote through to the shared user-property bag.
+        CHECK(obj.debugEvalJs("String(engine.userProperties.seen)") == "Song");
+        // The no-op update keeps the layer's authored text.
+        CHECK(sinkPtr->textCalls.empty());
+    }
+
+    TEST_CASE("text script without update but with applyUserProperties is kept") {
+        scenebackend::SceneObject obj;
+        auto                      sink    = std::make_unique<MediaDispatchTestSink>();
+        auto*                     sinkPtr = sink.get();
+        obj.setDispatchSinkForTesting(std::move(sink));
+        obj.seedTextScriptFromSourceForTesting(
+            1205, "function applyUserProperties(p){ engine.userProperties.applied = 1; }");
+
+        // The seed hands applyUserProperties the user-property bag once, as
+        // setupTextScripts does after compiling, so the handler has run by now.
+        CHECK(obj.debugEvalJs("String(engine.userProperties.applied)") == "1");
+
+        obj.evaluateTextScriptsForTesting();
+        // The kept state's no-op update leaves the authored text alone.
+        CHECK(sinkPtr->textCalls.empty());
+    }
+
+    TEST_CASE("text script with no entry points at all still compiles to nothing") {
+        scenebackend::SceneObject obj;
+        auto                      sink    = std::make_unique<MediaDispatchTestSink>();
+        auto*                     sinkPtr = sink.get();
+        obj.setDispatchSinkForTesting(std::move(sink));
+        obj.seedTextScriptFromSourceForTesting(1, "var x = 1;");
+        obj.evaluateTextScriptsForTesting();
+        CHECK(sinkPtr->textCalls.empty());
+    }
+
+    TEST_CASE("thisLayer inside a text script is the layer the script was bound to") {
+        scenebackend::SceneObject obj;
+        auto                      sink    = std::make_unique<MediaDispatchTestSink>();
+        auto*                     sinkPtr = sink.get();
+        obj.setDispatchSinkForTesting(std::move(sink));
+        obj.seedTextScriptFromSourceForTesting(
+            471, "function update(v){ return 'layer=' + thisLayer.name; }", "titleLayer");
+
+        obj.evaluateTextScriptsForTesting();
+
+        REQUIRE(sinkPtr->textCalls.size() == 1);
+        CHECK(sinkPtr->textCalls[0].text == "layer=titleLayer");
+    }
+
+    TEST_CASE("a text script compile failure is logged through the renderer log") {
+        DispatchLogCapture        log;
+        scenebackend::SceneObject obj;
+        obj.seedTextScriptFromSourceForTesting(88, "function update(v){ return ; ]]] }");
+        INFO("log: " << DispatchLogCapture::text);
+        CHECK(DispatchLogCapture::mentions("Text script compile error id=88"));
+    }
+
+    TEST_CASE("a shader-value script compile failure is logged through the renderer log") {
+        DispatchLogCapture        log;
+        scenebackend::SceneObject obj;
+        obj.seedShaderValueScriptFromSourceForTesting(
+            89, 1, "u", 1, "function update(v){ return ; ]]] }");
+        INFO("log: " << DispatchLogCapture::text);
+        CHECK(DispatchLogCapture::mentions("Shader-value script compile error id=89"));
     }
 
     TEST_CASE("a scene with no registered media-texture slot never calls updateSystemTexture, "
@@ -8151,6 +8397,80 @@ TEST_SUITE("Cursor hit-test") {
         CHECK(hitTestLayerProxy(proxy, 139.0f, 219.0f)); // just inside corner
     }
 
+    // An aligned layer's card sits off its authored origin by `anchor` (in
+    // card space, so the layer's scale applies to it).
+    TEST_CASE("an anchored card is hit over its drawn rect, not centred on the origin") {
+        QJSEngine engine;
+        // Right-aligned 508x354 layer at x=1864, scale 1: drawn over [1356,1864].
+        QJSValue proxy =
+            engine.evaluate("({ _state: { origin: {x:1864,y:538,z:0}, scale: {x:1,y:1,z:1},"
+                            " size: {x:508,y:354}, anchor: {x:-254,y:0} } })");
+        CHECK(hitTestLayerProxy(proxy, 1500.0f, 538.0f));
+        CHECK(hitTestLayerProxy(proxy, 1400.0f, 538.0f));
+        CHECK_FALSE(hitTestLayerProxy(proxy, 1900.0f, 538.0f));
+        CHECK_FALSE(hitTestLayerProxy(proxy, 2000.0f, 538.0f));
+    }
+
+    TEST_CASE("the anchor shift scales with the layer") {
+        QJSEngine engine;
+        QJSValue  proxy =
+            engine.evaluate("({ _state: { origin: {x:1000,y:0,z:0}, scale: {x:2,y:1,z:1},"
+                            " size: {x:100,y:100}, anchor: {x:-50,y:0} } })");
+        // Drawn over [800,1000]: the half width 50 doubles to 100.
+        CHECK(hitTestLayerProxy(proxy, 810.0f, 0.0f));
+        CHECK_FALSE(hitTestLayerProxy(proxy, 1010.0f, 0.0f));
+    }
+
+    // The renderer shifts the parallax from the node's authored origin; the
+    // card's anchor offset is applied afterwards and is not parallaxed.
+    TEST_CASE("the anchor is added after the parallax shift, not before it") {
+        QJSEngine engine;
+        QJSValue  proxy = engine.evaluate(
+            "({ _state: { origin: {x:1000,y:0,z:0}, scale: {x:1,y:1,z:1},"
+            " size: {x:500,y:100}, anchor: {x:-250,y:0}, parallaxDepth: {x:0.5,y:0} } })");
+        scenebackend::CursorParallax para;
+        para.enable         = true;
+        para.amount         = 1.0f;
+        para.mouseInfluence = 0.0f;
+        para.camX           = 960.0f;
+        // origin 1000 shifts by (1000 - 960) * 0.5 = 20, the card centre is 770.
+        CHECK(hitTestLayerProxy(proxy, 1010.0f, 0.0f, para));
+        CHECK_FALSE(hitTestLayerProxy(proxy, 1030.0f, 0.0f, para));
+        CHECK(hitTestLayerProxy(proxy, 530.0f, 0.0f, para));
+        CHECK_FALSE(hitTestLayerProxy(proxy, 510.0f, 0.0f, para));
+    }
+
+    TEST_CASE("a baked world anchor places the card, so a mirrored layer hits on its drawn side") {
+        QJSEngine engine;
+        // Mirrored right-aligned layer: the card is drawn right of the origin.
+        QJSValue proxy =
+            engine.evaluate("({ _state: { origin: {x:0,y:0,z:0}, scale: {x:-1,y:1,z:1},"
+                            " worldOrigin: {x:1000,y:0,z:0}, worldScale: {x:1,y:1,z:1},"
+                            " worldAnchor: {x:254,y:0},"
+                            " size: {x:508,y:100}, anchor: {x:-254,y:0} } })");
+        CHECK(hitTestLayerProxy(proxy, 1254.0f, 0.0f));
+        CHECK(hitTestLayerProxy(proxy, 1450.0f, 0.0f));
+        CHECK_FALSE(hitTestLayerProxy(proxy, 750.0f, 0.0f));
+    }
+
+    TEST_CASE("a world anchor of zero keeps the card on the origin") {
+        QJSEngine engine;
+        QJSValue proxy = engine.evaluate("({ _state: { origin: {x:0,y:0,z:0}, scale: {x:1,y:1,z:1},"
+                                         " worldOrigin: {x:500,y:0,z:0}, worldScale: {x:1,y:1,z:1},"
+                                         " worldAnchor: {x:0,y:0}, size: {x:100,y:100} } })");
+        CHECK(hitTestLayerProxy(proxy, 540.0f, 0.0f));
+        CHECK_FALSE(hitTestLayerProxy(proxy, 600.0f, 0.0f));
+    }
+
+    TEST_CASE("a world-baked origin gets the same anchor shift") {
+        QJSEngine engine;
+        QJSValue proxy = engine.evaluate("({ _state: { origin: {x:0,y:0,z:0}, scale: {x:1,y:1,z:1},"
+                                         " worldOrigin: {x:500,y:0,z:0}, worldScale: {x:1,y:1,z:1},"
+                                         " size: {x:100,y:100}, anchor: {x:50,y:0} } })");
+        CHECK(hitTestLayerProxy(proxy, 540.0f, 0.0f));
+        CHECK_FALSE(hitTestLayerProxy(proxy, 460.0f, 0.0f));
+    }
+
     TEST_CASE("miss outside AABB") {
         QJSEngine engine;
         QJSValue  proxy = makeMockProxy(engine, 100, 200, 1, 1, 80, 40);
@@ -8315,6 +8635,19 @@ TEST_SUITE("Cursor hit-test") {
         // Click on top edge (±77 px) inside → hit; just past → miss.
         CHECK(hitTestLayerProxy(proxy, 2510.94f, 1015.0f));
         CHECK_FALSE(hitTestLayerProxy(proxy, 2510.94f, 1020.0f));
+    }
+
+    TEST_CASE("a real layer proxy hit-tests against its saved size") {
+        ScriptEnv env;
+        env.engine.evaluate("var _px = thisScene.getLayer('bg');");
+        QJSValue proxy = env.engine.evaluate("_px");
+        // bg is 1920x1080 at (100,200) with scale 1; the proxy's state must
+        // expose that size or every hit test reads NaN and misses.
+        CHECK(env.engine.evaluate("_px._state.size.x").toNumber() == doctest::Approx(1920.0));
+        CHECK(env.engine.evaluate("_px._state.size.y").toNumber() == doctest::Approx(1080.0));
+        CHECK(hitTestLayerProxy(proxy, 100.0f, 200.0f));
+        CHECK(hitTestLayerProxy(proxy, 100.0f + 900.0f, 200.0f));
+        CHECK_FALSE(hitTestLayerProxy(proxy, 100.0f + 1000.0f, 200.0f));
     }
 
 } // TEST_SUITE Cursor hit-test
@@ -10674,6 +11007,229 @@ TEST_SUITE("JsSyntaxNormalize") {
         CHECK(r.toInt() == 7);
         CHECK(retries == 1); // exactly one stray brace removed
     }
+
+    // ---- ES import declarations ------------------------------------------
+    // Obfuscated sources are one line, so an `import` can sit mid-line behind
+    // `'use strict';`.  A line-anchored strip misses it and the import then
+    // sits inside the wrapper function, where it is a SyntaxError.
+
+    TEST_CASE("import forms each become a declaration of the module global") {
+        auto norm = [](const char* in) {
+            QString s = QString::fromLatin1(in);
+            wek::qml_helper::normalizeEsImports(s);
+            return s;
+        };
+        auto ref = [](const char* m) {
+            return QStringLiteral("(typeof %1 !== 'undefined' ? %1 : {})").arg(QLatin1String(m));
+        };
+        auto named = [&](const char* m, const char* member) {
+            return QStringLiteral("(function(m, g){ var k = '%1', p = Object.prototype;"
+                                  " function has(o){ return o[k] !== undefined && o[k] !== p[k]; }"
+                                  " return has(m) ? m[k] : (has(g) ? g[k] : undefined); })"
+                                  "(%2, Function('return this')())")
+                .arg(QLatin1String(member), ref(m));
+        };
+        CHECK(norm("import*as A from'WEMath';") ==
+              QStringLiteral("var A = %1;").arg(ref("WEMath")));
+        CHECK(norm("import * as A from \"WEMath\";") ==
+              QStringLiteral("var A = %1;").arg(ref("WEMath")));
+        CHECK(norm("import A from 'WEMath'") == QStringLiteral("var A = %1;").arg(ref("WEMath")));
+        CHECK(
+            norm("import {a, b as c} from 'WEMath';") ==
+            QStringLiteral("var a = %1, c = %2;").arg(named("WEMath", "a"), named("WEMath", "b")));
+        CHECK(norm("import{a}from'WEColor'") ==
+              QStringLiteral("var a = %1;").arg(named("WEColor", "a")));
+        CHECK(norm("import X, {a} from 'WEVector';") ==
+              QStringLiteral("var X = %1, a = %2;").arg(ref("WEVector"), named("WEVector", "a")));
+        CHECK(norm("import 'WEMath';").trimmed().isEmpty());
+    }
+
+    TEST_CASE("an import behind 'use strict'; on one line is rewritten in place") {
+        QString src = QStringLiteral("foo();'use strict';import*as _a from'WEMath';var b=1;");
+        wek::qml_helper::normalizeEsImports(src);
+        CHECK(src.startsWith(QStringLiteral("foo();'use strict';var _a = ")));
+        CHECK(src.endsWith(QStringLiteral(";var b=1;")));
+        CHECK_FALSE(src.contains(QStringLiteral("import")));
+    }
+
+    TEST_CASE("an import after a closing brace or a newline is rewritten") {
+        QString afterBrace = QStringLiteral("function f(){}import*as A from'WEMath';");
+        wek::qml_helper::normalizeEsImports(afterBrace);
+        CHECK(afterBrace.startsWith(QStringLiteral("function f(){}var A = ")));
+        CHECK_FALSE(afterBrace.contains(QStringLiteral("import")));
+
+        QString afterNewline = QStringLiteral("var x=1\nimport * as A from 'WEMath'\nvar y=2");
+        wek::qml_helper::normalizeEsImports(afterNewline);
+        CHECK(afterNewline.startsWith(QStringLiteral("var x=1\nvar A = ")));
+        CHECK(afterNewline.endsWith(QStringLiteral(";\nvar y=2")));
+        CHECK_FALSE(afterNewline.contains(QStringLiteral("import")));
+    }
+
+    TEST_CASE("text that only mentions import is left alone") {
+        const QString inputs[] = {
+            QStringLiteral("var s = \"x;import*as A from'WEMath';\";"),
+            QStringLiteral("var s = 'a\\';import*as A from\\'WEMath\\'';"),
+            QStringLiteral("var s = `;import*as A from 'WEMath'`;"),
+            QStringLiteral("// import * as A from 'WEMath'\nvar a = 1;"),
+            QStringLiteral("/* ;import*as A from'WEMath' */ var a = 1;"),
+            QStringLiteral("var important = 1; reimport(x); a.import(1);"),
+            QStringLiteral("var o = {import: 1};"),
+        };
+        for (const QString& in : inputs) {
+            QString s = in;
+            wek::qml_helper::normalizeEsImports(s);
+            INFO("input: " << in.toStdString());
+            CHECK(s == in);
+        }
+    }
+
+    TEST_CASE("an alias named like its module is dropped, not self-assigned") {
+        // `var WEMath = WEMath` inside a function would hoist the local and
+        // read undefined.
+        QString src = QStringLiteral("import * as WEMath from 'WEMath';");
+        wek::qml_helper::normalizeEsImports(src);
+        CHECK_FALSE(src.contains(QStringLiteral("var WEMath")));
+    }
+
+    TEST_CASE("a used alias resolves to the module global") {
+        QJSEngine engine;
+        engine.evaluate(QStringLiteral("var WEMath = { twice: function(x){ return x*2; } };"));
+        QString body = QStringLiteral("var q=1;'use strict';import*as _m from'WEMath';"
+                                      "import {twice as t2} from'WEMath';"
+                                      "return _m.twice(4) + t2(1);");
+        wek::qml_helper::normalizeEsImports(body);
+        QJSValue r = engine.evaluate(QStringLiteral("(function(){%1})()").arg(body));
+        INFO("result: " << r.toString().toStdString());
+        REQUIRE_FALSE(r.isError());
+        CHECK(r.toInt() == 10);
+    }
+
+    TEST_CASE("an unknown module yields undefined instead of a ReferenceError at load") {
+        QJSEngine engine;
+        QString   body = QStringLiteral("import*as _m from'NoSuchModule';return typeof _m;");
+        wek::qml_helper::normalizeEsImports(body);
+        QJSValue r = engine.evaluate(QStringLiteral("(function(){%1})()").arg(body));
+        REQUIRE_FALSE(r.isError());
+        CHECK(r.toString() == QStringLiteral("undefined"));
+    }
+
+    TEST_CASE("a named import from an unknown module falls back to the engine global") {
+        QJSEngine engine;
+        engine.evaluate(QStringLiteral("function Vec9(x){ return x + 9; }"));
+        QString body = QStringLiteral("import {Vec9} from 'NoSuchModule';return Vec9(1);");
+        wek::qml_helper::normalizeEsImports(body);
+        QJSValue r = engine.evaluate(QStringLiteral("(function(){%1})()").arg(body));
+        INFO("result: " << r.toString().toStdString());
+        REQUIRE_FALSE(r.isError());
+        CHECK(r.toInt() == 10);
+    }
+
+    TEST_CASE("a named import with no module and no global binds undefined") {
+        QJSEngine engine;
+        QString   body = QStringLiteral("import {nothingHere as z} from 'NoSuchModule';"
+                                        "return typeof z;");
+        wek::qml_helper::normalizeEsImports(body);
+        QJSValue r = engine.evaluate(QStringLiteral("(function(){%1})()").arg(body));
+        REQUIRE_FALSE(r.isError());
+        CHECK(r.toString() == QStringLiteral("undefined"));
+    }
+
+    TEST_CASE("an Object.prototype name is not bound when the module lacks it") {
+        QJSEngine engine;
+        for (const char* mod : { "NoSuchModule", "WEMath" }) {
+            for (const char* member : { "toString", "constructor", "hasOwnProperty" }) {
+                QString body = QStringLiteral("import {%1 as z} from '%2';return typeof z;")
+                                   .arg(QLatin1String(member), QLatin1String(mod));
+                wek::qml_helper::normalizeEsImports(body);
+                QJSValue r = engine.evaluate(QStringLiteral("(function(){%1})()").arg(body));
+                INFO(mod << " " << member << ": " << r.toString().toStdString());
+                REQUIRE_FALSE(r.isError());
+                CHECK(r.toString() == QStringLiteral("undefined"));
+            }
+        }
+    }
+
+    TEST_CASE("a module's own member named like a prototype one is still bound") {
+        QJSEngine engine;
+        engine.evaluate(QStringLiteral("var WEMath = { toString: function(){ return 'mine'; } };"));
+        QString body = QStringLiteral("import {toString as z} from 'WEMath';return z();");
+        wek::qml_helper::normalizeEsImports(body);
+        QJSValue r = engine.evaluate(QStringLiteral("(function(){%1})()").arg(body));
+        REQUIRE_FALSE(r.isError());
+        CHECK(r.toString() == QStringLiteral("mine"));
+    }
+
+    // Vec2/Vec3/Vec4 are engine globals, not members of WEMath.  A named
+    // import of one must not shadow the global with an undefined local.
+    TEST_CASE("a named import falls back to the engine global of the same name") {
+        QJSEngine engine;
+        engine.evaluate(QStringLiteral("var WEMath = { clamp: function(x){ return x+100; } };"
+                                       "function Vec3(x,y,z){ return x+y+z; }"));
+        QString body = QStringLiteral("import {Vec3} from 'WEMath';return Vec3(1,2,3);");
+        wek::qml_helper::normalizeEsImports(body);
+        QJSValue r = engine.evaluate(QStringLiteral("(function(){%1})()").arg(body));
+        INFO("result: " << r.toString().toStdString());
+        REQUIRE_FALSE(r.isError());
+        CHECK(r.toInt() == 6);
+    }
+
+    TEST_CASE("a named import prefers the module member over a same-named global") {
+        QJSEngine engine;
+        engine.evaluate(QStringLiteral("var WEMath = { clamp: function(x){ return 1; } };"
+                                       "function clamp(x){ return 2; }"));
+        QString body = QStringLiteral("import {clamp} from 'WEMath';return clamp(0);");
+        wek::qml_helper::normalizeEsImports(body);
+        QJSValue r = engine.evaluate(QStringLiteral("(function(){%1})()").arg(body));
+        REQUIRE_FALSE(r.isError());
+        CHECK(r.toInt() == 1);
+    }
+
+    TEST_CASE("a named import with an alias falls back by the imported name") {
+        QJSEngine engine;
+        engine.evaluate(QStringLiteral("var WEMath = {}; function Vec2(x,y){ return x*y; }"));
+        QString body = QStringLiteral("import {Vec2 as V} from 'WEMath';return V(3,4);");
+        wek::qml_helper::normalizeEsImports(body);
+        QJSValue r = engine.evaluate(QStringLiteral("(function(){%1})()").arg(body));
+        REQUIRE_FALSE(r.isError());
+        CHECK(r.toInt() == 12);
+    }
+
+    TEST_CASE("a named import found nowhere binds undefined without throwing") {
+        QJSEngine engine;
+        engine.evaluate(QStringLiteral("var WEMath = {};"));
+        QString body =
+            QStringLiteral("import {NoSuchName} from 'WEMath';return typeof NoSuchName;");
+        wek::qml_helper::normalizeEsImports(body);
+        QJSValue r = engine.evaluate(QStringLiteral("(function(){%1})()").arg(body));
+        REQUIRE_FALSE(r.isError());
+        CHECK(r.toString() == QStringLiteral("undefined"));
+
+        // Module global absent as well.
+        QJSEngine bare;
+        QString   b2 = QStringLiteral("import {x} from 'WEMath';return typeof x;");
+        wek::qml_helper::normalizeEsImports(b2);
+        QJSValue r2 = bare.evaluate(QStringLiteral("(function(){%1})()").arg(b2));
+        REQUIRE_FALSE(r2.isError());
+        CHECK(r2.toString() == QStringLiteral("undefined"));
+    }
+
+    TEST_CASE("the global fallback also works under strict mode") {
+        QJSEngine engine;
+        engine.evaluate(QStringLiteral("var WEMath = {}; function Vec3(x,y,z){ return z; }"));
+        QString body = QStringLiteral("import {Vec3} from 'WEMath';return Vec3(1,2,3);");
+        wek::qml_helper::normalizeEsImports(body);
+        QJSValue r = engine.evaluate(QStringLiteral("(function(){'use strict';%1})()").arg(body));
+        REQUIRE_FALSE(r.isError());
+        CHECK(r.toInt() == 3);
+    }
+
+    TEST_CASE("a multi-line import keeps the line count") {
+        QString src = QStringLiteral("import {\n  a,\n  b\n} from 'WEMath';\nvar z;");
+        wek::qml_helper::normalizeEsImports(src);
+        CHECK(src.count(QLatin1Char('\n')) == 4);
+        CHECK(src.startsWith(QStringLiteral("var a = ")));
+        CHECK(src.endsWith(QStringLiteral("\n\n\n\nvar z;")));
+    }
 } // TEST_SUITE JsSyntaxNormalize
 
 // ------------------------------------------------------------------
@@ -11817,3 +12373,169 @@ TEST_SUITE("LocalStorageQuota") {
         CHECK(SerializedSize(v) == expected);
     }
 } // TEST_SUITE LocalStorageQuota
+
+TEST_SUITE("Shader-value script thisObject.getAnimation() drives its own constant") {
+    // The shape the media-cover crossfade ships: restart the keyframed fade on
+    // every new thumbnail.
+    static const char* kRestartFadeScript =
+        "'use strict';\n"
+        "export function mediaThumbnailChanged(e) {\n"
+        "  if (e.hasThumbnail) { var a = thisObject.getAnimation(); a.stop(); a.play(); }\n"
+        "}\n";
+
+    TEST_CASE("stop() then play() in a media handler reach the sink keyed by layer, effect and "
+              "uniform") {
+        scenebackend::SceneObject obj;
+        auto                      sink    = std::make_unique<MediaDispatchTestSink>();
+        auto*                     sinkPtr = sink.get();
+        obj.setDispatchSinkForTesting(std::move(sink));
+        obj.seedShaderValueScriptFromSourceForTesting(326, 2, "multiply", 1, kRestartFadeScript);
+
+        obj.mediaThumbnailChanged(true, QVariantList());
+
+        REQUIRE(sinkPtr->effectAnimCalls.size() == 2);
+        CHECK(sinkPtr->effectAnimCalls[0].id == 326);
+        CHECK(sinkPtr->effectAnimCalls[0].effectIdx == 2);
+        CHECK(sinkPtr->effectAnimCalls[0].uniform == "multiply");
+        CHECK(sinkPtr->effectAnimCalls[0].cmd == "stop");
+        CHECK(sinkPtr->effectAnimCalls[1].cmd == "play");
+    }
+
+    TEST_CASE("the handler stays quiet when the event carries no thumbnail") {
+        scenebackend::SceneObject obj;
+        auto                      sink    = std::make_unique<MediaDispatchTestSink>();
+        auto*                     sinkPtr = sink.get();
+        obj.setDispatchSinkForTesting(std::move(sink));
+        obj.seedShaderValueScriptFromSourceForTesting(326, 2, "multiply", 1, kRestartFadeScript);
+        obj.mediaThumbnailChanged(false, QVariantList());
+        CHECK(sinkPtr->effectAnimCalls.empty());
+    }
+
+    TEST_CASE("pause() and the constant's own name are accepted too, and isPlaying tracks them") {
+        scenebackend::SceneObject obj;
+        auto                      sink    = std::make_unique<MediaDispatchTestSink>();
+        auto*                     sinkPtr = sink.get();
+        obj.setDispatchSinkForTesting(std::move(sink));
+        obj.seedShaderValueScriptFromSourceForTesting(
+            326,
+            2,
+            "multiply",
+            1,
+            "var seen = [];\n"
+            "export function mediaThumbnailChanged(e) {\n"
+            "  var a = thisObject.getAnimation('multiply');\n"
+            "  a.play(); seen.push(a.isPlaying()); a.pause(); seen.push(a.isPlaying());\n"
+            "  thisObject.getAnimation().stop();\n"
+            "}\n");
+        obj.mediaThumbnailChanged(true, QVariantList());
+        REQUIRE(sinkPtr->effectAnimCalls.size() == 3);
+        CHECK(sinkPtr->effectAnimCalls[0].cmd == "play");
+        CHECK(sinkPtr->effectAnimCalls[1].cmd == "pause");
+        CHECK(sinkPtr->effectAnimCalls[2].cmd == "stop");
+        CHECK(sinkPtr->effectAnimCalls[2].uniform == "multiply");
+    }
+
+    TEST_CASE("a named animation still resolves on the layer, not the effect constant") {
+        scenebackend::SceneObject obj;
+        auto                      sink    = std::make_unique<MediaDispatchTestSink>();
+        auto*                     sinkPtr = sink.get();
+        obj.setDispatchSinkForTesting(std::move(sink));
+        QJSValue layer = obj.layerProxyForTesting(326, "Cover", {});
+        obj.seedShaderValueScriptFromSourceForTesting(326,
+                                                      2,
+                                                      "multiply",
+                                                      1,
+                                                      "export function mediaThumbnailChanged(e) {\n"
+                                                      "  thisObject.getAnimation('walk').play();\n"
+                                                      "}\n");
+        obj.mediaThumbnailChanged(true, QVariantList());
+        CHECK(sinkPtr->effectAnimCalls.empty());
+        QJSValue cmds = layer.property("_state").property("_cmds");
+        REQUIRE(cmds.property("length").toInt() == 1);
+        CHECK(cmds.property(0).toString() == "panim_play:walk");
+    }
+
+    TEST_CASE("the layer proxy's named getAnimation still queues a panim_ command") {
+        scenebackend::SceneObject obj;
+        QJSValue                  layer = obj.layerProxyForTesting(7, "Panda", {});
+        QJSValue ctrl = layer.property("getAnimation").callWithInstance(layer, { "walk" });
+        REQUIRE(ctrl.isObject());
+        ctrl.property("play").callWithInstance(ctrl);
+        QJSValue cmds = layer.property("_state").property("_cmds");
+        REQUIRE(cmds.property("length").toInt() == 1);
+        CHECK(cmds.property(0).toString() == "panim_play:walk");
+    }
+}
+
+// The parser registers the first object of a shared name under the name and
+// each later one under DuplicateLayerKey(name, id).  The script side reads
+// those tables as plain maps, so a name resolves to the owner and the later
+// object stays reachable by id.
+TEST_SUITE("SceneScript layers sharing a name") {
+    static void seedDuplicate(ScriptEnv & env) {
+        env.engine.evaluate(
+            "_layerInitStates['s'] = { o:[0,0,0], s:[0.2,0.2,0.2], a:[0,0,0], sz:[0,0], v:true };\n"
+            "_layerInitStates['s#3145'] = { o:[0,0.01,0.3], s:[0.0001,0.0001,0.0001],\n"
+            "                               a:[0,0,0], sz:[256,64], v:false, dn:'s' };\n"
+            "_layerNameToId['s'] = 3693;      _layerIdToName['3693'] = 's';\n"
+            "_layerNameToId['s#3145'] = 3145; _layerIdToName['3145'] = 's#3145';\n");
+    }
+
+    TEST_CASE("getLayer(name) returns the owner with its own state") {
+        ScriptEnv env;
+        seedDuplicate(env);
+        CHECK(env.engine.evaluate("thisScene.getLayer('s').visible").toBool());
+        CHECK(env.engine.evaluate("thisScene.getLayer('s').scale.x").toNumber() ==
+              doctest::Approx(0.2));
+    }
+
+    TEST_CASE("a scale write through the shared name dispatches to the owner's id") {
+        ScriptEnv env;
+        seedDuplicate(env);
+        env.engine.evaluate("thisScene.getLayer('s').scale = new Vec3(3, 3, 3);");
+        QJSValue out = env.engine.evaluate("_collectDirtyLayers()");
+        REQUIRE(out.property("length").toInt() == 17);
+        CHECK(out.property(0).toInt() == 3693);
+    }
+
+    TEST_CASE("a script bound under the duplicate's key writes to the duplicate, not the owner") {
+        ScriptEnv env;
+        seedDuplicate(env);
+        env.engine.evaluate("thisScene.getLayer('s#3145').visible = true;");
+        QJSValue out = env.engine.evaluate("_collectDirtyLayers()");
+        REQUIRE(out.property("length").toInt() == 17);
+        CHECK(out.property(0).toInt() == 3145);
+        CHECK(env.engine.evaluate("thisScene.getLayer('s').visible").toBool());
+        CHECK(env.engine.evaluate("thisScene.getLayer('s').scale.x").toNumber() ==
+              doctest::Approx(0.2));
+    }
+
+    TEST_CASE("a layer registered under a derived key reports its authored name") {
+        ScriptEnv env;
+        seedDuplicate(env);
+        CHECK(env.engine.evaluate("thisScene.getLayerByID(3145).name").toString() == "s");
+        CHECK(env.engine.evaluate("thisScene.getLayer('s#3145').name").toString() == "s");
+        CHECK(env.engine.evaluate("thisScene.getLayerByID(3693).name").toString() == "s");
+    }
+
+    TEST_CASE("getLayerIndex of a duplicate's proxy is the duplicate's id, not the owner's") {
+        ScriptEnv env;
+        seedDuplicate(env);
+        CHECK(
+            env.engine.evaluate("thisScene.getLayerIndex(thisScene.getLayerByID(3145))").toInt() ==
+            3145);
+        CHECK(
+            env.engine.evaluate("thisScene.getLayerIndex(thisScene.getLayerByID(3693))").toInt() ==
+            3693);
+    }
+
+    TEST_CASE("the later duplicate is still reachable by id") {
+        ScriptEnv env;
+        seedDuplicate(env);
+        CHECK(env.engine.evaluate("thisScene.getLayerByID(3145).visible").toBool() == false);
+        CHECK(env.engine.evaluate("thisScene.getLayerByID(3145).scale.x").toNumber() ==
+              doctest::Approx(0.0001));
+        CHECK(env.engine.evaluate("thisScene.getLayerByID(3693).scale.x").toNumber() ==
+              doctest::Approx(0.2));
+    }
+}

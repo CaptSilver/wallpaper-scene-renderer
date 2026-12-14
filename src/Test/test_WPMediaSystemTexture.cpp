@@ -154,6 +154,42 @@ TEST_SUITE("CopyImageMip0") {
 }
 
 TEST_SUITE("ResolveMediaSystemTexture") {
+    TEST_CASE("a layer-composite fallback registers the linked layer's own texture, not a "
+              "transparent placeholder") {
+        // The authored fallback is a render-target link; it can never decode,
+        // but the layer behind it has a static material texture that can.
+        Fixture fixture("cover", 64, 32);
+        Scene   scene;
+        scene.imageParser.reset(fixture.parser.release());
+        scene.imgIdToSourceTexture[398] = "cover";
+
+        auto out = ResolveMediaSystemTexture(
+            "$mediaPreviousThumbnail", "_rt_imageLayerComposite_398_a", &scene);
+        CHECK(out == "$mediaPreviousThumbnail");
+
+        REQUIRE(scene.mediaTextureSlots.size() == 1);
+        const auto& slot = scene.mediaTextureSlots[0];
+        CHECK(slot.width == 64);
+        CHECK(slot.height == 32);
+        auto shape = InspectImageForTesting(slot.placeholder);
+        REQUIRE(shape.ok);
+        CHECK(shape.a == 0xAB);
+    }
+
+    TEST_CASE("a layer-composite fallback whose layer has no static texture still gets the "
+              "transparent placeholder") {
+        Fixture fixture("cover", 64, 32);
+        Scene   scene;
+        scene.imageParser.reset(fixture.parser.release());
+
+        ResolveMediaSystemTexture(
+            "$mediaPreviousThumbnail", "_rt_imageLayerComposite_77_a", &scene);
+
+        REQUIRE(scene.mediaTextureSlots.size() == 1);
+        CHECK(scene.mediaTextureSlots[0].width == kMediaSystemTextureFallbackSize);
+        CHECK(InspectImageForTesting(scene.mediaTextureSlots[0].placeholder).a == 0);
+    }
+
     TEST_CASE("unrecognized name returns the original unchanged, no registration") {
         Fixture fixture("SS");
         Scene   scene;

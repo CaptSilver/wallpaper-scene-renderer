@@ -85,7 +85,6 @@ inline bool hitTestLayerProxy(const QJSValue& thisLayerProxy, float sceneX, floa
     float sw = (float)size.property("x").toNumber();
     float sh = (float)size.property("y").toNumber();
     if (sw <= 0 || sh <= 0) return false;
-    (void)usedWorld;
 
     // Apply parallax shift so the hit-test matches the rendered visual.
     // Mirrors WPShaderValueUpdater.cpp's MVP branch.
@@ -101,6 +100,20 @@ inline bool hitTestLayerProxy(const QJSValue& thisLayerProxy, float sceneX, floa
             ox += paraX;
             oy += paraY;
         }
+    }
+
+    // An aligned layer's card is drawn off its origin by `anchor`, after the
+    // parallax shift (which the renderer takes from the bare node origin).
+    // With a world origin the shift comes pre-transformed (`worldAnchor`), so a
+    // mirrored or rotated layer keeps its card on the side it is drawn.
+    QJSValue anchor      = state.property("anchor");
+    QJSValue worldAnchor = state.property("worldAnchor");
+    if (usedWorld && worldAnchor.isObject()) {
+        ox += (float)worldAnchor.property("x").toNumber();
+        oy += (float)worldAnchor.property("y").toNumber();
+    } else if (anchor.isObject()) {
+        ox += (float)anchor.property("x").toNumber() * sx;
+        oy += (float)anchor.property("y").toNumber() * sy;
     }
 
     float halfW = sw * std::abs(sx) / 2.0f;

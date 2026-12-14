@@ -7,8 +7,9 @@
 namespace wallpaper::vulkan
 {
 
-// The fence-bearing section of one swapchain frame: wait on the slot's frame
-// fence, record, then reset that fence and submit with it.
+// The fence-bearing section of one frame, shared by the swapchain and
+// offscreen draw paths: wait on the slot's frame fence, record, then reset
+// that fence and submit with it.
 //
 // The ordering is the whole point.  A frame records into slot
 // frame_index % frames_in_flight, and the fence living in that slot is what
@@ -45,8 +46,22 @@ struct FrameFenceCycleOps {
 // route through its device-lost check, VK_SUCCESS otherwise.  `submitted`
 // tells a successful caller whether the frame actually reached the submit —
 // false means it was abandoned and there is nothing to present.  frame_index
-// advances only on a submit.
+// advances only on a submit.  `fence_stranded` (optional) is set when the
+// fence was reset and the submit then failed, so nothing will ever signal it;
+// it stays false for every failure before the reset.
 VkResult runFrameFenceCycle(const FrameFenceCycleOps& ops, std::uint64_t& frame_index,
-                            bool& submitted);
+                            bool& submitted, bool* fence_stranded = nullptr);
+
+// Whether the caller has to rebuild the device-side state after a failed cycle.
+// DEVICE_LOST always does.  So does a stranded fence: a submit that fails
+// leaves the fence unsignalled (vkQueueSubmit only signals it on success), and
+// the cycle already reset it, so the next wait on this slot can never retire.
+// That wait would burn its whole retry budget (3 x 10 s) and then report a
+// fabricated DEVICE_LOST; going straight to the rebuild skips the stall.
+// A cheaper re-signal is not safe: it would be another submit on a queue that
+// just failed one.
+inline bool frameCycleNeedsRecovery(VkResult result, bool fence_stranded) noexcept {
+    return result == VK_ERROR_DEVICE_LOST || fence_stranded;
+}
 
 } // namespace wallpaper::vulkan

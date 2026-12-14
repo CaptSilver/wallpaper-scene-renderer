@@ -760,6 +760,22 @@ var _layerList = [];
 // not once per frame.  Fresh per load since the QJSEngine is recreated on
 // every wallpaper switch.
 var _loggedUnknownLayers = {};
+// The saved size as a Vec2, fresh on every call.  Scripts clamp drag targets by
+// writing into what they read, so a shared object would carry one script's edit
+// into the next read (and into every other layer's view of it).
+function _bakedLayerSize(init) {
+  return init && init.sz ? Vec2(init.sz[0], init.sz[1]) : Vec2(0, 0);
+}
+// What thisLayer.size reads: the box a text layer's text currently lays out to
+// (the saved size goes stale as soon as the text changes), else the saved size.
+function _layerSize(init, name) {
+  if (typeof __sceneBridge !== 'undefined' && __sceneBridge.getLayerTextBox) {
+    var b = __sceneBridge.getLayerTextBox(name);
+    if (b && b.length === 2 && Number.isFinite(+b[0]) && Number.isFinite(+b[1]))
+      return Vec2(+b[0], +b[1]);
+  }
+  return _bakedLayerSize(init);
+}
 function _makePoolLayerProxy(name) {
   var init = _layerInitStates[name];
   var _origin = init ? Vec3(init.o[0], init.o[1], init.o[2]) : Vec3(0,0,0);
@@ -781,8 +797,7 @@ function _makePoolLayerProxy(name) {
         alpha:   1.0,
         visible: init ? init.v : true,
         color:   Vec3(1, 1, 1),
-        size:    init && init.sz ? {x: init.sz[0], y: init.sz[1]}
-                                  : {x: 0, y: 0}
+        size:    _bakedLayerSize(init)
       };
     }
   };
@@ -822,46 +837,79 @@ function _makeLayerProxy(name) {
     origin: Vec3(init.o[0], init.o[1], init.o[2]),
     scale:  Vec3(init.s[0], init.s[1], init.s[2]),
     angles: Vec3(init.a[0], init.a[1], init.a[2]),
-    size: init.sz ? {x:init.sz[0], y:init.sz[1]} : {x:0, y:0},
+    anchor: init.an ? {x:init.an[0], y:init.an[1]} : {x:0, y:0},
     parallaxDepth: init.pd ? {x:init.pd[0], y:init.pd[1]} : {x:0, y:0},
     _woBaked: init.wo ? Vec3(init.wo[0], init.wo[1], init.wo[2]) : null,
     _wsBaked: init.ws ? Vec3(init.ws[0], init.ws[1], init.ws[2]) : null,
+    _waBaked: init.wa ? {x:init.wa[0], y:init.wa[1]} : null,
     visible: init.v, alpha: 1.0,
     text: (init.text !== undefined ? init.text : ''), pointsize: init.ps || 0,
     name: name, _dirty: {}, _cmds: []
   } : { origin: Vec3(0,0,0), scale: Vec3(1,1,1),
-        angles: Vec3(0,0,0), size: {x:0, y:0},
+        angles: Vec3(0,0,0), anchor: {x:0, y:0},
         parallaxDepth: {x:0, y:0},
-        _woBaked: null, _wsBaked: null,
+        _woBaked: null, _wsBaked: null, _waBaked: null,
         visible: true, alpha: 1.0,
         text: '', pointsize: 0,
         name: name, _dirty: {}, _cmds: [] };
+  // The live world matrix, or null while the bridge cannot answer yet: the
+  // first read after load is what enables the per-frame cache, and ids with no
+  // cached entry also come back as identity.  Callers fall back to the baked
+  // values then, so load-time reads agree with the parse-time bake.
+  function _liveWorldMatrix() {
+    if (typeof __sceneBridge === 'undefined' || !__sceneBridge.getLayerWorldTransform) return null;
+    var m = __sceneBridge.getLayerWorldTransform(_s.name);
+    if (!m || m.length !== 16) return null;
+    var identity = true;
+    for (var k = 0; k < 16; k++) {
+      var v = +m[k];
+      if (!Number.isFinite(v)) return null;
+      if (v !== ((k % 5 === 0) ? 1 : 0)) identity = false;
+    }
+    return identity ? null : m;
+  }
   Object.defineProperty(_s, 'worldOrigin', {
     get: function() {
-      if (typeof __sceneBridge !== 'undefined' && __sceneBridge.getLayerWorldTransform) {
-        var m = __sceneBridge.getLayerWorldTransform(_s.name);
-        if (m && m.length === 16 && Number.isFinite(+m[12]) && Number.isFinite(+m[13])) {
-          var tx = +m[12], ty = +m[13];
-          if (tx !== 0 || ty !== 0) return Vec3(tx, ty, +m[14]||0);
-        }
+      var m = _liveWorldMatrix();
+      if (m) {
+        var tx = +m[12], ty = +m[13];
+        if (tx !== 0 || ty !== 0) return Vec3(tx, ty, +m[14]||0);
       }
       return _s._woBaked;
     }, enumerable: true, configurable: true });
   Object.defineProperty(_s, 'worldScale', {
     get: function() {
-      if (typeof __sceneBridge !== 'undefined' && __sceneBridge.getLayerWorldTransform) {
-        var m = __sceneBridge.getLayerWorldTransform(_s.name);
-        if (m && m.length === 16 && Number.isFinite(+m[0]) && Number.isFinite(+m[5])) {
-          var sx = Math.sqrt((+m[0])*(+m[0]) + (+m[1])*(+m[1]) + (+m[2])*(+m[2]));
-          var sy = Math.sqrt((+m[4])*(+m[4]) + (+m[5])*(+m[5]) + (+m[6])*(+m[6]));
-          var sz = Math.sqrt((+m[8])*(+m[8]) + (+m[9])*(+m[9]) + (+m[10])*(+m[10]));
-          if (sx > 0 && sy > 0) return Vec3(sx, sy, sz);
-        }
+      var m = _liveWorldMatrix();
+      if (m) {
+        var sx = Math.sqrt((+m[0])*(+m[0]) + (+m[1])*(+m[1]) + (+m[2])*(+m[2]));
+        var sy = Math.sqrt((+m[4])*(+m[4]) + (+m[5])*(+m[5]) + (+m[6])*(+m[6]));
+        var sz = Math.sqrt((+m[8])*(+m[8]) + (+m[9])*(+m[9]) + (+m[10])*(+m[10]));
+        if (sx > 0 && sy > 0) return Vec3(sx, sy, sz);
       }
       return _s._wsBaked;
     }, enumerable: true, configurable: true });
+  // The card anchor through the live world matrix (column-major, so the
+  // columns are the layer's x and y axes).  Keeps sign and rotation, which the
+  // magnitude-only worldScale drops.
+  Object.defineProperty(_s, 'worldAnchor', {
+    get: function() {
+      var m = _liveWorldMatrix();
+      if (m) {
+        var ax = _s.anchor.x, ay = _s.anchor.y;
+        return {x: (+m[0])*ax + (+m[4])*ay, y: (+m[1])*ax + (+m[5])*ay};
+      }
+      return _s._waBaked;
+    }, enumerable: true, configurable: true });
+  // The cursor hit test reads _state.size, so it must stay live here (text
+  // layers hit-test against the laid-out box, not the stale saved one).
+  Object.defineProperty(_s, 'size', {
+    get: function() { return _layerSize(init, name); },
+    enumerable: true, configurable: true });
   var p = {};
-  Object.defineProperty(p, 'name', { get: function(){return _s.name;}, enumerable:true });
+  // A later duplicate is keyed by name#id; scripts see the authored name.
+  Object.defineProperty(p, 'name', {
+    get: function(){ return (init && typeof init.dn === 'string') ? init.dn : _s.name; },
+    enumerable:true });
   Object.defineProperty(p, 'debug', { get: function(){return undefined;}, enumerable:true });
   var vec3Props = ['origin','scale','angles'];
   for (var i=0; i<vec3Props.length; i++) {
@@ -899,8 +947,7 @@ function _makeLayerProxy(name) {
       alpha:   1.0,
       visible: init ? init.v : true,
       color:   Vec3(1, 1, 1),
-      size:    init && init.sz ? {x: init.sz[0], y: init.sz[1]}
-                                : {x: 0, y: 0}
+      size:    _bakedLayerSize(init)
     };
   };
   var scalarProps = ['visible','alpha'];
@@ -925,7 +972,7 @@ function _makeLayerProxy(name) {
     enumerable: true
   });
   Object.defineProperty(p, 'size', {
-    get: function(){ return _s.size; },
+    get: function(){ return _layerSize(init, name); },
     enumerable: true
   });
   if (init && init.halign && _s.halign === undefined) _s.halign = init.halign;
@@ -1139,7 +1186,7 @@ function _makeLayerProxy(name) {
 }
 var _nullProxy = (function() {
   var _s = { origin:Vec3(0,0,0), scale:Vec3(1,1,1),
-    angles:Vec3(0,0,0), size:{x:0,y:0},
+    angles:Vec3(0,0,0),
     visible:false, alpha:0, text:'', name:'', _dirty:{} };
   var p = {};
   Object.defineProperty(p, 'name', {get:function(){return '';}, enumerable:true});
@@ -1164,7 +1211,7 @@ var _nullProxy = (function() {
     })(scalarProps[j]);
   }
   Object.defineProperty(p, 'text', {get:function(){return '';}, set:function(v){}, enumerable:true});
-  Object.defineProperty(p, 'size', {get:function(){return _s.size;}, enumerable:true});
+  Object.defineProperty(p, 'size', {get:function(){return Vec2(0,0);}, enumerable:true});
   p.play = function(){}; p.stop = function(){};
   p.pause = function(){}; p.isPlaying = function(){return false;};
   p.getTextureAnimation = function(){
@@ -1440,6 +1487,14 @@ function _collectDirtyLayers() {
 }
 )JS";
 
+// The `name` property of a sound-layer proxy, spliced into
+// _makeSoundLayerProxy (SceneBackend::buildSoundStates and the test fixture).
+// A later sound sharing a name is keyed "name#id"; scripts read the authored
+// name from the state's `dn`.
+inline constexpr const char* kSoundProxyNameJs =
+    "Object.defineProperty(p, 'name', { get: function(){return "
+    "typeof info.dn === 'string' ? info.dn : _s.name;}, enumerable:true });\n";
+
 // getLayer patches: buildSoundStates() chains kSoundLayerGetLayerPatchJs in
 // front of the base kLayerProxyJs getLayer when the scene has sound layers;
 // kFinalGetLayerSafetyJs is always installed last.  A SceneScript author's
@@ -1467,6 +1522,30 @@ inline constexpr const char* kSoundLayerGetLayerPatchJs =
     "    console.log('getLayer: unknown layer: ' + name);\n"
     "  }\n"
     "  return null;\n"
+    "};\n";
+
+// Layer lookups by id and index, over _layerIdToName / _layerNameToId (the
+// host defines both before this runs).  getLayerIndex accepts a name or a layer
+// proxy (Blue Archive 2764537029's visualizer passes thisLayer directly); a
+// proxy resolves through its registered key, since the authored name of a later
+// duplicate would hit the owner's id.
+inline constexpr const char* kLayerIdLookupJs =
+    "thisScene.getLayerByID = function(id) {\n"
+    "  var name = _layerIdToName[id];\n"
+    "  return name ? thisScene.getLayer(name) : null;\n"
+    "};\n"
+    "thisScene.getLayerCount = function() {\n"
+    "  return Object.keys(_layerInitStates).length;\n"
+    "};\n"
+    "thisScene.getLayerIndex = function(arg) {\n"
+    "  var key = arg;\n"
+    "  if (arg && typeof arg === 'object') {\n"
+    "    if (arg._state && typeof arg._state.name === 'string') key = arg._state.name;\n"
+    "    else if (typeof arg.name === 'string') key = arg.name;\n"
+    "  }\n"
+    "  if (typeof key !== 'string') return -1;\n"
+    "  var id = _layerNameToId[key];\n"
+    "  return (typeof id === 'number') ? id : -1;\n"
     "};\n";
 
 inline constexpr const char* kFinalGetLayerSafetyJs =

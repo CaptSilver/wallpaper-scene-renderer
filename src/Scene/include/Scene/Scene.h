@@ -12,6 +12,8 @@
 #include "SceneLight.hpp"
 #include "WPPropertyAnimation.h"
 #include "Type.hpp"
+#include "TextLimits.h"
+#include "TextCanvasPlan.h"
 
 #include "Core/NoCopyMove.hpp"
 
@@ -52,9 +54,38 @@ struct TextLayerInfo {
                           // SceneScript thisLayer.font round-trip and for VFS re-resolution
                           // when the JS proxy swaps the font at runtime.
     float       pointsize;
+    float       initialPointsize { 0.0f }; // as parsed; never written after
     i32         texWidth;
     i32         texHeight;
-    i32         padding;
+    // The editor's padding round the text box, per axis, in layer units; zero for
+    // a layer that draws straight to the screen.
+    TextPadding padding;
+    // The box the current text lays out to (content plus padding on both sides),
+    // in layer units.  This is the size thisLayer.size reports; the saved size
+    // goes stale once the text changes.
+    i32        layoutW { 0 }, layoutH { 0 };
+    TextLimits limits; // authored width/row limits, applied on every re-raster
+    // Every layer draws into a canvas planned at parse from the layout of its
+    // text (see PlanTextCanvas).  Its extent is texWidth x texHeight.  A
+    // growable layer replaces it when text outgrows it and is clipped only past
+    // the growth limits; a layer whose effect chain cuts its render targets from
+    // the canvas is not growable and clips instead.
+    bool           growable { true };
+    TextCanvasPlan canvas;
+    double         unitsPerPoint { 1.0 }; // layout/draw scale of the canvas
+    bool           overflowLogged { false };
+    // The canvas grows when text outgrows it (see GrowTextCanvas), up to these
+    // box sizes.  0 means the library-wide limit.
+    i32 growLimitW { 0 }, growLimitH { 0 };
+    // Set when the GPU refused to grow the canvas for this text at this point
+    // size.  The same text is then drawn clipped instead of retrying every
+    // frame; any change of text or point size tries growing again.
+    bool        growFailed { false };
+    std::string growFailedText;
+    float       growFailedPointsize { 0.0f };
+    // The scene node whose mesh is this layer's card, rewritten when the canvas
+    // grows.  Owned by the scene graph.
+    SceneNode*  node { nullptr };
     std::string halign;
     std::string valign;
     std::string currentText;              // last rendered text
@@ -89,8 +120,12 @@ struct SceneColorScript {
 // the same (nodeId, effectIdx, uniformName, floats) wire as
 // thisLayer.getEffect(...).getMaterial().setValue(...).
 struct SceneShaderValueScript {
-    i32                id { -1 };        // owning layer id (Scene::nodeNameToId)
-    i32                effectIdx { 0 };  // index into effects[] (0-based)
+    i32 id { -1 };       // owning layer id (Scene::nodeNameToId)
+    i32 effectIdx { 0 }; // index into the layer's scene.json effects array
+    // Position of that effect in the layer's built effect list, which is what
+    // the render thread indexes.  Differs from effectIdx once an earlier effect
+    // went unbuilt or failed to compile; -1 when this effect itself is gone.
+    i32                builtEffectIdx { -1 };
     std::string        uniformName;      // author-facing name (alias-resolved at drain)
     std::string        script;           // JavaScript source
     std::string        scriptProperties; // JSON-serialized initial scriptProperties
@@ -160,6 +195,23 @@ struct ScenePropertyScript {
     i32                  animationLayerIndex { -1 }; // Attachment::AnimationLayer → 0-based idx
     i32                  effectIndex { -1 }; // Attachment::Effect → compacted (post-build) index
 };
+// Key under which a layer that shares its name with an earlier one is
+// registered (nodeNameToId, layerInitialStates, ...).  The earlier layer owns
+// the bare name; this keeps the later one addressable by id without letting it
+// shadow the owner.
+inline std::string DuplicateLayerKey(const std::string& name, i32 id) {
+    return name + "#" + std::to_string(id);
+}
+// Same, but never a key some other object already goes by: a layer authored as
+// "X#20" must keep that name even when a later "X" with id 20 needs a key.
+// `taken` says whether a key is spoken for (registered or authored).
+template<typename Taken>
+inline std::string UniqueDuplicateLayerKey(const std::string& name, i32 id, Taken&& taken) {
+    std::string key = DuplicateLayerKey(name, id);
+    while (taken(key)) key = DuplicateLayerKey(key, id);
+    return key;
+}
+
 class Scene : NoCopy, NoMove {
 public:
     Scene();
@@ -590,8 +642,26 @@ public:
         float duration { 0.0f }; // sum of authored frametimes, seconds
         bool  isManualPin { false };
     };
-    std::unordered_map<i32, NodeSpriteSnapshot> nodeSpriteSnapshot;
-    mutable std::mutex                          nodeSpriteSnapshotMutex;
+    // Laid-out box per text layer id, mirrored from TextLayerInfo each time the
+    // render thread settles a text layer so the script thread can read it
+    // without touching textLayers.
+    void SetTextLayerBox(i32 id, i32 w, i32 h) {
+        std::lock_guard<std::mutex> lk(textLayerBoxMutex);
+        textLayerBox[id] = { w, h };
+    }
+    bool GetTextLayerBox(i32 id, i32& w, i32& h) const {
+        std::lock_guard<std::mutex> lk(textLayerBoxMutex);
+        auto                        it = textLayerBox.find(id);
+        if (it == textLayerBox.end()) return false;
+        w = it->second.first;
+        h = it->second.second;
+        return true;
+    }
+
+    std::unordered_map<i32, NodeSpriteSnapshot>  nodeSpriteSnapshot;
+    mutable std::mutex                           nodeSpriteSnapshotMutex;
+    std::unordered_map<i32, std::pair<i32, i32>> textLayerBox;
+    mutable std::mutex                           textLayerBoxMutex;
     // Consumer-gate flag.  Latched true by the first call to
     // getLayerSpriteSnapshot (thisLayer.getTextureAnimation() bridge).
     // The per-frame producer in WPShaderValueUpdater skips publication
@@ -602,10 +672,18 @@ public:
 
     // Layer name → initial transform state for JS proxy initialization
     struct LayerInitialState {
+        // The authored name when the layer is registered under a derived key
+        // (a later duplicate); scripts read this as thisLayer.name.  Empty when
+        // the key is the name.
+        std::string          displayName;
         std::array<float, 3> origin { 0, 0, 0 };
         std::array<float, 3> scale { 1, 1, 1 };
         std::array<float, 3> angles { 0, 0, 0 };
         std::array<float, 2> size { 0, 0 }; // layer pixel dimensions for hit testing
+        // Where the card's centre sits relative to the authored origin, in the
+        // layer's own (unscaled) space.  Non-zero for aligned layers, whose card
+        // is drawn off the node; hit testing adds it to the centre.
+        std::array<float, 2> anchor { 0, 0 };
         // Per-layer parallax depth (default 0 = no parallax).  Cursor hit-
         // testing mirrors WPShaderValueUpdater's MVP adjustment so clicks
         // land where the parallax-shifted layer is actually rendered.
@@ -622,6 +700,9 @@ public:
         // runtime accept hit-test drift until next setSource.
         std::array<float, 3> worldOrigin { 0, 0, 0 };
         std::array<float, 3> worldScale { 1, 1, 1 };
+        // The card anchor pushed through the layer's world linear part, so a
+        // mirrored or rotated layer's card lands on the side it is drawn.
+        std::array<float, 2> worldAnchor { 0, 0 };
     };
     std::unordered_map<std::string, LayerInitialState> layerInitialStates;
 
@@ -672,7 +753,8 @@ public:
 
     // Sound layer info for SceneScript play/stop/pause API (enumerateLayers)
     struct SoundLayerInfo {
-        std::string name;
+        std::string name;        // registration key
+        std::string displayName; // authored name when the key is derived; else empty
         float       initialVolume { 1.0f };
         bool        startsilent { false };
         void*       streamPtr { nullptr }; // WPSoundStream* (type-erased)
@@ -718,6 +800,15 @@ public:
         std::shared_ptr<SceneMesh> mesh;
         std::string                uniform;
         ConstantAnimation          anim;
+        // Which constant this is, so a script holding the layer, effect and
+        // constant name can start or stop it.  constName is the author-facing
+        // key from scene.json (uniform is the GLSL name it resolves to).
+        i32 layerId { -1 };
+        // Index into the layer's scene.json effects array, which is what
+        // scripts count by.  Not the built-effect position: an effect that was
+        // never built still occupies its slot here.
+        i32         effectIdx { -1 };
+        std::string constName {};
     };
     std::vector<EffectUniformAnimation> effectUniformAnimations;
 

@@ -35,6 +35,7 @@ struct WPSoundObject {
     float                    volume { 1.0f };
     bool                     visible { true };
     bool                     startsilent { false };
+    int32_t                  id { -1 };
     std::string              name;
     std::vector<std::string> sound;
     bool                     hasVolumeScript { false };
@@ -86,6 +87,7 @@ struct WPSoundObject {
         // parse-time use.
         GET_JSON_NAME_VALUE_LIVE_NOWARN(json, "visible", visible);
         GET_JSON_NAME_VALUE_NOWARN(json, "startsilent", startsilent);
+        GET_JSON_NAME_VALUE_NOWARN(json, "id", id);
         GET_JSON_NAME_VALUE_NOWARN(json, "name", name);
         if (! json.contains("sound") || ! json.at("sound").is_array()) {
             return false;

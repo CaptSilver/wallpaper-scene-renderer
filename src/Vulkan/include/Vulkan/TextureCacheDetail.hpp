@@ -164,6 +164,15 @@ inline UploadPublish planUploadPublish(std::size_t slots_built, std::size_t slot
 // staging that would ask Vulkan for a zero-size VkBuffer, which is invalid.
 inline bool mipHasPayload(long long size, const void* data) { return size > 0 && data != nullptr; }
 
+// Whether a source image can be re-uploaded into a cached texture.  The copy
+// takes its extent from the source, so a source of another size writes past
+// (or short of) the VkImage; a text layer whose canvas changed has to replace
+// its texture instead.
+inline bool uploadExtentMatches(std::uint32_t cachedW, std::uint32_t cachedH, std::uint32_t srcW,
+                                std::uint32_t srcH) {
+    return cachedW == srcW && cachedH == srcH;
+}
+
 // Rate-limit a per-texture upload-failure log.  `prior_failures` is how many
 // times in a row this texture already refused.  Video textures re-upload every
 // frame and a text layer retries every frame until it lands, so a permanently

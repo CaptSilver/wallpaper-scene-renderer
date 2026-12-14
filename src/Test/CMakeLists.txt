@@ -70,6 +70,12 @@ add_executable(backend_scene_tests
     test_ColorBlendOverride.cpp
     test_EffectUniformAnimation.cpp
     test_WPTextLayer.cpp
+    test_TextLayout.cpp
+    test_TextBoxLayout.cpp
+    test_TextCanvasPlan.cpp
+    test_TextLayerGrowth.cpp
+    test_TextTextureReplace.cpp
+    test_TextBoxRaster.cpp
     test_WPTextRenderer.cpp
     test_WPTextRendererGlyphCache.cpp
     test_WPGlyphCoverageMessage.cpp
@@ -167,6 +173,7 @@ add_executable(backend_scene_tests
     test_FenceWaitRetry.cpp
     ${SRC_DIR}/VulkanRender/FenceWaitRetry.cpp
     test_FrameFenceCycle.cpp
+    test_RecoveryBackoff.cpp
     test_TripleSwapchain.cpp
     test_ExInteropSync.cpp
     test_ExImageParametersFd.cpp
@@ -250,6 +257,7 @@ add_executable(backend_scene_tests
     # lib), so pull the queue's .cpp in directly for the unit test.
     ${SRC_DIR}/Scene/PendingUpdateQueues.cpp
     test_FramePacing.cpp
+    test_FrameTimerResume.cpp
     test_ThreadTimer.cpp
     test_FrameTimer.cpp
     # Pacing math lifted out of FrameTimer.  backend_scene_tests compiles the

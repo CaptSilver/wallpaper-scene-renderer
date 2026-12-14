@@ -16,6 +16,7 @@
 #include "Scene/Scene.h"
 #include "Scene/SceneImageEffectLayer.h"
 #include "Vulkan/StagingBuffer.hpp"
+#include "VulkanRender/TextureRetarget.hpp"
 #include "Vulkan/GraphicsPipeline.hpp"
 #include "SpriteAnimation.hpp"
 #include "Interface/IShaderValueUpdater.h"
@@ -653,6 +654,15 @@ public:
     virtual ~CustomShaderPass();
 
     void setDescTex(u32 index, std::string_view tex_key);
+
+    // Points every binding of the bitmap texture `key` at `fresh`, after the
+    // texture behind that key was replaced.  Returns how many changed.
+    std::size_t retargetTexture(std::string_view key, const ImageSlotsRef& fresh);
+
+    // Rewrites the vertex data of a static mesh in the staging buffer, after
+    // the mesh's contents changed in place with the same vertex count.  The
+    // caller uploads.  False when this pass has no such mesh.
+    bool rewriteStaticVertices(StagingBuffer& vertexBuf);
 
     // Re-copies the output and input handles from their slots when a slot's
     // generation moved or its image appeared or vanished.

@@ -37,6 +37,7 @@
 
 #include <QtCore/QRegularExpression>
 #include <QtCore/QString>
+#include <QtCore/QStringList>
 
 namespace wek::qml_helper
 {
@@ -71,6 +72,271 @@ inline bool dropOneTrailingBrace(QString& src) {
     if (i < 0 || src[i] != QLatin1Char('}')) return false;
     src.remove(i, 1);
     return true;
+}
+
+namespace detail
+{
+
+inline bool isIdentChar(QChar c) { return c.isLetterOrNumber() || c == '_' || c == '$'; }
+
+// WE scripts import these three names; each is a global in the script engine,
+// so an import binds names to that global instead of loading anything.
+inline bool isKnownScriptModule(const QString& m) {
+    return m == QLatin1String("WEMath") || m == QLatin1String("WEVector") ||
+           m == QLatin1String("WEColor");
+}
+
+struct ImportParse {
+    int     end { -1 }; // one past the declaration (and its `;`), -1 on failure
+    QString replacement;
+};
+
+// Parses what follows the `import` keyword.  Handles the forms WE scripts use:
+//   import 'M'            import X from 'M'        import * as X from 'M'
+//   import {a, b as c} from 'M'      import X, {a} from 'M'      import X, * as Y from 'M'
+// Returns end == -1 for anything else (dynamic import(), a property named
+// import, ...) so the caller leaves the text alone.
+inline ImportParse parseImportDeclaration(const QString& src, int pos) {
+    const int n      = src.size();
+    auto      skipWs = [&](int& i) {
+        while (i < n && src[i].isSpace()) ++i;
+    };
+    auto readIdent = [&](int& i) {
+        const int b = i;
+        while (i < n && isIdentChar(src[i])) ++i;
+        return src.mid(b, i - b);
+    };
+    auto readString = [&](int& i, QString& out) {
+        if (i >= n || (src[i] != '\'' && src[i] != '"')) return false;
+        const QChar q = src[i++];
+        const int   b = i;
+        while (i < n && src[i] != q && src[i] != '\n') ++i;
+        if (i >= n || src[i] != q) return false;
+        out = src.mid(b, i - b);
+        ++i;
+        return true;
+    };
+
+    ImportParse r;
+    int         i = pos;
+    skipWs(i);
+    QString module;
+    // (local name, imported member); empty member = the module object itself.
+    QList<QPair<QString, QString>> bindings;
+
+    if (i < n && (src[i] == '\'' || src[i] == '"')) {
+        if (! readString(i, module)) return r;
+    } else {
+        bool needFrom = false;
+        if (i < n && isIdentChar(src[i])) {
+            const QString def = readIdent(i);
+            if (def.isEmpty() || def == QLatin1String("from")) return r;
+            bindings.append({ def, QString() });
+            needFrom = true;
+            skipWs(i);
+            if (i < n && src[i] == ',') {
+                ++i;
+                skipWs(i);
+            }
+        }
+        if (i < n && src[i] == '*') {
+            ++i;
+            skipWs(i);
+            if (readIdent(i) != QLatin1String("as")) return r;
+            skipWs(i);
+            const QString ns = readIdent(i);
+            if (ns.isEmpty()) return r;
+            bindings.append({ ns, QString() });
+            needFrom = true;
+        } else if (i < n && src[i] == '{') {
+            ++i;
+            for (;;) {
+                skipWs(i);
+                if (i < n && src[i] == '}') {
+                    ++i;
+                    break;
+                }
+                const QString member = readIdent(i);
+                if (member.isEmpty()) return r;
+                QString local = member;
+                skipWs(i);
+                const int save = i;
+                if (readIdent(i) == QLatin1String("as")) {
+                    skipWs(i);
+                    local = readIdent(i);
+                    if (local.isEmpty()) return r;
+                } else {
+                    i = save;
+                }
+                bindings.append({ local, member });
+                skipWs(i);
+                if (i < n && src[i] == ',') ++i;
+            }
+            needFrom = true;
+        }
+        if (! needFrom) return r;
+        skipWs(i);
+        if (readIdent(i) != QLatin1String("from")) return r;
+        skipWs(i);
+        if (! readString(i, module)) return r;
+    }
+
+    // Swallow one trailing `;` so the rewrite does not leave an empty statement.
+    {
+        int j = i;
+        while (j < n && (src[j] == ' ' || src[j] == '\t')) ++j;
+        if (j < n && src[j] == ';') i = j + 1;
+    }
+
+    const bool  known = isKnownScriptModule(module);
+    QStringList decls;
+    for (const auto& [local, member] : bindings) {
+        // `var WEMath = WEMath` inside a function hoists the local and reads
+        // undefined, and the global is already visible under that name.
+        if (local == module) continue;
+        QString expr = QStringLiteral("undefined");
+        if (known || ! member.isEmpty()) {
+            // Guarded: a host that has not installed the module global still
+            // loads the script, and only a script that uses the alias fails.
+            const QString ref =
+                known ? QStringLiteral("(typeof %1 !== 'undefined' ? %1 : {})").arg(module)
+                      : QStringLiteral("{}");
+            // A named import falls back to an engine global of the same name:
+            // Vec2/Vec3/Vec4 are globals, not WEMath members, and the `var`
+            // below would otherwise hide them behind an undefined local.  The
+            // global object is fetched via Function() so strict mode and the
+            // hoisted local cannot get in the way.  A value that is just
+            // Object.prototype's (toString, constructor) is inherited, not
+            // exported, so it does not count as found.
+            expr = member.isEmpty()
+                       ? ref
+                       : QStringLiteral(
+                             "(function(m, g){ var k = '%1', p = Object.prototype;"
+                             " function has(o){ return o[k] !== undefined && o[k] !== p[k]; }"
+                             " return has(m) ? m[k] : (has(g) ? g[k] : undefined); })"
+                             "(%2, Function('return this')())")
+                             .arg(member, ref);
+        }
+        decls << local + QStringLiteral(" = ") + expr;
+    }
+    if (! decls.isEmpty())
+        r.replacement =
+            QStringLiteral("var ") + decls.join(QStringLiteral(", ")) + QLatin1Char(';');
+    // Keep line numbers stable for error messages.
+    r.replacement += QString(src.mid(pos, i - pos).count(QLatin1Char('\n')), QLatin1Char('\n'));
+    r.end = i;
+    return r;
+}
+
+} // namespace detail
+
+// Rewrite ES `import` declarations into `var` bindings of the module globals
+// the script engine already provides (WEMath, WEVector, WEColor).
+//
+// An import is recognised wherever a statement starts: at the start of the
+// input, after `;` or `}`, or after a newline.  Obfuscated scripts are a
+// single line, so the import sits mid-line (`...;'use strict';import*as a
+// from'WEMath';...`) with no whitespace around `*`, and a line-anchored strip
+// leaves it behind; inside the script's wrapper function it is then a
+// SyntaxError that drops the whole script.  Strings, template literals,
+// comments and regex literals are skipped, so text that merely contains the
+// word import is untouched.
+inline void normalizeEsImports(QString& src) {
+    if (! src.contains(QLatin1String("import"))) return;
+    const int n = src.size();
+    QString   out;
+    out.reserve(n);
+
+    bool regexOk  = true; // a `/` here starts a regex literal, not a division
+    bool boundary = true; // at the start of a statement
+    int  i        = 0;
+    while (i < n) {
+        const QChar c = src[i];
+        if (c.isSpace()) {
+            if (c == '\n') boundary = true;
+            out += c;
+            ++i;
+            continue;
+        }
+        if (c == '/' && i + 1 < n && src[i + 1] == '/') {
+            while (i < n && src[i] != '\n') out += src[i++];
+            continue;
+        }
+        if (c == '/' && i + 1 < n && src[i + 1] == '*') {
+            const int e   = src.indexOf(QLatin1String("*/"), i + 2);
+            const int end = e < 0 ? n : e + 2;
+            if (src.mid(i, end - i).contains(QLatin1Char('\n'))) boundary = true;
+            out += src.mid(i, end - i);
+            i = end;
+            continue;
+        }
+        if (c == '\'' || c == '"' || c == '`') {
+            int j = i + 1;
+            while (j < n && src[j] != c) {
+                if (src[j] == '\\')
+                    ++j;
+                else if (c != '`' && src[j] == '\n')
+                    break;
+                ++j;
+            }
+            j = qMin(j + 1, n);
+            out += src.mid(i, j - i);
+            i        = j;
+            regexOk  = false;
+            boundary = false;
+            continue;
+        }
+        if (c == '/' && regexOk) {
+            int  j       = i + 1;
+            bool inClass = false;
+            while (j < n && src[j] != '\n') {
+                if (src[j] == '\\')
+                    ++j;
+                else if (src[j] == '[')
+                    inClass = true;
+                else if (src[j] == ']')
+                    inClass = false;
+                else if (src[j] == '/' && ! inClass)
+                    break;
+                ++j;
+            }
+            j = qMin(j + 1, n);
+            out += src.mid(i, j - i);
+            i        = j;
+            regexOk  = false;
+            boundary = false;
+            continue;
+        }
+        if (detail::isIdentChar(c) || c == '\\') {
+            int j = i;
+            while (j < n && detail::isIdentChar(src[j])) ++j;
+            if (j == i) ++j;
+            const QString word = src.mid(i, j - i);
+            if (boundary && word == QLatin1String("import")) {
+                const detail::ImportParse p = detail::parseImportDeclaration(src, j);
+                if (p.end >= 0) {
+                    out += p.replacement;
+                    i        = p.end;
+                    regexOk  = true;
+                    boundary = true;
+                    continue;
+                }
+            }
+            out += word;
+            i                                    = j;
+            boundary                             = false;
+            static const QStringList kRegexAfter = { "return", "typeof", "case", "do",
+                                                     "else",   "in",     "of",   "void",
+                                                     "delete", "throw",  "new",  "instanceof" };
+            regexOk                              = kRegexAfter.contains(word);
+            continue;
+        }
+        out += c;
+        ++i;
+        boundary = (c == ';' || c == '}');
+        regexOk  = QStringLiteral("(,=:[!&|?{};+-*%<>~^").contains(c);
+    }
+    src = out;
 }
 
 } // namespace wek::qml_helper

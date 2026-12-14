@@ -125,6 +125,9 @@ struct VulkanRender::Impl {
     void DestroyRenderingResource(RenderingResources&);
 
     void clearLastRenderGraph(Scene* scene);
+    bool rewriteNodeMesh(SceneNode* node);
+    bool flushMeshUploads();
+    bool m_mesh_upload_pending { false };
     void compileRenderGraph(Scene&, rg::RenderGraph&);
     void UpdateCameraFillMode(Scene&, wallpaper::FillMode);
 
@@ -132,6 +135,27 @@ struct VulkanRender::Impl {
     void drawFrameSwapchain();
     void drawFrameOffscreen();
     void setRenderTargetSize(Scene&, rg::RenderGraph&);
+
+    // Routes a failed frame cycle into the device-lost recovery.  A submit
+    // failure other than DEVICE_LOST (e.g. out of memory) leaves the slot's
+    // fence reset and never signalled; see frameCycleNeedsRecovery.
+    // Returns false when the frame must stop.
+    bool checkFrameCycle(VkResult cycle, bool fence_stranded) {
+        if (cycle == VK_SUCCESS || cycle == VK_SUBOPTIMAL_KHR) return true;
+        LOG_ERROR("VkResult is \"%s\"", vvk::ToString(cycle));
+        if (frameCycleNeedsRecovery(cycle, fence_stranded)) {
+            // The recovery path says "device lost" either way; name the real
+            // cause (and record it for deviceLostFromStrandedFence) so a
+            // rebuild loop is readable.
+            if (cycle != VK_ERROR_DEVICE_LOST) {
+                LOG_ERROR("submit failed (%s) after fence reset; fence stranded, rebuilding device",
+                          vvk::ToString(cycle));
+                m_fence_stranded = true;
+            }
+            m_device_lost = true;
+        }
+        return false;
+    }
 
     Instance                m_instance;
     std::unique_ptr<Device> m_device;
@@ -154,8 +178,13 @@ struct VulkanRender::Impl {
     std::atomic<bool> m_inited { false };
     bool              m_pass_loaded { false };
     bool              m_device_lost { false };
-    bool              m_hdr_output { false };
-    bool              m_hdr_content { false };
+    // Set with m_device_lost when the cause was a submit that failed after its
+    // fence was reset, not a real VK_ERROR_DEVICE_LOST; lets the recovery log
+    // name what actually happened.
+    bool m_fence_stranded { false };
+
+    bool m_hdr_output { false };
+    bool m_hdr_content { false };
     // Set when Acquire or Present returns VK_ERROR_OUT_OF_DATE_KHR (Wayland
     // resize / output unplug). Consumed at the start of the next
     // drawFrameSwapchain to drop in a fresh swapchain via Swapchain::Recreate.
@@ -252,7 +281,8 @@ struct VulkanRender::Impl {
 // Returns true on success.  Keeps a small code footprint — PPM is a trivial
 // header-plus-RGB format, avoids pulling in a PNG encoder.
 static bool writeSwapchainToPPM(Device& device, VkImage swap_image, VkFormat swap_format,
-                                uint32_t width, uint32_t height, const std::string& path) {
+                                uint32_t width, uint32_t height, VkImageLayout layout,
+                                const std::string& path) {
     // Sized from the swapchain's real format: an HDR swapchain is RGBA16F, and a
     // 4-byte-per-pixel buffer let the image copy overrun it.
     const uint32_t bpp = BytesPerPixelFor(swap_format);
@@ -294,7 +324,8 @@ static bool writeSwapchainToPPM(Device& device, VkImage swap_image, VkFormat swa
     }
     vvk::CommandBuffer cmd(cmds[0], device.handle().Dispatch());
 
-    // 3) Record: transition swapchain image to TRANSFER_SRC, copy to buffer, back to PRESENT_SRC.
+    // 3) Record: transition swapchain image to TRANSFER_SRC, copy to buffer, back to its handoff
+    // layout.
     VkCommandBufferBeginInfo begin {
         .sType            = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .pNext            = nullptr,
@@ -311,7 +342,7 @@ static bool writeSwapchainToPPM(Device& device, VkImage swap_image, VkFormat swa
         .pNext               = nullptr,
         .srcAccessMask       = VK_ACCESS_MEMORY_READ_BIT,
         .dstAccessMask       = VK_ACCESS_TRANSFER_READ_BIT,
-        .oldLayout           = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
+        .oldLayout           = layout,
         .newLayout           = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
         .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
@@ -335,7 +366,7 @@ static bool writeSwapchainToPPM(Device& device, VkImage swap_image, VkFormat swa
     toPresent.srcAccessMask        = VK_ACCESS_TRANSFER_READ_BIT;
     toPresent.dstAccessMask        = VK_ACCESS_MEMORY_READ_BIT;
     toPresent.oldLayout            = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-    toPresent.newLayout            = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+    toPresent.newLayout            = layout;
     cmd.PipelineBarrier(
         VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, toPresent);
 
@@ -403,7 +434,9 @@ void VulkanRender::Impl::takeScreenshotIfRequested(VkImage swap_image, VkFormat 
         m_pending_screenshot_path.clear();
     }
     if (path.empty()) return;
-    writeSwapchainToPPM(*m_device, swap_image, swap_format, width, height, path);
+    const auto layout =
+        readbackLayout(classifyPresentTarget(m_with_surface, m_ex_swapchain != nullptr));
+    writeSwapchainToPPM(*m_device, swap_image, swap_format, width, height, layout, path);
     m_screenshot_done.store(true, std::memory_order_release);
 }
 
@@ -727,6 +760,9 @@ VulkanRender::~VulkanRender() {};
 
 bool VulkanRender::inited() const { return pImpl->m_inited; }
 bool VulkanRender::deviceLost() const { return pImpl->m_device_lost; }
+bool VulkanRender::deviceLostFromStrandedFence() const {
+    return pImpl->m_device_lost && pImpl->m_fence_stranded;
+}
 bool VulkanRender::hdrContent() const { return pImpl->m_hdr_content; }
 void VulkanRender::setSceneHdrContent(bool hdr) {
     if (! pImpl->m_finpass) return;
@@ -742,6 +778,25 @@ bool VulkanRender::reuploadTexture(const std::string& key, Image& image) {
     if (! pImpl->m_inited || ! pImpl->m_device) return false;
     return pImpl->m_device->tex_cache().ReuploadTex(key, image);
 }
+bool VulkanRender::replaceTexture(const std::string& key, Image& image) {
+    if (! pImpl->m_inited || ! pImpl->m_device) return false;
+    auto fresh = pImpl->m_device->tex_cache().ReplaceTex(key, image);
+    if (fresh.slots.empty()) return false;
+    for (auto* csp : pImpl->m_csp_by_pass)
+        if (csp != nullptr) csp->retargetTexture(key, fresh);
+    return true;
+}
+
+bool VulkanRender::rewriteNodeMesh(SceneNode* node) {
+    if (! pImpl->m_inited || ! pImpl->m_device || node == nullptr) return false;
+    return pImpl->rewriteNodeMesh(node);
+}
+
+bool VulkanRender::flushMeshUploads() {
+    if (! pImpl->m_inited || ! pImpl->m_device) return false;
+    return pImpl->flushMeshUploads();
+}
+
 void VulkanRender::clearLastRenderGraph(Scene* scene) { pImpl->clearLastRenderGraph(scene); };
 void VulkanRender::compileRenderGraph(Scene& scene, rg::RenderGraph& rg) {
     pImpl->compileRenderGraph(scene, rg);
@@ -1318,8 +1373,9 @@ void VulkanRender::Impl::drawFrameSwapchain() {
     // rides VK_TIMEOUT as operational (3 × 10 s grace) before promoting to
     // DEVICE_LOST so sustained GPU starvation (gaming + video encoding +
     // wallpaper) no longer wedges the renderer with an unsignalled fence.
-    bool submitted = false;
-    VVK_CHECK_DEVICE_LOST(runFrameFenceCycle(
+    bool           submitted = false;
+    bool           stranded  = false;
+    const VkResult cycle     = runFrameFenceCycle(
         FrameFenceCycleOps {
             .wait_fence =
                 [&rr]() {
@@ -1342,7 +1398,9 @@ void VulkanRender::Impl::drawFrameSwapchain() {
                 },
         },
         m_frame_index,
-        submitted));
+        submitted,
+        &stranded);
+    if (! checkFrameCycle(cycle, stranded)) return;
     if (! submitted) return;
     m_rt_ts_pending[slot] = m_rt_ts_recorded;
 
@@ -1402,86 +1460,109 @@ void VulkanRender::Impl::drawFrameOffscreen() {
     RenderingResources& rr    = m_rendering_resources[slot];
     ImageParameters     image = m_ex_swapchain->GetInprogressImage();
 
-    // Wait on THIS slot's previous submission (two frames back) — lets
-    // frame N+1 record while frame N's GPU work runs.  At steady state
-    // with GPU-fast scenes the wait is ~0; with GPU-slow scenes it's the
-    // GPU/CPU time delta, still less than the full GPU time.  Same
-    // bounded retry path as drawFrameSwapchain (3 × 10 s grace on
-    // VK_TIMEOUT before DEVICE_LOST promotion).
-    VVK_CHECK_DEVICE_LOST(waitFenceWithRetry(
-        [&rr](uint64_t wait_ns) {
-            return rr.fence_frame.Wait(wait_ns);
-        },
-        vk_wait_time));
-    VVK_CHECK_DEVICE_LOST(rr.fence_frame.Reset());
+    auto record_frame = [&]() -> bool {
+        m_dyn_buf->setCurrentSlot(slot);
 
-    m_dyn_buf->setCurrentSlot(slot);
+        m_finpass->setPresent(image);
 
-    m_finpass->setPresent(image);
+        (void)rr.command.Begin(VkCommandBufferBeginInfo {
+            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+            .pNext = nullptr,
+            .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+        });
+        m_dyn_buf->recordUpload(rr.command);
 
-    (void)rr.command.Begin(VkCommandBufferBeginInfo {
-        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-        .pNext = nullptr,
-        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-    });
-    m_dyn_buf->recordUpload(rr.command);
-
-    {
-        static bool _dumped             = false;
-        static int  _render_frame_count = 0;
-        int         prepared_count = 0, skipped_count = 0;
-        // Reset per-frame counters (extern from CustomShaderPass)
-        extern int g_exec_pass_counter;
-        extern int g_exec_frame_counter;
-        g_exec_pass_counter  = 0;
-        g_exec_frame_counter = _render_frame_count;
-        m_depth_inited_frame.clear();
-        rr.group_abandoned = false;
-        AdvanceRewrittenFrame(m_rewritten_frame, m_rewritten_last_frame);
-        residencyStep(rr);
-        for (auto* p : m_passes) {
-            if (p->prepared()) {
-                p->execute(*m_device, rr);
-                prepared_count++;
-            } else {
-                skipped_count++;
+        {
+            static bool _dumped             = false;
+            static int  _render_frame_count = 0;
+            int         prepared_count = 0, skipped_count = 0;
+            // Reset per-frame counters (extern from CustomShaderPass)
+            extern int g_exec_pass_counter;
+            extern int g_exec_frame_counter;
+            g_exec_pass_counter  = 0;
+            g_exec_frame_counter = _render_frame_count;
+            m_depth_inited_frame.clear();
+            rr.group_abandoned = false;
+            AdvanceRewrittenFrame(m_rewritten_frame, m_rewritten_last_frame);
+            residencyStep(rr);
+            for (auto* p : m_passes) {
+                if (p->prepared()) {
+                    p->execute(*m_device, rr);
+                    prepared_count++;
+                } else {
+                    skipped_count++;
+                }
             }
+            if (! _dumped) {
+                LOG_INFO(
+                    "render frame (offscreen): %d passes executed, %d skipped (not prepared), %zu "
+                    "total",
+                    prepared_count,
+                    skipped_count,
+                    m_passes.size());
+                _dumped = true;
+            }
+            _render_frame_count++;
         }
-        if (! _dumped) {
-            LOG_INFO("render frame (offscreen): %d passes executed, %d skipped (not prepared), %zu "
-                     "total",
-                     prepared_count,
-                     skipped_count,
-                     m_passes.size());
-            _dumped = true;
-        }
-        _render_frame_count++;
-    }
 
-    (void)rr.command.End();
-
-    // Release or a dropped frame's render-done gate everything this submit does
-    // to the image; render-done tells the consumer the image is written.
-    const auto sync =
-        PlanExSubmitSync(m_ex_swapchain->inprogressWait(), m_ex_swapchain->interopSync());
-    const VkSemaphore wait_sem = sync.wait_release ? m_ex_swapchain->inprogressRelease()
-                                                   : m_ex_swapchain->inprogressRenderDone();
-    const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-    const VkSemaphore          signal_sem = m_ex_swapchain->inprogressRenderDone();
-    const bool                 waits      = sync.wait_release || sync.wait_render_done;
-
-    VkSubmitInfo sub_info {
-        .sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-        .pNext                = nullptr,
-        .waitSemaphoreCount   = waits ? 1u : 0u,
-        .pWaitSemaphores      = waits ? &wait_sem : nullptr,
-        .pWaitDstStageMask    = waits ? &wait_stage : nullptr,
-        .commandBufferCount   = 1,
-        .pCommandBuffers      = rr.command.address(),
-        .signalSemaphoreCount = sync.signal_render_done ? 1u : 0u,
-        .pSignalSemaphores    = sync.signal_render_done ? &signal_sem : nullptr,
+        (void)rr.command.End();
+        return true;
     };
-    VVK_CHECK_DEVICE_LOST(m_device->graphics_queue().handle.Submit(sub_info, *rr.fence_frame));
+
+    bool           submitted = false;
+    bool           stranded  = false;
+    const VkResult cycle     = runFrameFenceCycle(
+        FrameFenceCycleOps {
+            // Wait on THIS slot's previous submission (two frames back) — lets
+            // frame N+1 record while frame N's GPU work runs.  At steady state
+            // with GPU-fast scenes the wait is ~0; with GPU-slow scenes it's
+            // the GPU/CPU time delta, still less than the full GPU time.  Same
+            // bounded retry path as drawFrameSwapchain (3 × 10 s grace on
+            // VK_TIMEOUT before DEVICE_LOST promotion).
+            .wait_fence =
+                [&rr]() {
+                    return waitFenceWithRetry(
+                        [&rr](uint64_t wait_ns) {
+                            return rr.fence_frame.Wait(wait_ns);
+                        },
+                        vk_wait_time);
+                },
+            .record = record_frame,
+            .reset_fence =
+                [&rr]() {
+                    return rr.fence_frame.Reset();
+                },
+            .submit =
+                [&]() {
+                    // Release or a dropped frame's render-done gate everything this submit does
+                    // to the image; render-done tells the consumer the image is written.
+                    const auto        sync     = PlanExSubmitSync(m_ex_swapchain->inprogressWait(),
+                                                                  m_ex_swapchain->interopSync());
+                    const VkSemaphore wait_sem = sync.wait_release
+                                                     ? m_ex_swapchain->inprogressRelease()
+                                                     : m_ex_swapchain->inprogressRenderDone();
+                    const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+                    const VkSemaphore          signal_sem = m_ex_swapchain->inprogressRenderDone();
+                    const bool                 waits = sync.wait_release || sync.wait_render_done;
+
+                    VkSubmitInfo sub_info {
+                        .sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+                        .pNext                = nullptr,
+                        .waitSemaphoreCount   = waits ? 1u : 0u,
+                        .pWaitSemaphores      = waits ? &wait_sem : nullptr,
+                        .pWaitDstStageMask    = waits ? &wait_stage : nullptr,
+                        .commandBufferCount   = 1,
+                        .pCommandBuffers      = rr.command.address(),
+                        .signalSemaphoreCount = sync.signal_render_done ? 1u : 0u,
+                        .pSignalSemaphores    = sync.signal_render_done ? &signal_sem : nullptr,
+                    };
+                    return m_device->graphics_queue().handle.Submit(sub_info, *rr.fence_frame);
+                },
+        },
+        m_frame_index,
+        submitted,
+        &stranded);
+    if (! checkFrameCycle(cycle, stranded) || ! submitted) return;
     m_rt_ts_pending[slot] = m_rt_ts_recorded;
 
     // Screenshot/pass-dump readback needs this slot's work to be done
@@ -1509,7 +1590,6 @@ void VulkanRender::Impl::drawFrameOffscreen() {
     }
 
     m_ex_swapchain->renderFrame();
-    m_frame_index++;
 }
 
 void VulkanRender::Impl::setRenderTargetSize(Scene& scene, [[maybe_unused]] rg::RenderGraph& rg) {
@@ -2084,6 +2164,49 @@ void VulkanRender::Impl::compileRenderGraph(Scene& scene, rg::RenderGraph& rg) {
     }
     m_pass_loaded = true;
 };
+
+// The static vertex buffer is uploaded once at compile.  A mesh rewritten in
+// place afterwards (a text card whose canvas grew) is written to the staging
+// copy here and goes up in flushMeshUploads.  The staging buffer outlives the
+// compile (recordUpload only unmaps it), so the rewrite is not lost.
+bool VulkanRender::Impl::rewriteNodeMesh(SceneNode* node) {
+    bool any = false;
+    for (auto* csp : m_csp_by_pass) {
+        if (csp == nullptr || csp->desc().node != node) continue;
+        if (csp->rewriteStaticVertices(*m_vertex_buf)) any = true;
+    }
+    m_mesh_upload_pending = m_mesh_upload_pending || any;
+    return any;
+}
+
+// One device wait and one copy for however many meshes were rewritten, with the
+// device idle so no frame is still reading the buffer.
+bool VulkanRender::Impl::flushMeshUploads() {
+    if (! m_mesh_upload_pending) return true;
+    m_mesh_upload_pending = false;
+
+    VVK_CHECK_BOOL_RE(m_device->handle().WaitIdle());
+    VVK_CHECK_BOOL_RE(m_upload_cmd.Begin(VkCommandBufferBeginInfo {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        .pNext = nullptr,
+        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+    }));
+    if (! m_vertex_buf->recordUpload(m_upload_cmd)) {
+        LOG_ERROR("flushMeshUploads: vertex upload could not be recorded");
+        (void)m_upload_cmd.End();
+        return false;
+    }
+    VVK_CHECK_BOOL_RE(m_upload_cmd.End());
+    VkSubmitInfo sub_info {
+        .sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .pNext              = nullptr,
+        .commandBufferCount = 1,
+        .pCommandBuffers    = m_upload_cmd.address(),
+    };
+    VVK_CHECK_BOOL_RE(m_device->graphics_queue().handle.Submit(sub_info));
+    VVK_CHECK_BOOL_RE(m_device->handle().WaitIdle());
+    return true;
+}
 
 void VulkanRender::Impl::buildResidencyTables() {
     auto& cache = m_device->tex_cache();

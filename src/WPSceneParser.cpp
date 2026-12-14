@@ -1,7 +1,12 @@
 #include "WPSceneParser.hpp"
 #include "ColorBlendOverride.hpp"
 #include "TextCanvasSize.hpp"
+#include "TextLayout.hpp"
 #include "CardMesh.hpp"
+#include "TextCardGeometry.hpp"
+#include "TextBoxLayout.hpp"
+#include "TextLayerRaster.hpp"
+#include "TextLayerResize.hpp"
 #include "CameraLayer.hpp"
 #include "LayerSpace.hpp"
 #include "AuthoredChain.hpp"
@@ -18,6 +23,7 @@
 #include "WPRopeCombos.hpp"
 #include "WPSceneGroupParse.hpp"
 #include "WPUserProperties.hpp"
+#include "wpscene/WPAnimationJson.h"
 
 #include "Utils/String.h"
 #include "Utils/Logging.h"
@@ -193,6 +199,13 @@ struct ParseContext {
     // jump sprite.
     std::unordered_set<std::string> script_referenced_layers;
 
+    // Names of every object that is not a sound, and of the sounds already
+    // registered.  thisScene.getLayer(name) answers an image layer before a
+    // sound, so a sound sharing either kind of name is registered under a
+    // derived key and its volume script binds to that.
+    std::unordered_set<std::string> non_sound_object_names;
+    std::unordered_set<std::string> sound_layer_names;
+
     // Layers whose effects a script can hide or show with getEffect(...).visible,
     // found by prescanScripts.  assembleEffects marks the matching layers in
     // Scene::scriptEffectVisLayers.
@@ -259,7 +272,12 @@ struct ParseContext {
     // Layers whose effect names and visibility feed SceneScript getEffect(i).
     // A script's index addresses the layer's live effect list, so the lists are
     // read off the layer only once finalizeParse has compacted it.
-    std::vector<std::pair<std::string, wallpaper::SceneImageEffectLayer*>> effect_list_layers;
+    struct EffectListLayer {
+        std::string                       name;
+        i32                               id;
+        wallpaper::SceneImageEffectLayer* layer;
+    };
+    std::vector<EffectListLayer> effect_list_layers;
 };
 
 using WPObjectVar =
@@ -319,13 +337,14 @@ void GenVolumeSphereMesh(SceneMesh& mesh) {
 
 namespace
 {
-// mapRate < 1.0
+// mapRate < 1.0.  `center` moves the card off the node origin, in node space.
 void GenCardMesh(SceneMesh& mesh, const std::array<uint16_t, 2> size,
-                 const std::array<float, 2> mapRate = { 1.0f, 1.0f }) {
-    float left   = -(size[0] / 2.0f);
-    float right  = size[0] / 2.0f;
-    float bottom = -(size[1] / 2.0f);
-    float top    = size[1] / 2.0f;
+                 const std::array<float, 2> mapRate = { 1.0f, 1.0f },
+                 const std::array<float, 2> center  = { 0.0f, 0.0f }) {
+    float left   = center[0] - (size[0] / 2.0f);
+    float right  = center[0] + size[0] / 2.0f;
+    float bottom = center[1] - (size[1] / 2.0f);
+    float top    = center[1] + size[1] / 2.0f;
     float z      = 0.0f;
 
     float tw = mapRate[0], th = mapRate[1];
@@ -1062,24 +1081,6 @@ bool LoadMaterial(fs::VFS& vfs, const wpscene::WPMaterial& wpmat, Scene* pScene,
     return true;
 }
 
-void LoadAlignment(SceneNode& node, std::string_view align, Vector2f size) {
-    Vector3f trans = node.Translate();
-    size *= 0.5f;
-    size.y() *= 1.0f;
-
-    auto contains = [&](std::string_view s) {
-        return align.find(s) != std::string::npos;
-    };
-
-    // topleft top center ...
-    if (contains("top")) trans.y() -= size.y();
-    if (contains("left")) trans.x() += size.x();
-    if (contains("right")) trans.x() -= size.x();
-    if (contains("bottom")) trans.y() += size.y();
-
-    node.SetTranslate(trans);
-}
-
 void LoadConstvalue(SceneMaterial& material, const wpscene::WPMaterial& wpmat,
                     const WPShaderInfo& info) {
     // load glname from alias and load to constvalue
@@ -1796,6 +1797,25 @@ bool synthesizePassthroughForIsolatedLink(ParseContext& context, wpscene::WPImag
     return true;
 }
 
+// Copies a layer's parsed keyframe tracks into the scene registry the render
+// thread ticks and SceneScript's layer.getAnimation(name) reads.  startPaused
+// is honoured: WE plays a track by default unless the author marks it paused.
+void registerPropertyAnimations(ParseContext& context, int32_t nodeId,
+                                const std::vector<PropertyAnimation>& anims) {
+    if (anims.empty()) return;
+    auto& vec = context.scene->nodePropertyAnimations[nodeId];
+    for (auto panim : anims) {
+        panim.playing = ! panim.startPaused;
+        panim.time    = 0.0;
+        LOG_INFO("register prop anim: node=%d prop=%s name='%s' playing=%d",
+                 nodeId,
+                 panim.property.c_str(),
+                 panim.name.c_str(),
+                 (int)panim.playing);
+        vec.push_back(std::move(panim));
+    }
+}
+
 std::shared_ptr<SceneNode> createImageNode(ParseContext&                 context,
                                            const wpscene::WPImageObject& wpimgobj, bool isOffscreen,
                                            bool isScriptedLayer) {
@@ -1803,25 +1823,14 @@ std::shared_ptr<SceneNode> createImageNode(ParseContext&                 context
     auto spImgNode = std::make_shared<SceneNode>(Vector3f(wpimgobj.origin.data()),
                                                  Vector3f(wpimgobj.scale.data()),
                                                  Vector3f(wpimgobj.angles.data()));
-    LoadAlignment(*spImgNode, wpimgobj.alignment, { wpimgobj.size[0], wpimgobj.size[1] });
+    // The node stays on the authored origin; `alignment` only moves the layer's own
+    // card (see buildImageMesh), so scale, rotation and children see the origin.
     spImgNode->ID() = wpimgobj.id;
     // Copy parsed property animations (alpha.animation etc.) into the scene
     // registry so they can be ticked by the render thread and controlled via
     // SceneScript's layer.getAnimation(name).  Apply startPaused: WE plays by
     // default unless the author marks it paused.
-    if (! wpimgobj.propertyAnimations.empty()) {
-        auto& vec = context.scene->nodePropertyAnimations[wpimgobj.id];
-        for (auto panim : wpimgobj.propertyAnimations) {
-            panim.playing = ! panim.startPaused;
-            panim.time    = 0.0;
-            LOG_INFO("register prop anim: node=%d prop=%s name='%s' playing=%d",
-                     wpimgobj.id,
-                     panim.property.c_str(),
-                     panim.name.c_str(),
-                     (int)panim.playing);
-            vec.push_back(std::move(panim));
-        }
-    }
+    registerPropertyAnimations(context, wpimgobj.id, wpimgobj.propertyAnimations);
     // Only set m_visible for combo-selector nodes — they need runtime toggling.
     // Other invisible nodes keep m_visible=true; isOffscreen controls rendering.
     // Setting m_visible=false would cascade to effect chain nodes via
@@ -2058,21 +2067,17 @@ std::optional<TextFontLoadResult> loadTextFontData(fs::VFS&                     
     return TextFontLoadResult { std::move(fontData), std::move(fontLoadedFrom) };
 }
 
-// Thin adapter over the pure canvas-size rule so the rule itself stays
-// testable without a whole scene.
-TextCanvasSize resolveTextCanvasSize(const wpscene::WPTextObject& textObj) {
-    return ResolveTextCanvasSize(textObj.size[0],
-                                 textObj.size[1],
-                                 textObj.maxwidth,
-                                 textObj.pointsize,
-                                 WPTextRenderer::kRasterDpiScale);
+// Thin adapter over the pure stub-size rule so the rule itself stays testable
+// without a whole scene.
+bool hasStubTextSize(const wpscene::WPTextObject& textObj) {
+    return IsAutosizeTextBox(textObj.size[0], textObj.size[1], textObj.pointsize);
 }
 
 // Returns spMesh; populates effct_final_mesh in-place. effct_final_mesh MUST
 // be default-constructed by the caller and lives on the caller's stack.
 std::shared_ptr<SceneMesh> buildImageMesh(wpscene::WPImageObject& wpimgobj,
                                           const SceneMaterial& material, WPShaderValueData& svData,
-                                          const WPMdl* puppet, bool hasEffect,
+                                          const WPMdl* puppet, bool hasEffect, bool isCompose,
                                           SceneMesh& effct_final_mesh) {
     // mesh
     auto  spMesh = std::make_shared<SceneMesh>();
@@ -2114,9 +2119,20 @@ std::shared_ptr<SceneMesh> buildImageMesh(wpscene::WPImageObject& wpimgobj,
             }
         }
         if (! puppet) {
-            GenCardMesh(mesh, { (uint16_t)wpimgobj.size[0], (uint16_t)wpimgobj.size[1] }, mapRate);
-            GenCardMesh(effct_final_mesh,
-                        { (uint16_t)wpimgobj.size[0], (uint16_t)wpimgobj.size[1] });
+            // The anchor moves the card that lands on screen.  With effects that is
+            // the final composite; the base card must keep filling the layer's
+            // effect camera, which is centred on the node.  A compose layer has no
+            // such camera: its base card samples the scene at its own position, so
+            // it has to sit where the final card is drawn.
+            const auto anchor =
+                CardAnchorOffset(wpimgobj.alignment, wpimgobj.size[0], wpimgobj.size[1]);
+            const std::array<uint16_t, 2> cardSize { (uint16_t)wpimgobj.size[0],
+                                                     (uint16_t)wpimgobj.size[1] };
+            GenCardMesh(mesh,
+                        cardSize,
+                        mapRate,
+                        (hasEffect && ! isCompose) ? std::array<float, 2> {} : anchor);
+            GenCardMesh(effct_final_mesh, cardSize, { 1.0f, 1.0f }, anchor);
         }
     }
     return spMesh;
@@ -2433,6 +2449,9 @@ void assembleEffects(ParseContext& context, const std::vector<wpscene::WPImageEf
     for (const auto& wpeffobj : effects) {
         i_eff++;
         bool build = plan.wouldBuild[raw_idx];
+        // Position in the scene's effects array: the index shader-value
+        // scripts record, and stable whichever effects end up built.
+        const i32 jsonEffectIdx = (i32)raw_idx;
         raw_idx++;
         if (! build) {
             i_eff--;
@@ -2594,9 +2613,10 @@ void assembleEffects(ParseContext& context, const std::vector<wpscene::WPImageEf
                 LOG_INFO("  effect constant animation: '%s' -> '%s' on effect %d of id=%d",
                          constName.c_str(),
                          glname.c_str(),
-                         i_eff,
+                         jsonEffectIdx,
                          opts.layer_id);
-                effUniformAnims.push_back({ spMesh, glname, anim });
+                effUniformAnims.push_back(
+                    { spMesh, glname, anim, opts.layer_id, jsonEffectIdx, constName });
             }
 
             // Register user property bindings for effect material uniforms
@@ -2623,6 +2643,7 @@ void assembleEffects(ParseContext& context, const std::vector<wpscene::WPImageEf
             }
             for (auto& anim : effUniformAnims) scene.effectUniformAnimations.push_back(anim);
             imgEffect->name        = wpeffobj.name;
+            imgEffect->sourceIndex = wpeffobj.synthesized_passthrough ? -1 : jsonEffectIdx;
             imgEffect->synthesized = wpeffobj.synthesized_passthrough;
             layer.AddEffect(imgEffect);
             // Every built-hidden effect starts hidden, bound or not: a script-targeted
@@ -2661,7 +2682,7 @@ void assembleEffects(ParseContext& context, const std::vector<wpscene::WPImageEf
     }
     // The name/visibility lists a script indexes with getEffect() are filled in
     // finalizeParse, after RemoveFailedEffects has compacted the layer.
-    context.effect_list_layers.push_back({ layer_name, &layer });
+    context.effect_list_layers.push_back({ layer_name, opts.layer_id, &layer });
 }
 
 void assembleEffectChain(ParseContext& context, wpscene::WPImageObject& wpimgobj,
@@ -3131,8 +3152,8 @@ void ParseImageObj(ParseContext& context, wpscene::WPImageObject& img_obj) {
     ShaderValueMap    baseConstSvs = std::move(baseMatResult->baseConstSvs);
 
     SceneMesh effct_final_mesh {};
-    auto      spMesh =
-        buildImageMesh(wpimgobj, material, svData, puppet.get(), hasEffect, effct_final_mesh);
+    auto      spMesh = buildImageMesh(
+        wpimgobj, material, svData, puppet.get(), hasEffect, isCompose, effct_final_mesh);
     auto& mesh = *spMesh;
 
     auto imgBlendMode =
@@ -3843,45 +3864,124 @@ void ParseModelObj(ParseContext& context, wpscene::WPModelObject& model_obj) {
     LOG_INFO("  ParseModelObj id=%d completed, %zu submeshes", model_obj.id, mdl.submeshes.size());
 }
 
-struct TextRasterResult {
-    std::shared_ptr<Image> textImage;
-    std::string            texKey;
-    std::string            initialText;
-};
+TextLimits textLimitsOf(const wpscene::WPTextObject& textObj) {
+    return MakeTextLimits(textObj.limitwidth,
+                          textObj.maxwidth,
+                          textObj.limitrows,
+                          textObj.maxrows,
+                          textObj.limituseellipsis);
+}
 
-// Rasterize text with WPTextRenderer, register the resulting image with the
-// scene's image parser, and add a SceneTexture entry under a unique key.
-// Returns std::nullopt if rasterization failed (caller should bail).
-std::optional<TextRasterResult> rasterizeAndRegisterText(ParseContext&                context,
-                                                         const wpscene::WPTextObject& textObj,
-                                                         const std::string& fontData, i32 texW,
-                                                         i32 texH) {
-    // Runtime text: if the declared text is empty but the layer is addressable
-    // by SceneScript (via name + getLayer), still build the full plumbing —
-    // mesh, material, texture, textLayers entry — using " " as the initial
-    // rasterized content.  Scripts will set thisLayer.text later, and the
-    // text update path (SceneWallpaper setTextUpdate → reuploadTexture) will
-    // do the right thing ONLY if the tl entry exists.  Empty placeholder
-    // nodes (no entry) silently drop the update.
-    std::string initialText = textObj.textValue.empty() ? std::string(" ") : textObj.textValue;
+// Layer units per point a box-canvas text layer lays out and draws at: one
+// canvas pixel per layer unit, glyphs at the editor's own scale.
+constexpr double kBoxTextUnitsPerPoint = kWeUnitsPerPoint;
 
-    // Rasterize text
-    auto textImage = WPTextRenderer::RenderText(fontData,
-                                                textObj.pointsize,
-                                                initialText,
-                                                texW,
-                                                texH,
-                                                textObj.horizontalalign,
-                                                textObj.verticalalign,
-                                                textObj.padding);
+// A layer drawn through an offscreen pass (an effect chain, a colour blend
+// mode, an opaque background) keeps the editor's padding round its text box.
+// Effects count whether or not they are visible right now: a user property can
+// show one later, and the layer must not move when it does.
+bool needsOffscreenTextCanvas(const wpscene::WPTextObject& textObj) {
+    return ! textObj.effects.empty() || textObj.colorBlendMode != 0 || textObj.opaquebackground;
+}
+
+// The padding the canvas reserves per axis; none for a layer that draws
+// straight to the screen.
+TextPadding textPaddingOf(const wpscene::WPTextObject& textObj) {
+    if (! needsOffscreenTextCanvas(textObj)) return {};
+    auto axis = [](float v) {
+        return std::max<i32>(0, static_cast<i32>(std::lround(v)));
+    };
+    return { axis(textObj.padding[0]), axis(textObj.padding[1]) };
+}
+
+// The scene axis scale a layer's units are drawn at: its own scale times the
+// scales of its ancestors that are already built.
+std::array<float, 2> textWorldScaleXY(const ParseContext&          context,
+                                      const wpscene::WPTextObject& textObj) {
+    std::array<float, 2> s { std::abs(textObj.scale[0]), std::abs(textObj.scale[1]) };
+    auto                 it = context.node_map.find(textObj.parent_id);
+    for (const SceneNode* n = it != context.node_map.end() ? it->second.get() : nullptr; n;
+         n                  = n->Parent()) {
+        s[0] *= std::abs(n->Scale().x());
+        s[1] *= std::abs(n->Scale().y());
+    }
+    return s;
+}
+
+// Most box units a text layer's canvas may grow to on each side: what the
+// scene shows at the layer's world scale (text beyond the screen is not seen),
+// never below what it was planned with and never past the library limit.
+// Texture memory is what this guards; under HDR a 4096 px side costs 128 MB.
+void limitTextGrowth(TextLayerInfo& tli, i32 orthoW, i32 orthoH,
+                     const std::array<float, 2>& worldScale) {
+    auto axis = [](i32 sceneUnits, float scale, i32 planned) {
+        const float s = std::max(scale, 0.01f);
+        const i32   v = static_cast<i32>(std::ceil(static_cast<float>(sceneUnits) / s));
+        return std::clamp<i32>(std::max(v, planned), 1, kMaxTextGrowUnits);
+    };
+    tli.growLimitW = axis(orthoW, worldScale[0], tli.canvas.boxW);
+    tli.growLimitH = axis(orthoH, worldScale[1], tli.canvas.boxH);
+}
+
+// The scene-graph record of a text layer, canvas included, before it is
+// rasterized.
+//
+// Runtime text: if the declared text is empty but the layer is addressable
+// by SceneScript (via name + getLayer), still build the full plumbing —
+// mesh, material, texture, textLayers entry — using " " as the initial
+// rasterized content.  Scripts will set thisLayer.text later, and the
+// text update path (SceneWallpaper setTextUpdate → reuploadTexture) will
+// do the right thing ONLY if the tl entry exists.  Empty placeholder
+// nodes (no entry) silently drop the update.
+TextLayerInfo buildTextLayerInfo(const wpscene::WPTextObject& textObj, const std::string& fontData,
+                                 bool hasEffectChain) {
+    TextLayerInfo tli;
+    tli.id                = textObj.id;
+    tli.fontData          = fontData;
+    tli.fontName          = textObj.font;
+    tli.pointsize         = textObj.pointsize;
+    tli.initialPointsize  = textObj.pointsize;
+    tli.limits            = textLimitsOf(textObj);
+    tli.halign            = textObj.horizontalalign;
+    tli.valign            = textObj.verticalalign;
+    tli.currentText       = textObj.textValue.empty() ? std::string(" ") : textObj.textValue;
+    tli.textureKey        = "_text_" + std::to_string(textObj.id);
+    tli.script            = textObj.textScript;
+    tli.scriptProperties  = textObj.textScriptProperties;
+    tli.pointsizeUserProp = textObj.pointsizeUserProp;
+
+    // The chain cuts its render targets from this canvas, so it cannot be
+    // replaced at runtime.
+    tli.growable      = ! hasEffectChain;
+    tli.unitsPerPoint = kBoxTextUnitsPerPoint;
+    const auto extent = WPTextRenderer::MeasureTextBox(
+        fontData, tli.pointsize, tli.unitsPerPoint, tli.currentText, tli.limits);
+    tli.padding   = textPaddingOf(textObj);
+    tli.layoutW   = extent.width + 2 * tli.padding.x;
+    tli.layoutH   = extent.height + 2 * tli.padding.y;
+    tli.canvas    = PlanTextCanvas(extent.width,
+                                   extent.height,
+                                   extent.rowPitch,
+                                   TextEmUnits(tli.pointsize, tli.unitsPerPoint),
+                                   tli.limits,
+                                   tli.padding);
+    tli.texWidth  = tli.canvas.texW;
+    tli.texHeight = tli.canvas.texH;
+    return tli;
+}
+
+// Rasterize the layer's initial text, register the image with the scene's
+// image parser, and add a SceneTexture entry under the layer's texture key.
+// Returns null if rasterization failed (caller should bail).
+std::shared_ptr<Image> rasterizeAndRegisterText(ParseContext& context, TextLayerInfo& tli) {
+    auto textImage = RasterizeTextLayer(tli, tli.currentText);
     if (! textImage) {
         LOG_ERROR("  text rasterization failed");
-        return std::nullopt;
+        return nullptr;
     }
 
-    // Register texture with a unique key
-    std::string texKey = "_text_" + std::to_string(textObj.id);
-    textImage->key     = texKey;
+    const std::string& texKey = tli.textureKey;
+    textImage->key            = texKey;
 
     auto* imgParser = dynamic_cast<WPTexImageParser*>(context.scene->imageParser.get());
     if (imgParser) {
@@ -3897,7 +3997,7 @@ std::optional<TextRasterResult> rasterizeAndRegisterText(ParseContext&          
                                         TextureFilter::LINEAR };
     context.scene->textures[texKey] = stex;
 
-    return TextRasterResult { std::move(textImage), std::move(texKey), std::move(initialText) };
+    return textImage;
 }
 
 // Build material: genericimage2 shader with text texture
@@ -3984,114 +4084,28 @@ TextEffectBlend adjustBlendForTextEffects(const wpscene::WPTextObject& textObj,
 // text extends right+down from there into the region right of Lucy's
 // cheek).  Apply the anchor shift for ALL text layers, not just autosize.
 //
-// For autosize text, we additionally scan the rasterized image for
-// tight pixel bounds — the mesh then covers ONLY the occupied text
-// region, with UVs mapped to that sub-rect of the canvas.  Keeps the
-// authored `scale` meaningful (it scales the visible glyphs, not the
-// padded canvas).
-std::shared_ptr<SceneMesh> buildTextMesh(const wpscene::WPTextObject&  textObj,
-                                         const std::shared_ptr<Image>& textImage, i32 texW,
-                                         i32 texH, bool autosize_canvas) {
+// The card is the whole canvas, so text that grows later never needs a new
+// mesh, and nothing is cropped to the first frame's ink.
+
+// A text card as a SceneMesh: position + texcoord, same layout as GenCardMesh.
+void fillTextCardMesh(SceneMesh& mesh, const TextCardGeometry& g) { WriteTextCard(mesh, g); }
+
+// The mesh the base text pass draws.  Without effects it is the anchored card
+// itself.  With effects it has to fill the layer's effect camera, which is
+// centred on the node and exactly one canvas big (in layer units), so it covers
+// the whole canvas unshifted: an anchor-shifted card would leave half of itself
+// outside the camera.  The anchor then moves to the final composite instead.
+std::shared_ptr<SceneMesh> buildTextMesh(const TextCardGeometry& anchored,
+                                         const TextCanvasPlan& canvas, bool hasEffect) {
     auto spMesh = std::make_shared<SceneMesh>();
-    {
-        float anchor_nx = 0.0f, anchor_ny = 0.0f;
-        if (textObj.horizontalalign == "left")
-            anchor_nx = -0.5f;
-        else if (textObj.horizontalalign == "right")
-            anchor_nx = 0.5f;
-        if (textObj.verticalalign == "top")
-            anchor_ny = 0.5f; // Y-up
-        else if (textObj.verticalalign == "bottom")
-            anchor_ny = -0.5f;
-
-        // Default: mesh covers the full canvas, UVs 0..1.
-        float meshW = (float)texW, meshH = (float)texH;
-        float u0 = 0.0f, u1 = 1.0f, v0 = 0.0f, v1 = 1.0f;
-        // Center of the "content" within the canvas, as a fraction of canvas
-        // size minus 0.5.  Used to shift the mesh so the anchor coincides
-        // with the visible text corner (not the canvas corner).
-        float content_nx = 0.0f, content_ny = 0.0f;
-
-        if (autosize_canvas && ! textImage->slots.empty() &&
-            ! textImage->slots[0].mipmaps.empty()) {
-            auto& mip = textImage->slots[0].mipmaps[0];
-            auto* px  = static_cast<const uint8_t*>(mip.data.get());
-            if (px) {
-                i32 minX = texW, minY = texH, maxX = -1, maxY = -1;
-                for (i32 y = 0; y < texH; y++) {
-                    for (i32 x = 0; x < texW; x++) {
-                        uint8_t a = px[(y * (i32)texW + x) * 4 + 3];
-                        if (a >= 16) { // ignore AA faint pixels
-                            if (x < minX) minX = x;
-                            if (x > maxX) maxX = x;
-                            if (y < minY) minY = y;
-                            if (y > maxY) maxY = y;
-                        }
-                    }
-                }
-                if (maxX >= minX && maxY >= minY) {
-                    // Small padding so glow / chromatic aberration effects
-                    // have texture to sample from past glyph edges.
-                    i32 padY = std::max(4, (maxY - minY) / 10);
-                    // Use FULL canvas X (not tight X): runtime text changes
-                    // (clocks updating, track titles becoming longer) need
-                    // mesh room to grow rightward from origin.  Tight-X
-                    // mesh freezes width at the first-frame text and clips
-                    // anything longer; keeping canvas width lets the
-                    // halign=left anchor reliably place new text at the
-                    // authored left edge.  Y we still crop tight since
-                    // most text is single-line.
-                    i32 x0 = 0;
-                    i32 x1 = texW - 1;
-                    i32 y0 = std::max(0, minY - padY);
-                    i32 y1 = std::min(texH - 1, maxY + padY);
-                    meshW  = (float)(x1 - x0 + 1);
-                    meshH  = (float)(y1 - y0 + 1);
-                    u0     = (float)x0 / (float)texW;
-                    u1     = (float)(x1 + 1) / (float)texW;
-                    v0     = (float)y0 / (float)texH;
-                    v1     = (float)(y1 + 1) / (float)texH;
-                    // Content center within the original canvas, expressed
-                    // as fractional offset from canvas center.  Not used to
-                    // shift the mesh (the tight-cropped mesh has no concept
-                    // of "canvas"); kept here for potential diagnostics.
-                    content_nx = ((float)(minX + maxX) * 0.5f / (float)texW) - 0.5f;
-                    content_ny = -(((float)(minY + maxY) * 0.5f / (float)texH) - 0.5f);
-                    LOG_INFO("  text id=%d tight %dx%d @ uv(%.3f,%.3f)-(%.3f,%.3f) "
-                             "center(%+.2f,%+.2f) within %dx%d canvas",
-                             textObj.id,
-                             (int)meshW,
-                             (int)meshH,
-                             u0,
-                             v0,
-                             u1,
-                             v1,
-                             content_nx,
-                             content_ny,
-                             texW,
-                             texH);
-                }
-            }
-        }
-
-        float       dx     = -anchor_nx * meshW;
-        float       dy     = -anchor_ny * meshH;
-        float       left   = -meshW / 2.0f + dx;
-        float       right  = meshW / 2.0f + dx;
-        float       bottom = -meshH / 2.0f + dy;
-        float       top    = meshH / 2.0f + dy;
-        const auto  card   = FlattenCardStrip(CardStrip(left, right, bottom, top, u0, u1, v0, v1));
-        const auto& pos    = card.position;
-        const auto& tex    = card.texcoord;
-        SceneVertexArray vertex({ { WE_IN_POSITION.data(), VertexType::FLOAT3 },
-                                  { WE_IN_TEXCOORD.data(), VertexType::FLOAT2 } },
-                                4);
-        vertex.SetVertex(WE_IN_POSITION, pos);
-        vertex.SetVertex(WE_IN_TEXCOORD, tex);
-        spMesh->AddVertexArray(std::move(vertex));
-        (void)content_nx;
-        (void)content_ny;
-    }
+    if (! hasEffect)
+        fillTextCardMesh(*spMesh, anchored);
+    else
+        fillTextCardMesh(*spMesh,
+                         ComputeTextCardGeometry("center",
+                                                 "center",
+                                                 static_cast<float>(canvas.unitsW),
+                                                 static_cast<float>(canvas.unitsH)));
     return spMesh;
 }
 
@@ -4100,22 +4114,28 @@ std::shared_ptr<SceneMesh> buildTextMesh(const wpscene::WPTextObject&  textObj,
 // then hand the effects themselves to the shared assembleEffects.  Only the
 // layer setup around it differs from the image side.
 void assembleTextEffectChain(ParseContext& context, const wpscene::WPTextObject& textObj,
-                             const std::shared_ptr<SceneNode>& spNode, i32 texW, i32 texH,
-                             const WPShaderInfo& shaderInfo, BlendMode imgBlendMode) {
+                             const std::shared_ptr<SceneNode>& spNode, const TextCanvasPlan& canvas,
+                             const TextCardGeometry& canvasAnchored, const WPShaderInfo& shaderInfo,
+                             BlendMode imgBlendMode) {
     auto&       scene    = *context.scene;
     std::string nodeAddr = getAddr(spNode.get());
 
-    i32 w                   = texW;
-    i32 h                   = texH;
-    scene.cameras[nodeAddr] = std::make_shared<SceneCamera>(w, h, -1.0f, 1.0f);
+    // The camera spans the canvas in layer units; the render targets are its
+    // pixels, which differ only when the size cap reduced the scale.
+    scene.cameras[nodeAddr] =
+        std::make_shared<SceneCamera>(canvas.unitsW, canvas.unitsH, -1.0f, 1.0f);
     scene.cameras.at(nodeAddr)->AttatchNode(context.effect_camera_node);
     spNode->SetCamera(nodeAddr);
 
     std::string effect_ppong_a = WE_EFFECT_PPONG_PREFIX_A.data() + nodeAddr;
     std::string effect_ppong_b = WE_EFFECT_PPONG_PREFIX_B.data() + nodeAddr;
 
+    // The final composite carries the anchor, so the effect output lands where
+    // the same layer would without effects.  It spans the whole canvas rather
+    // than the ink rows: glow, shadow or blur can spread past the ink.
+    // Offsetting the vertices (not the node) keeps rotated layers correct.
     SceneMesh effctFinalMesh {};
-    GenCardMesh(effctFinalMesh, { static_cast<uint16_t>(w), static_cast<uint16_t>(h) });
+    fillTextCardMesh(effctFinalMesh, canvasAnchored);
 
     auto imgEffectLayer =
         std::make_shared<SceneImageEffectLayer>(spNode.get(), effect_ppong_a, effect_ppong_b);
@@ -4172,19 +4192,20 @@ void assembleTextEffectChain(ParseContext& context, const wpscene::WPTextObject&
         scene.nodeEffectLayerMap[spNode->ID()] = imgEffectLayer.get();
     }
     scene.renderTargets[effect_ppong_a] = {
-        .width      = static_cast<uint16_t>(w),
-        .height     = static_cast<uint16_t>(h),
+        .width      = static_cast<uint16_t>(canvas.texW),
+        .height     = static_cast<uint16_t>(canvas.texH),
         .allowReuse = true,
     };
     scene.renderTargets[effect_ppong_b] = scene.renderTargets.at(effect_ppong_a);
 
-    assembleEffects(context,
-                    textObj.effects,
-                    *imgEffectLayer,
-                    spNode.get(),
-                    textObj.name,
-                    shaderInfo.baseConstSvs,
-                    { .layer_id = textObj.id, .base_width = w, .base_height = h });
+    assembleEffects(
+        context,
+        textObj.effects,
+        *imgEffectLayer,
+        spNode.get(),
+        textObj.name,
+        shaderInfo.baseConstSvs,
+        { .layer_id = textObj.id, .base_width = canvas.texW, .base_height = canvas.texH });
 }
 
 // Register every text layer — not just ones with a bundled textScript —
@@ -4194,23 +4215,8 @@ void assembleTextEffectChain(ParseContext& context, const wpscene::WPTextObject&
 // way; empty-text-at-parse layers used to be placeholders (no tl entry)
 // and dropped every update silently.
 void registerTextLayerInfo(ParseContext& context, const wpscene::WPTextObject& textObj,
-                           const std::string& fontData, const std::string& texKey,
-                           const std::string& initialText, i32 texW, i32 texH) {
-    TextLayerInfo tli;
-    tli.id                = textObj.id;
-    tli.fontData          = fontData;
-    tli.fontName          = textObj.font;
-    tli.pointsize         = textObj.pointsize;
-    tli.texWidth          = texW;
-    tli.texHeight         = texH;
-    tli.padding           = textObj.padding;
-    tli.halign            = textObj.horizontalalign;
-    tli.valign            = textObj.verticalalign;
-    tli.currentText       = initialText;
-    tli.textureKey        = texKey;
-    tli.script            = textObj.textScript;
-    tli.scriptProperties  = textObj.textScriptProperties;
-    tli.pointsizeUserProp = textObj.pointsizeUserProp;
+                           TextLayerInfo&& tli) {
+    context.scene->SetTextLayerBox(tli.id, tli.layoutW, tli.layoutH);
     context.scene->textLayers.push_back(std::move(tli));
     LOG_INFO("  registered text layer id=%d for script evaluation%s",
              textObj.id,
@@ -4274,6 +4280,7 @@ void ParseTextObj(ParseContext& context, wpscene::WPTextObject& textObj) {
                                                    Vector3f(textObj.angles.data()));
         spNode->ID() = textObj.id;
         spNode->SetVisible(textObj.visible);
+        registerPropertyAnimations(context, textObj.id, textObj.propertyAnimations);
         ApplyHidePattern(context, textObj.name, textObj.id, *spNode);
         context.scene->sceneGraph->AppendChild(spNode);
         context.node_map[textObj.id] = spNode;
@@ -4294,23 +4301,29 @@ void ParseTextObj(ParseContext& context, wpscene::WPTextObject& textObj) {
     }
     auto& fontData = fontResult->fontData;
 
-    auto canvas          = resolveTextCanvasSize(textObj);
-    i32  texW            = canvas.texW;
-    i32  texH            = canvas.texH;
-    bool autosize_canvas = canvas.autosize_canvas;
-
-    auto rasterResult = rasterizeAndRegisterText(context, textObj, fontData, texW, texH);
-    if (! rasterResult) {
+    const bool hasEffectChain =
+        countVisibleEffects(textObj.effects,
+                            context.script_effect_targets.contains(textObj.id, textObj.name))
+            .hasEffect;
+    auto tli = buildTextLayerInfo(textObj, fontData, hasEffectChain);
+    if (! rasterizeAndRegisterText(context, tli)) {
         return;
     }
-    auto& textImage   = rasterResult->textImage;
-    auto& texKey      = rasterResult->texKey;
-    auto& initialText = rasterResult->initialText;
+    const auto texKey = tli.textureKey;
 
-    auto wpMat     = buildTextWpMaterial(texKey);
-    auto adjOrigin = computeAnchorAdjustedOrigin(textObj, autosize_canvas);
+    auto wpMat = buildTextWpMaterial(texKey);
+    // The anchor field's shift still keys off the stub-size rule.
+    auto adjOrigin = computeAnchorAdjustedOrigin(textObj, hasStubTextSize(textObj));
     auto spNode    = createTextSceneNode(textObj, adjOrigin);
     ApplyHidePattern(context, textObj.name, textObj.id, *spNode);
+    // The node starts at the anchor-adjusted origin; carry the shift into the
+    // origin tracks or the layer jumps by it on the first tick.
+    auto textAnims = textObj.propertyAnimations;
+    wpscene::ShiftOriginAnimations(textAnims,
+                                   { adjOrigin[0] - textObj.origin[0],
+                                     adjOrigin[1] - textObj.origin[1],
+                                     adjOrigin[2] - textObj.origin[2] });
+    registerPropertyAnimations(context, textObj.id, textAnims);
 
     auto baseMat = loadTextBaseMaterial(context, textObj, wpMat, spNode.get());
     if (! baseMat) {
@@ -4323,17 +4336,29 @@ void ParseTextObj(ParseContext& context, wpscene::WPTextObject& textObj) {
     auto [hasEffect, imgBlendMode] = adjustBlendForTextEffects(
         textObj, material, context.script_effect_targets.contains(textObj.id, textObj.name));
 
-    auto spMesh = buildTextMesh(textObj, textImage, texW, texH, autosize_canvas);
+    const auto& canvas   = tli.canvas;
+    const auto  anchored = ComputeTextCardGeometry(textObj.horizontalalign,
+                                                   textObj.verticalalign,
+                                                   static_cast<float>(canvas.unitsW),
+                                                   static_cast<float>(canvas.unitsH),
+                                                   static_cast<float>(canvas.marginX),
+                                                   static_cast<float>(canvas.marginY));
+    auto        spMesh   = buildTextMesh(anchored, canvas, hasEffect);
+    if (tli.growable) {
+        tli.node = spNode.get();
+        limitTextGrowth(tli, context.ortho_w, context.ortho_h, textWorldScaleXY(context, textObj));
+    }
     spMesh->AddMaterial(std::move(material));
     spNode->AddMesh(spMesh);
 
     context.shader_updater->SetNodeData(spNode.get(), svData);
 
     if (hasEffect) {
-        assembleTextEffectChain(context, textObj, spNode, texW, texH, shaderInfo, imgBlendMode);
+        assembleTextEffectChain(
+            context, textObj, spNode, canvas, anchored, shaderInfo, imgBlendMode);
     }
 
-    registerTextLayerInfo(context, textObj, fontData, texKey, initialText, texW, texH);
+    registerTextLayerInfo(context, textObj, std::move(tli));
     attachTextNodeToScene(context, textObj, spNode, hasEffect);
 }
 
@@ -4522,6 +4547,13 @@ void prescanGroups(ParseContext& context, const nlohmann::json& json, fs::VFS& v
             json_order[obj.at("id").get<i32>()] = obj_idx;
         }
         obj_idx++;
+
+        const bool isSound = ! (obj.contains("image") && ! obj.at("image").is_null()) &&
+                             ! (obj.contains("shape") && obj.value("shape", "") == "quad") &&
+                             ! (obj.contains("particle") && ! obj.at("particle").is_null()) &&
+                             obj.contains("sound") && ! obj.at("sound").is_null();
+        if (! isSound && obj.contains("name") && obj.at("name").is_string())
+            context.non_sound_object_names.insert(obj.at("name").get<std::string>());
 
         if (obj.contains("image") && ! obj.at("image").is_null()) {
             AddWPObject<wpscene::WPImageObject>(wp_objs, obj, vfs);
@@ -4869,6 +4901,18 @@ void allocateAssetPools(ParseContext& context, fs::VFS& vfs, std::vector<WPObjec
     }
 }
 
+// The key a sound registers under (Scene::soundLayers, its volume script's
+// layerName).  The bare name unless an object or an earlier sound holds it.
+std::string claimSoundLayerKey(ParseContext& context, const std::string& name, i32 id) {
+    auto taken = [&](const std::string& k) {
+        return context.non_sound_object_names.count(k) != 0 ||
+               context.sound_layer_names.count(k) != 0;
+    };
+    std::string key = taken(name) ? UniqueDuplicateLayerKey(name, id, taken) : name;
+    context.sound_layer_names.insert(key);
+    return key;
+}
+
 struct ObjInitState {
     std::array<float, 3> origin;
     std::array<float, 3> scale;
@@ -4876,12 +4920,16 @@ struct ObjInitState {
     std::array<float, 2> size;
     std::array<float, 2> parallaxDepth;
     bool                 visible;
+    // Card centre relative to the origin (aligned image layers); see CardAnchorOffset.
+    std::array<float, 2> anchor { 0.0f, 0.0f };
 };
 
-// Build name→initial state from parsed objects (before node transforms may be reset)
-std::unordered_map<std::string, ObjInitState>
+// Build id→initial state from parsed objects (before node transforms may be
+// reset).  Keyed by id, not name: two objects can share a name, and a name key
+// handed one object's state to the other.
+std::unordered_map<i32, ObjInitState>
 dispatchObjects(ParseContext& context, std::vector<WPObjectVar>& wp_objs, audio::SoundManager& sm) {
-    std::unordered_map<std::string, ObjInitState> nameToObjState;
+    std::unordered_map<i32, ObjInitState> idToObjState;
     for (WPObjectVar& obj : wp_objs) {
         // Cooperative-cancellation checkpoint -- screen-removal mid-load fires
         // SceneWallpaper::abortLoad which sets the parser's abort flag.  Polled
@@ -4891,11 +4939,11 @@ dispatchObjects(ParseContext& context, std::vector<WPObjectVar>& wp_objs, audio:
         // flag again post-dispatch and discards the scene if needed.
         if (context.abort_flag && context.abort_flag->load(std::memory_order_relaxed)) {
             LOG_INFO("[WEK] dispatchObjects aborted on screen removal");
-            return nameToObjState;
+            return idToObjState;
         }
         std::visit(
             visitor::overload {
-                [&context, &nameToObjState](wpscene::WPImageObject& obj) {
+                [&context, &idToObjState](wpscene::WPImageObject& obj) {
                     if (! obj.name.empty()) {
                         // Parallax applies visually to layers with
                         // their authored `parallaxDepth` — confirmed
@@ -4905,19 +4953,25 @@ dispatchObjects(ParseContext& context, std::vector<WPObjectVar>& wp_objs, audio:
                         // has an effect chain.  Forward the author's
                         // depth straight through so the cursor
                         // hit-test shifts with the rendered visual.
-                        nameToObjState[obj.name] = { obj.origin, obj.scale,         obj.angles,
-                                                     obj.size,   obj.parallaxDepth, obj.visible };
+                        idToObjState[obj.id] = { obj.origin,
+                                                 obj.scale,
+                                                 obj.angles,
+                                                 obj.size,
+                                                 obj.parallaxDepth,
+                                                 obj.visible,
+                                                 CardAnchorOffset(
+                                                     obj.alignment, obj.size[0], obj.size[1]) };
                     }
                     ParseImageObj(context, obj);
                 },
-                [&context, &nameToObjState](wpscene::WPParticleObject& obj) {
+                [&context, &idToObjState](wpscene::WPParticleObject& obj) {
                     // Particle layers don't have a size in the same
-                    // sense as image quads, but nameToObjState is
+                    // sense as image quads, but idToObjState is
                     // what the pool-layer registration loop consults
                     // below — populate it so __pool_particles_* nodes
                     // get registered in nodeNameToId / initialStates.
                     if (! obj.name.empty()) {
-                        nameToObjState[obj.name] = {
+                        idToObjState[obj.id] = {
                             obj.origin,        obj.scale,
                             obj.angles,        std::array<float, 2> { 0.0f, 0.0f },
                             obj.parallaxDepth, obj.visible
@@ -4928,11 +4982,14 @@ dispatchObjects(ParseContext& context, std::vector<WPObjectVar>& wp_objs, audio:
                 [&context, &sm](wpscene::WPSoundObject& obj) {
                     auto* streamPtr = WPSoundParser::Parse(obj, *context.vfs, sm);
                     if (streamPtr) {
+                        const std::string layerKey =
+                            obj.name.empty() ? obj.name
+                                             : claimSoundLayerKey(context, obj.name, obj.id);
                         if (obj.hasVolumeScript || obj.hasVolumeAnimation) {
                             Scene::SoundVolumeScript svs;
                             svs.script           = obj.volumeScript;
                             svs.scriptProperties = obj.volumeScriptProperties;
-                            svs.layerName        = obj.name;
+                            svs.layerName        = layerKey;
                             svs.initialVolume    = obj.volume;
                             svs.streamPtr        = streamPtr;
                             if (obj.hasVolumeAnimation) {
@@ -4956,7 +5013,8 @@ dispatchObjects(ParseContext& context, std::vector<WPObjectVar>& wp_objs, audio:
                         }
                         // Register sound layer for SceneScript play/stop/pause API
                         Scene::SoundLayerInfo sli;
-                        sli.name          = obj.name;
+                        sli.name = layerKey;
+                        if (layerKey != obj.name) sli.displayName = obj.name;
                         sli.initialVolume = obj.volume;
                         sli.startsilent   = obj.startsilent;
                         sli.streamPtr     = streamPtr;
@@ -4973,24 +5031,24 @@ dispatchObjects(ParseContext& context, std::vector<WPObjectVar>& wp_objs, audio:
                 [&context](wpscene::WPModelObject& obj) {
                     ParseModelObj(context, obj);
                 },
-                [&context, &nameToObjState](wpscene::WPTextObject& obj) {
+                [&context, &idToObjState](wpscene::WPTextObject& obj) {
                     // Record text-layer transforms so layerInitialStates
                     // gets a non-zero size — required for cursor
                     // hit-testing on draggable text (VHS Time/Date).
                     if (! obj.name.empty()) {
-                        nameToObjState[obj.name] = { obj.origin,
-                                                     obj.scale,
-                                                     obj.angles,
-                                                     obj.size,
-                                                     std::array<float, 2> { 0.0f, 0.0f },
-                                                     obj.visible };
+                        idToObjState[obj.id] = { obj.origin,
+                                                 obj.scale,
+                                                 obj.angles,
+                                                 obj.size,
+                                                 std::array<float, 2> { 0.0f, 0.0f },
+                                                 obj.visible };
                     }
                     ParseTextObj(context, obj);
                 },
             },
             obj);
     }
-    return nameToObjState;
+    return idToObjState;
 }
 
 // Fix up deferred group links now that image/text/etc. parents are in
@@ -5100,7 +5158,14 @@ void fixupDeferredGroupLinks(ParseContext&                 context,
 
 // Record user property → visibility bindings by scanning raw JSON
 void registerObjectBindings(ParseContext& context, const nlohmann::json& json,
-                            const std::unordered_map<std::string, ObjInitState>& nameToObjState) {
+                            const std::unordered_map<i32, ObjInitState>& idToObjState) {
+    // Every authored name, so a derived duplicate key never lands on a layer
+    // that really is called that.
+    std::unordered_set<std::string> authoredNames;
+    for (auto& obj : json.at("objects")) {
+        if (obj.contains("name") && obj.at("name").is_string())
+            authoredNames.insert(obj.at("name").get<std::string>());
+    }
     for (auto& obj : json.at("objects")) {
         if (! obj.contains("id") || ! obj.at("id").is_number_integer()) continue;
         i32  id      = obj.at("id").get<i32>();
@@ -5117,19 +5182,42 @@ void registerObjectBindings(ParseContext& context, const nlohmann::json& json,
             if (pid >= 0) context.scene->jsonParentId[id] = pid;
         }
 
+        // Key this object is registered under; scripts bind their thisLayer by it.
+        std::string key;
+
         // Register name → id mapping and initial state for thisScene.getLayer()
         if (obj.contains("name") && obj.at("name").is_string()) {
             std::string name = obj.at("name").get<std::string>();
             if (! name.empty()) {
-                context.scene->nodeNameToId[name] = id;
+                // First object keeps the name; a later one is registered under a
+                // key derived from its id so it cannot shadow the owner.
+                key                     = name;
+                auto [ownerIt, isOwner] = context.scene->nodeNameToId.try_emplace(name, id);
+                if (! isOwner) {
+                    key = UniqueDuplicateLayerKey(name, id, [&](const std::string& k) {
+                        return authoredNames.count(k) != 0 || context.scene->nodeNameToId.count(k);
+                    });
+                    context.scene->nodeNameToId[key] = id;
+                    LOG_INFO(
+                        "layer name '%s' is shared: id=%d owns it, id=%d is registered as '%s'",
+                        name.c_str(),
+                        ownerIt->second,
+                        id,
+                        key.c_str());
+                }
                 Scene::LayerInitialState lis;
+                if (key != name) lis.displayName = name;
                 // Prefer WPImageObject values (node transforms may be reset by effect chains)
-                auto objIt = nameToObjState.find(name);
-                if (objIt != nameToObjState.end()) {
-                    lis.origin        = objIt->second.origin;
-                    lis.scale         = objIt->second.scale;
-                    lis.angles        = objIt->second.angles;
-                    lis.size          = objIt->second.size;
+                auto objIt = idToObjState.find(id);
+                if (objIt != idToObjState.end()) {
+                    lis.origin = objIt->second.origin;
+                    lis.scale  = objIt->second.scale;
+                    lis.angles = objIt->second.angles;
+                    lis.size   = objIt->second.size;
+                    // A puppet's skinned mesh cannot take the card offset (the
+                    // bones would transform it), so it draws on its origin and
+                    // must hit-test there.
+                    if (context.node_puppet.count(id) == 0) lis.anchor = objIt->second.anchor;
                     lis.parallaxDepth = objIt->second.parallaxDepth;
                     lis.visible       = objIt->second.visible;
                 } else {
@@ -5151,7 +5239,8 @@ void registerObjectBindings(ParseContext& context, const nlohmann::json& json,
                 // for per-image effect-RT rendering.  For nodes without an
                 // OWT entry (group nodes that weren't in the early walk,
                 // pure model/light objects), fall back to the live SceneNode
-                // ModelTrans, which has alignment + parent baked in.
+                // ModelTrans, which has the parent chain baked in (alignment
+                // lives on the card mesh, see CardAnchorOffset).
                 {
                     auto            owt = context.original_world_transforms.find(id);
                     Eigen::Matrix4d w;
@@ -5170,8 +5259,13 @@ void registerObjectBindings(ParseContext& context, const nlohmann::json& json,
                     float sz =
                         (float)std::sqrt(w(0, 2) * w(0, 2) + w(1, 2) * w(1, 2) + w(2, 2) * w(2, 2));
                     lis.worldScale = { sx, sy, sz };
+                    // Signed linear part, not the magnitudes above: a mirrored or
+                    // rotated layer draws its card on the transformed side.
+                    lis.worldAnchor = { (float)(w(0, 0) * lis.anchor[0] + w(0, 1) * lis.anchor[1]),
+                                        (float)(w(1, 0) * lis.anchor[0] +
+                                                w(1, 1) * lis.anchor[1]) };
                 }
-                context.scene->layerInitialStates[name] = lis;
+                context.scene->layerInitialStates[key] = lis;
             }
         }
 
@@ -5257,9 +5351,9 @@ void registerObjectBindings(ParseContext& context, const nlohmann::json& json,
         //   - objects[N].animationlayers[M].<prop>  → attachment=AnimationLayer, idx=M
         // The actual extraction lives in WPPropertyScriptExtract.hpp so tests
         // can exercise both shapes without the full parser.
-        std::string layerName;
-        if (obj.contains("name") && obj.at("name").is_string())
-            layerName = obj.at("name").get<std::string>();
+        // Bound under the registered key so a later duplicate's scripts reach
+        // that object and not the owner of the bare name.
+        const std::string& layerName = key;
 
         wek::extractPropertyScriptsFromHost(id,
                                             layerName,
@@ -5337,7 +5431,7 @@ void registerObjectBindings(ParseContext& context, const nlohmann::json& json,
     }
 }
 void registerPoolNodes(ParseContext& context, const std::map<i32, std::string>& pool_id_to_name,
-                       const std::unordered_map<std::string, ObjInitState>& nameToObjState) {
+                       const std::unordered_map<i32, ObjInitState>& idToObjState) {
     // Register dynamic-asset pool nodes in nodeNameToId / layerInitialStates.
     // The main loop above iterates the raw scene.json objects only; pool
     // nodes were synthesized in C++ and bypass that registration path.
@@ -5346,8 +5440,8 @@ void registerPoolNodes(ParseContext& context, const std::map<i32, std::string>& 
     for (const auto& [poolId, poolName] : pool_id_to_name) {
         auto nodeIt = context.node_map.find(poolId);
         if (nodeIt == context.node_map.end()) continue;
-        auto stateIt = nameToObjState.find(poolName);
-        if (stateIt == nameToObjState.end()) continue;
+        auto stateIt = idToObjState.find(poolId);
+        if (stateIt == idToObjState.end()) continue;
         context.scene->nodeById[poolId]       = nodeIt->second.get();
         context.scene->nodeNameToId[poolName] = poolId;
         Scene::LayerInitialState lis;
@@ -5931,7 +6025,23 @@ void finalizeParse(ParseContext& context) {
         }
     }
 
-    for (const auto& [layerName, layer] : context.effect_list_layers) {
+    // Shader-value scripts name their effect by array position; the render
+    // thread indexes what is left of the layer after unbuilt and failed effects.
+    for (auto& sv : context.scene->shaderValueScripts) {
+        sv.builtEffectIdx = -1;
+        for (const auto& [layerName, layerId, layer] : context.effect_list_layers) {
+            if (layerId != sv.id) continue;
+            for (size_t i = 0; i < layer->EffectCount(); i++) {
+                if (layer->GetEffect(i)->sourceIndex == sv.effectIdx) {
+                    sv.builtEffectIdx = (i32)i;
+                    break;
+                }
+            }
+            break;
+        }
+    }
+
+    for (const auto& [layerName, layerId, layer] : context.effect_list_layers) {
         std::vector<std::string> effNames;
         std::vector<bool>        effVisible;
         for (size_t i = 0; i < layer->EffectCount(); i++) {
@@ -5942,8 +6052,18 @@ void finalizeParse(ParseContext& context) {
             effVisible.push_back(layer->GetEffect(i)->visible);
         }
         if (effNames.empty()) continue;
-        context.scene->layerEffectNames[layerName]   = std::move(effNames);
-        context.scene->layerEffectVisible[layerName] = std::move(effVisible);
+        // File the lists under the key this layer was registered with, so a
+        // layer sharing its name with an earlier one does not overwrite the
+        // owner's lists.
+        std::string key = layerName;
+        for (const auto& [name, id] : context.scene->nodeNameToId) {
+            if (id == layerId && (name == layerName || name.rfind(layerName + "#", 0) == 0)) {
+                key = name;
+                break;
+            }
+        }
+        context.scene->layerEffectNames[key]   = std::move(effNames);
+        context.scene->layerEffectVisible[key] = std::move(effVisible);
     }
 
     wek::resolvePendingUserPropEffectVis(context.pending_user_prop_effect_vis,
@@ -6153,7 +6273,7 @@ std::shared_ptr<Scene> WPSceneParser::Parse(std::string_view scene_id, const std
     std::map<i32, std::string> pool_id_to_name;
     allocateAssetPools(context, vfs, wp_objs, json_order, obj_idx, pool_id_to_name);
 
-    auto nameToObjState = dispatchObjects(context, wp_objs, sm);
+    auto idToObjState = dispatchObjects(context, wp_objs, sm);
 
     // The flag flipped after the entry checkpoint, so dispatchObjects returned
     // only the objects it managed to build.  Throw the scene away rather than
@@ -6189,9 +6309,9 @@ std::shared_ptr<Scene> WPSceneParser::Parse(std::string_view scene_id, const std
     // (called between the two points) only writes OWT for image objects
     // it owns; group OWT entries are stable.
 
-    registerObjectBindings(context, json, nameToObjState);
+    registerObjectBindings(context, json, idToObjState);
 
-    registerPoolNodes(context, pool_id_to_name, nameToObjState);
+    registerPoolNodes(context, pool_id_to_name, idToObjState);
 
     syncVisibilityBindings(context);
 

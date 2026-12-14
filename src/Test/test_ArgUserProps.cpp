@@ -1,6 +1,7 @@
 #include <doctest.h>
 
 #include "../../standalone_view/arg.hpp"
+#include "../../standalone_view/screenshot_clock.hpp"
 
 #include <limits>
 
@@ -107,5 +108,81 @@ TEST_SUITE("standalone_view::arg media schedule") {
         CHECK_FALSE(MediaScheduleOk(86401.0, 0.0, 1));
         CHECK_FALSE(MediaScheduleOk(1.0, -1.0, 2));
         CHECK_FALSE(MediaScheduleOk(86000.0, 201.0, 3));
+    }
+}
+
+TEST_SUITE("standalone_view::screenshot_clock") {
+    TEST_CASE("the clock reads zero elapsed until the first frame starts it") {
+        IntervalClock c;
+        CHECK_FALSE(c.started());
+        // Seconds of scene load before the first frame must not count.
+        CHECK(c.ElapsedMs(9000) == 0);
+    }
+
+    TEST_CASE("elapsed time is measured from the first frame") {
+        IntervalClock c;
+        CHECK(c.Start(9000));
+        CHECK(c.ElapsedMs(9000) == 0);
+        CHECK(c.ElapsedMs(11500) == 2500);
+    }
+
+    TEST_CASE("a repeated start does not rewind the clock") {
+        IntervalClock c;
+        CHECK(c.Start(1000));
+        CHECK_FALSE(c.Start(5000));
+        CHECK(c.ElapsedMs(6000) == 5000);
+    }
+
+    TEST_CASE("a start at epoch zero still counts as started") {
+        IntervalClock c;
+        CHECK(c.Start(0));
+        CHECK(c.started());
+        CHECK_FALSE(c.Start(7));
+    }
+
+    TEST_CASE("a clock reading before the start clamps to zero") {
+        IntervalClock c;
+        c.Start(100);
+        CHECK(c.ElapsedMs(50) == 0);
+    }
+
+    TEST_CASE("unset max time defaults to ten intervals") {
+        CHECK(IntervalMaxTimeS(2.0, 0.0) == doctest::Approx(20.0));
+        CHECK(IntervalMaxTimeS(2.0, -1.0) == doctest::Approx(20.0));
+        CHECK(IntervalMaxTimeS(2.0, 7.5) == doctest::Approx(7.5));
+    }
+
+    TEST_CASE("the capture window ends at max time on the first-frame clock") {
+        CHECK_FALSE(IntervalWindowDone(0, 10.0));
+        CHECK_FALSE(IntervalWindowDone(9999, 10.0));
+        CHECK(IntervalWindowDone(10000, 10.0));
+    }
+
+    TEST_CASE("a clock that never started gives up after the load deadline") {
+        IntervalClock c;
+        CHECK_FALSE(IntervalNoFrameGiveUp(c, 29999, kIntervalFirstFrameDeadlineS));
+        CHECK(IntervalNoFrameGiveUp(c, 30000, kIntervalFirstFrameDeadlineS));
+        CHECK(IntervalNoFrameGiveUp(c, 90000, kIntervalFirstFrameDeadlineS));
+    }
+
+    TEST_CASE("a started clock never gives up on the load deadline") {
+        IntervalClock c;
+        c.Start(1000);
+        CHECK_FALSE(IntervalNoFrameGiveUp(c, 90000, kIntervalFirstFrameDeadlineS));
+    }
+
+    TEST_CASE("the deadline timer's own expiry gives up without re-reading the clock") {
+        // A coarse Qt timer can fire up to 5% early, so the callback must not
+        // re-check elapsed time; the timer already measured the deadline.
+        IntervalClock c;
+        CHECK(IntervalNoFrameDeadlineExpired(c));
+        c.Start(1000);
+        CHECK_FALSE(IntervalNoFrameDeadlineExpired(c));
+    }
+
+    TEST_CASE("shot suffix is zero-padded to six digits") {
+        CHECK(IntervalShotSuffix(0) == "_000000");
+        CHECK(IntervalShotSuffix(2500) == "_002500");
+        CHECK(IntervalShotSuffix(123456) == "_123456");
     }
 }

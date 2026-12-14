@@ -640,15 +640,14 @@ std::optional<ExImageParameters> TextureCache::CreateExTex(uint32_t width, uint3
     };
 
     VkSampler shared_sampler = GetOrCreateSampler(sampler_info);
-    auto      opt = CreateExImage(width,
-                                  height,
-                                  format,
-                                  tiling,
-                                  shared_sampler,
-                                  VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
-                                      VK_IMAGE_USAGE_TRANSFER_DST_BIT,
-                                  m_device.device(),
-                                  m_device.gpu());
+    auto      opt            = CreateExImage(width,
+                                             height,
+                                             format,
+                                             tiling,
+                                             shared_sampler,
+                                             kExImageUsage,
+                                             m_device.device(),
+                                             m_device.gpu());
     if (opt.has_value()) {
         const auto& eximg = opt.value();
 
@@ -665,7 +664,12 @@ ImageSlotsRef TextureCache::CreateTex(Image& image) {
     }
 
     ImageSlots img_slots;
+    usize      slots_built = 0;
+    buildImageSlots(image, img_slots, slots_built);
+    return publishBuiltTex(image, std::move(img_slots), slots_built);
+}
 
+void TextureCache::buildImageSlots(Image& image, ImageSlots& img_slots, usize& slots_built) {
     if (! m_tex_cmd) allocateCmd();
 
     img_slots.slots.resize(image.slots.size());
@@ -673,7 +677,7 @@ ImageSlotsRef TextureCache::CreateTex(Image& image) {
     auto& sam      = image.header.sample;
     float maxAniso = m_device.maxAnisotropy();
 
-    usize slots_built = 0;
+    slots_built = 0;
     for (usize i = 0; i < image.slots.size(); i++) {
         auto& image_paras   = img_slots.slots[i];
         auto& image_slot    = image.slots[i];
@@ -682,7 +686,7 @@ ImageSlotsRef TextureCache::CreateTex(Image& image) {
         // check data
         if (! image_slot) {
             LOG_ERROR("CreateTex '%s': slot %zu has no usable pixel data", image.key.c_str(), i);
-            return {};
+            return;
         }
 
         VkSamplerCreateInfo sampler_info = GenSamplerInfo(sam, (float)mipmap_levels, maxAniso);
@@ -781,7 +785,10 @@ ImageSlotsRef TextureCache::CreateTex(Image& image) {
         m_device.handle().WaitIdle();
         ++slots_built;
     }
+}
 
+ImageSlotsRef TextureCache::publishBuiltTex(Image& image, ImageSlots&& img_slots,
+                                            usize slots_built) {
     // The GPU image is only authoritative once every slot landed.  Publishing a
     // half-built texture would remember one transient allocation failure for
     // the process lifetime — the next CreateTex for this key hits the cache and
@@ -1081,6 +1088,36 @@ void TextureCache::MarkShareReady(std::string_view key) {
     }
 }
 
+ImageSlotsRef TextureCache::ReplaceTex(const std::string& key, Image& image) {
+    if (! exists(m_tex_map, key)) {
+        LOG_ERROR("ReplaceTex: key '%s' not found in cache", key.c_str());
+        return {};
+    }
+    // The new texture is built beside the old one, so a refused allocation
+    // leaves the layer showing what it had.
+    ImageSlots fresh;
+    usize      built = 0;
+    buildImageSlots(image, fresh, built);
+    if (built < image.slots.size() || fresh.slots.empty()) {
+        LOG_ERROR("ReplaceTex '%s': built %zu of %zu slots; keeping the old texture",
+                  key.c_str(),
+                  built,
+                  image.slots.size());
+        return {};
+    }
+    // The build above ends with a device wait, so nothing in flight still
+    // samples the old image, and nothing is submitted before the caller's next
+    // frame.
+    m_reupload_staging.erase(key);
+    m_reupload_fail_streak.erase(key);
+    m_tex_map[key] = std::move(fresh);
+    // The decoded bytes were the upload source and are dead now, as in
+    // CreateTex; the image shell stays registered with the parser.
+    if (mayReleaseDecodedPayload(image) && ! std::getenv("WEKDE_KEEP_TEXBYTES"))
+        releaseDecodedPayload(image);
+    return m_tex_map.at(key);
+}
+
 bool TextureCache::noteReuploadFailure(const std::string& key) {
     return detail::shouldLogUploadFailure(m_reupload_fail_streak[key]++);
 }
@@ -1113,6 +1150,24 @@ bool TextureCache::ReuploadTex(const std::string& key, Image& image) {
         auto& image_paras = img_slots.slots[i];
         auto& image_slot  = image.slots[i];
         if (image_slot.mipmaps.empty()) continue;
+        // The copy below takes each region's extent from the mip data, so that
+        // is what has to match the image (slot.width is not always filled in).
+        if (! detail::uploadExtentMatches(
+                image_paras.extent.width,
+                image_paras.extent.height,
+                static_cast<std::uint32_t>(image_slot.mipmaps[0].width),
+                static_cast<std::uint32_t>(image_slot.mipmaps[0].height))) {
+            if (noteReuploadFailure(key))
+                LOG_ERROR("ReuploadTex '%s': slot %zu is %ux%u but the source is %dx%d; "
+                          "the texture has to be replaced, not re-uploaded",
+                          key.c_str(),
+                          i,
+                          image_paras.extent.width,
+                          image_paras.extent.height,
+                          (int)image_slot.mipmaps[0].width,
+                          (int)image_slot.mipmaps[0].height);
+            return false;
+        }
 
         const usize             mip_count  = image_slot.mipmaps.size();
         auto&                   stage_bufs = key_pool[i];

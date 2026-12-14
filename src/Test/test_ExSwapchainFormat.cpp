@@ -14,9 +14,9 @@ VkFormatProperties tilingFeatures(VkFormatFeatureFlags optimal, VkFormatFeatureF
     return p;
 }
 
-constexpr VkFormatFeatureFlags kAllRequired = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
-                                              VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
-                                              VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
+constexpr VkFormatFeatureFlags kAllRequired =
+    VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+    VK_FORMAT_FEATURE_TRANSFER_DST_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
 
 VkFormatProperties allExcept(VkFormatFeatureFlagBits bit) {
     return tilingFeatures(kAllRequired & ~static_cast<VkFormatFeatureFlags>(bit));
@@ -55,10 +55,10 @@ TEST_SUITE("Exported offscreen swapchain format") {
 }
 
 // The exported images are rendered into, sampled back for the final
-// composite, and blitted to, so all three features have to be there for
-// whichever tiling the image is actually created with.
+// composite, and blitted to and copied from, so all four features have to
+// be there for whichever tiling the image is actually created with.
 TEST_SUITE("Exported offscreen swapchain format support") {
-    TEST_CASE("all three features present is usable") {
+    TEST_CASE("all four features present is usable") {
         CHECK(exSwapchainFormatUsable(tilingFeatures(kAllRequired), VK_IMAGE_TILING_OPTIMAL));
     }
 
@@ -74,6 +74,11 @@ TEST_SUITE("Exported offscreen swapchain format support") {
 
     TEST_CASE("missing transfer destination is not usable") {
         auto p = allExcept(VK_FORMAT_FEATURE_TRANSFER_DST_BIT);
+        CHECK_FALSE(exSwapchainFormatUsable(p, VK_IMAGE_TILING_OPTIMAL));
+    }
+
+    TEST_CASE("missing transfer source is not usable (screenshots copy out of the image)") {
+        auto p = allExcept(VK_FORMAT_FEATURE_TRANSFER_SRC_BIT);
         CHECK_FALSE(exSwapchainFormatUsable(p, VK_IMAGE_TILING_OPTIMAL));
     }
 

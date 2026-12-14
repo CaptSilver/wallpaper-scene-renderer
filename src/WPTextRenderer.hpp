@@ -1,6 +1,8 @@
 #pragma once
 #include "Image.hpp"
 #include "Core/Literals.hpp"
+#include "Scene/TextLimits.h"
+#include "Scene/TextCanvasPlan.h"
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -10,11 +12,10 @@ namespace wallpaper
 
 class WPTextRenderer {
 public:
-    // Raster "super-sampling" multiplier.  WE authors against a 3840×2160
-    // virtual ortho; the pointsize is scaled by this factor when converting
-    // to pixel size so the rasterized glyphs match the reference look, and
-    // ParseTextObj scales authored canvas dimensions by the same factor so
-    // the glyphs don't clip at the texture edges.  Keep the two in sync.
+    // Raster "super-sampling" multiplier of RenderText.  Only RenderText and
+    // the kerning probes use it; no text layer draws through RenderText now
+    // that every layer goes through RenderTextBox, which draws at the layout
+    // scale.
     static constexpr float kRasterDpiScale = 2.0f;
 
     // U+FFFD REPLACEMENT CHARACTER — what we emit for any invalid UTF-8.
@@ -76,11 +77,32 @@ public:
 
     // Rasterize UTF-8 text to an RGBA8 Image using FreeType.
     // fontData: raw font file bytes; width/height: texture dimensions.
+    // limits: authored width/row limits; default-constructed draws only the
+    // authored '\n' breaks.
     // Returns nullptr on failure.
     static std::shared_ptr<Image> RenderText(const std::string& fontData, float pointsize,
                                              const std::string& text, i32 width, i32 height,
                                              const std::string& halign, const std::string& valign,
-                                             i32 padding);
+                                             i32 padding, const TextLimits& limits = {});
+
+    // Rasterize text into the fixed canvas `plan` describes.  Rows are laid
+    // out at unitsPerPoint layer units per point exactly as the editor
+    // measures them (see TextBoxLayout.hpp), wrapped at maxwidth only with a
+    // width limit, and drawn pxPerUnit canvas pixels per unit.  The text is
+    // aligned inside the box the plan's margins leave, each glyph advances by
+    // its layout width, and rows are one layout row pitch apart.  Text past
+    // the canvas is clipped; `fit` reports what the layout needed.
+    static std::shared_ptr<Image>
+    RenderTextBox(const std::string& fontData, float pointsize, double unitsPerPoint,
+                  const std::string& text, const TextCanvasPlan& plan, const std::string& halign,
+                  const std::string& valign, const TextLimits& limits = {},
+                  TextBoxFit* fit = nullptr);
+
+    // The box the same layout gives `text`, in layer units.  This is what a
+    // canvas gets planned from.  Returns zeros when the font cannot be read.
+    static TextBoxExtent MeasureTextBox(const std::string& fontData, float pointsize,
+                                        double unitsPerPoint, const std::string& text,
+                                        const TextLimits& limits = {});
 
     // Test-only accessors for the FT_Face LRU cache.  Always available
     // (no #ifdef gate) — cheap and the test target already pokes internals.

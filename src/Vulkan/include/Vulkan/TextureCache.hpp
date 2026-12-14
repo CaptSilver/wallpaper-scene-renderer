@@ -190,6 +190,12 @@ public:
     // clearing the layer's dirty flags, handing the frame back to the decoder —
     // are only correct once the pixels actually landed.
     [[nodiscard]] bool ReuploadTex(const std::string& key, Image& image);
+    // Swap the texture behind `key` for one built from `image`, which may have
+    // another extent.  The new image is built first, so on failure (empty
+    // result) the old one is untouched.  Waits for the device before the old
+    // image is destroyed.  The caller rebinds every pass that holds the old
+    // handles.
+    ImageSlotsRef ReplaceTex(const std::string& key, Image& image);
 
     // The slot behind a render target name; later calls return the same slot.
     // Gives it an image now only when it is persistent or residency is off
@@ -254,6 +260,10 @@ public:
     VkSampler GetOrCreateSampler(const VkSamplerCreateInfo& info);
 
 private:
+    // CreateTex(Image&) in two halves, shared with ReplaceTex: build every
+    // slot's image and upload, then publish into the cache.
+    void          buildImageSlots(Image& image, ImageSlots& out, usize& slots_built);
+    ImageSlotsRef publishBuiltTex(Image& image, ImageSlots&& built, usize slots_built);
     std::optional<VmaImageParameters> CreateTex(TextureKey);
     // Image, views and sampler only; no submit.  CreateTex adds the clear.
     // `releasable` marks an image residency may destroy again; large ones get

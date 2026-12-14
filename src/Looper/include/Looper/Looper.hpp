@@ -56,6 +56,25 @@ public:
     const std::string_view name() const;
     void                   setName(std::string_view);
 
+    // A test-only callback the worker thread runs at a fixed point. Loopers
+    // from earlier tests can still be running when a test installs or clears
+    // one: a worker that dropped the last reference detaches itself, so
+    // nothing waits for it to finish. Assignment and calls are therefore
+    // serialized (clearing waits out a call in progress), and the callback
+    // gets the looper's name so a test reacts only to its own worker.
+    class TestHook {
+    public:
+        using Fn = std::function<void(std::string_view looperName)>;
+        TestHook& operator=(Fn fn);
+        void      operator()(std::string_view looperName);
+
+    private:
+        // Production never arms a hook; this lets the worker skip the lock.
+        std::atomic<bool> m_armed { false };
+        std::mutex        m_mutex;
+        Fn                m_fn;
+    };
+
     // Test-only synchronization seam. The worker thread calls this (if set)
     // right after it has locked its own strong reference to `this`, before
     // doing anything else with it. Null in production, so it costs one
@@ -63,7 +82,7 @@ public:
     // only thing keeping the Looper alive, drop the owner's reference from
     // outside, and resume -- turning a lifetime race that used to reproduce
     // by chance into one that reproduces on demand.
-    static std::function<void()> testHook_workerLockedRef;
+    static TestHook testHook_workerLockedRef;
 
     // Test-only synchronization seam, called as the very last thing the
     // worker thread does before its function returns. When the worker itself
@@ -72,7 +91,7 @@ public:
     // needs to know the OS thread has actually finished (not just that it
     // will "probably" be done after some sleep) waits on this instead. Null
     // in production.
-    static std::function<void()> testHook_workerAboutToExit;
+    static TestHook testHook_workerAboutToExit;
 
 private:
     struct MessageWrapper {

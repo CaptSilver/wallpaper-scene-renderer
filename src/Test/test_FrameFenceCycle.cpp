@@ -7,6 +7,7 @@
 #include <cstddef>
 #include <cstdint>
 
+using wallpaper::vulkan::frameCycleNeedsRecovery;
 using wallpaper::vulkan::FrameFenceCycleOps;
 using wallpaper::vulkan::runFrameFenceCycle;
 
@@ -216,6 +217,125 @@ TEST_SUITE("VulkanRender frame fence cycle") {
         CHECK(r == VK_ERROR_DEVICE_LOST);
         CHECK_FALSE(submitted);
         CHECK(frame_index == 3);
+    }
+
+    // Runs one cycle with the given step results and reports whether the
+    // slot's fence ended up stranded.  frame_index starts at 5 so a test can
+    // tell "stayed put" from "advanced".
+    constexpr std::uint64_t kStartIndex = 5;
+    static VkResult         cycleWith(VkResult       wait,
+                                      bool           records,
+                                      VkResult       reset,
+                                      VkResult       submit,
+                                      bool&          stranded,
+                                      bool&          submitted,
+                                      std::uint64_t& frame_index) {
+        frame_index = kStartIndex;
+        return runFrameFenceCycle(FrameFenceCycleOps {
+                                      .wait_fence =
+                                          [wait]() {
+                                              return wait;
+                                          },
+                                      .record =
+                                          [records]() {
+                                              return records;
+                                          },
+                                      .reset_fence =
+                                          [reset]() {
+                                              return reset;
+                                          },
+                                      .submit =
+                                          [submit]() {
+                                              return submit;
+                                          },
+                                  },
+                                  frame_index,
+                                  submitted,
+                                  &stranded);
+    }
+
+    TEST_CASE("a submit that fails after the reset strands the fence") {
+        bool          stranded = false, submitted = true;
+        std::uint64_t index = 0;
+        CHECK(cycleWith(VK_SUCCESS,
+                        true,
+                        VK_SUCCESS,
+                        VK_ERROR_OUT_OF_DEVICE_MEMORY,
+                        stranded,
+                        submitted,
+                        index) == VK_ERROR_OUT_OF_DEVICE_MEMORY);
+        CHECK(stranded);
+        CHECK_FALSE(submitted);
+        CHECK(index == kStartIndex);
+        // Nothing will ever signal that fence, so the caller must recover
+        // instead of waiting on it, even though the error is not DEVICE_LOST.
+        CHECK(frameCycleNeedsRecovery(VK_ERROR_OUT_OF_DEVICE_MEMORY, stranded));
+    }
+
+    TEST_CASE("a reset failure is not stranded and requests no recovery") {
+        // The submit never ran, so the fence still holds whatever state it had
+        // and the next wait on this slot can retire normally.
+        bool          stranded = true, submitted = true;
+        std::uint64_t index = 0;
+        CHECK(cycleWith(VK_SUCCESS,
+                        true,
+                        VK_ERROR_OUT_OF_HOST_MEMORY,
+                        VK_SUCCESS,
+                        stranded,
+                        submitted,
+                        index) == VK_ERROR_OUT_OF_HOST_MEMORY);
+        CHECK_FALSE(stranded);
+        CHECK_FALSE(submitted);
+        CHECK(index == kStartIndex);
+        CHECK_FALSE(frameCycleNeedsRecovery(VK_ERROR_OUT_OF_HOST_MEMORY, stranded));
+    }
+
+    TEST_CASE("a wait failure before the reset does not strand the fence") {
+        bool          stranded = true, submitted = true;
+        std::uint64_t index = 0;
+        CHECK(cycleWith(
+                  VK_ERROR_DEVICE_LOST, true, VK_SUCCESS, VK_SUCCESS, stranded, submitted, index) ==
+              VK_ERROR_DEVICE_LOST);
+        CHECK_FALSE(stranded);
+        CHECK(index == kStartIndex);
+        CHECK(frameCycleNeedsRecovery(VK_ERROR_DEVICE_LOST, stranded));
+    }
+
+    TEST_CASE("an abandoned frame does not strand the fence") {
+        bool          stranded = true, submitted = true;
+        std::uint64_t index = 0;
+        CHECK(cycleWith(VK_SUCCESS, false, VK_SUCCESS, VK_SUCCESS, stranded, submitted, index) ==
+              VK_SUCCESS);
+        CHECK_FALSE(stranded);
+        CHECK(index == kStartIndex);
+        CHECK_FALSE(frameCycleNeedsRecovery(VK_SUCCESS, stranded));
+    }
+
+    TEST_CASE("a successful cycle does not strand the fence") {
+        bool          stranded = true, submitted = false;
+        std::uint64_t index = 0;
+        CHECK(cycleWith(VK_SUCCESS, true, VK_SUCCESS, VK_SUCCESS, stranded, submitted, index) ==
+              VK_SUCCESS);
+        CHECK_FALSE(stranded);
+        CHECK(submitted);
+        CHECK(index == kStartIndex + 1);
+        CHECK_FALSE(frameCycleNeedsRecovery(VK_SUCCESS, stranded));
+    }
+
+    TEST_CASE("a lost device on submit still needs recovery") {
+        bool          stranded = false, submitted = true;
+        std::uint64_t index = 0;
+        CHECK(cycleWith(
+                  VK_SUCCESS, true, VK_SUCCESS, VK_ERROR_DEVICE_LOST, stranded, submitted, index) ==
+              VK_ERROR_DEVICE_LOST);
+        CHECK(stranded);
+        CHECK(index == kStartIndex);
+        CHECK(frameCycleNeedsRecovery(VK_ERROR_DEVICE_LOST, stranded));
+    }
+
+    TEST_CASE("a transient error that left the fence armed needs no recovery") {
+        CHECK_FALSE(frameCycleNeedsRecovery(VK_ERROR_OUT_OF_HOST_MEMORY, false));
+        CHECK_FALSE(frameCycleNeedsRecovery(VK_SUCCESS, false));
     }
 
     TEST_CASE("SUBOPTIMAL from a step is success, not a failure") {

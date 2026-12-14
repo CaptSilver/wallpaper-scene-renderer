@@ -1994,6 +1994,23 @@ void CustomShaderPass::destory(const Device&, RenderingResources& rr) {
     if (m_desc.ubo_buf) rr.dyn_buf->unallocateSubRef(m_desc.ubo_buf);
 }
 
+std::size_t CustomShaderPass::retargetTexture(std::string_view key, const ImageSlotsRef& fresh) {
+    return RetargetTextureBindings(m_desc.textures, m_desc.vk_textures, key, fresh);
+}
+
+bool CustomShaderPass::rewriteStaticVertices(StagingBuffer& vertexBuf) {
+    if (m_desc.dyn_vertex || m_desc.node == nullptr || m_desc.node->Mesh() == nullptr) return false;
+    const auto& mesh = *m_desc.node->Mesh();
+    if (mesh.VertexCount() != m_desc.vertex_bufs.size()) return false;
+    for (usize i = 0; i < mesh.VertexCount(); i++) {
+        const auto& vertex = mesh.GetVertexArray(i);
+        auto&       buf    = m_desc.vertex_bufs[i];
+        if (! vertexBuf.writeToBufAllSlots(buf, { (uint8_t*)vertex.Data(), buf.size }))
+            return false;
+    }
+    return true;
+}
+
 void CustomShaderPass::setDescTex(u32 index, std::string_view tex_key) {
     assert(index < m_desc.textures.size());
     if (index >= m_desc.textures.size()) return;

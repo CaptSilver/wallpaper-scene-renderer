@@ -47,8 +47,11 @@ struct ColorScriptInfo {
 // SceneWallpaper::getShaderValueScripts() handoff.  Game of Life
 // (3453251764) Canvas drives ~50 per-frame uniform writes through these.
 struct ShaderValueScriptInfo {
-    int32_t            id { -1 };
-    int32_t            effectIdx { 0 };
+    int32_t id { -1 };
+    int32_t effectIdx { 0 };
+    // Position among the layer's built effects (what the render thread
+    // indexes); -1 when the effect did not build.
+    int32_t            builtEffectIdx { -1 };
     std::string        uniformName;
     std::string        script;
     std::string        scriptProperties;
@@ -99,6 +102,7 @@ struct SoundVolumeScriptInfo {
 
 struct SoundLayerControlInfo {
     std::string name;
+    std::string displayName; // authored name when `name` is a derived key
     float       initialVolume { 1.0f };
     bool        startsilent { false };
 };
@@ -283,6 +287,10 @@ public:
     // ticking through real frames to pace their random-delay pause loop).
     Scene::NodeSpriteSnapshot getLayerSpriteSnapshot(int32_t nodeId) const;
 
+    // thisLayer.size for a text layer: the box its current text lays out to, in
+    // layer units.  False when the node is not a text layer.
+    bool getLayerTextBox(int32_t nodeId, int32_t& w, int32_t& h) const;
+
     // Layer-hierarchy bridge — thisLayer.setParent() JS path enqueues
     // a (childId, parentId) pair into Scene::m_pending_parent_changes,
     // which is drained at the start of RenderHandler::CMD_DRAW.  parentId
@@ -342,6 +350,11 @@ public:
     void propertyAnimPause(int32_t nodeId, const std::string& name);
     void propertyAnimStop(int32_t nodeId, const std::string& name);
     bool propertyAnimIsPlaying(int32_t nodeId, const std::string& name) const;
+
+    // Play/pause/stop for a keyframed effect constant, addressed by layer id,
+    // effect index and constant name (a shader-value script's own constant).
+    void effectAnimCommand(int32_t nodeId, int32_t effectIdx, const std::string& uniform,
+                           const std::string& cmd);
 
     // Scene property control (bloom, clear color, camera, lighting)
     void updateClearColor(float r, float g, float b);

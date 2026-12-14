@@ -19,8 +19,23 @@ const std::string_view Looper::name() const { return m_name; }
 Looper::Looper() {}
 Looper::~Looper() { stop(); }
 
-std::function<void()> Looper::testHook_workerLockedRef;
-std::function<void()> Looper::testHook_workerAboutToExit;
+Looper::TestHook Looper::testHook_workerLockedRef;
+Looper::TestHook Looper::testHook_workerAboutToExit;
+
+Looper::TestHook& Looper::TestHook::operator=(Fn fn) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_fn = std::move(fn);
+    m_armed.store(static_cast<bool>(m_fn), std::memory_order_release);
+    return *this;
+}
+
+void Looper::TestHook::operator()(std::string_view looperName) {
+    if (! m_armed.load(std::memory_order_acquire)) return;
+    // Held across the call so a test clearing the hook cannot return while
+    // a worker is still running the test's lambda.
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_fn) m_fn(looperName);
+}
 
 bool Looper::loop() {
     MessageWrapper msg;
@@ -80,7 +95,7 @@ status_t Looper::start() {
                 name = self->name();
                 pthread_setname_np(pthread_self(), WorkerThreadName(name).c_str());
                 LOG_INFO("%s looper started", name.c_str());
-                if (testHook_workerLockedRef) testHook_workerLockedRef();
+                testHook_workerLockedRef(name);
             }
             // Re-lock into a fresh strong reference every iteration instead of
             // keeping a raw pointer from one lock() call: the old code let the
@@ -101,7 +116,7 @@ status_t Looper::start() {
                 while (true) {
                     auto self = wlooper.lock();
                     if (! self) break;
-                    if (testHook_workerLockedRef) testHook_workerLockedRef();
+                    testHook_workerLockedRef(name);
                     if (! self->m_running) break;
                     if (! self->loop()) break;
                 }
@@ -115,7 +130,7 @@ status_t Looper::start() {
             // self-stop path (stop() detaches this same thread, above) this
             // is the only way anything else finds out the thread is truly
             // done -- a detached thread can't be joined.
-            if (testHook_workerAboutToExit) testHook_workerAboutToExit();
+            testHook_workerAboutToExit(name);
         },
         wlooper);
     return status_t::OK;

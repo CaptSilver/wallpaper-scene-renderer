@@ -11,8 +11,9 @@ bool frameStepOk(VkResult r) noexcept { return r == VK_SUCCESS || r == VK_SUBOPT
 } // namespace
 
 VkResult runFrameFenceCycle(const FrameFenceCycleOps& ops, std::uint64_t& frame_index,
-                            bool& submitted) {
+                            bool& submitted, bool* fence_stranded) {
     submitted = false;
+    if (fence_stranded) *fence_stranded = false;
 
     const VkResult waited = ops.wait_fence();
     if (! frameStepOk(waited)) return waited;
@@ -26,7 +27,10 @@ VkResult runFrameFenceCycle(const FrameFenceCycleOps& ops, std::uint64_t& frame_
     if (! frameStepOk(reset)) return reset;
 
     const VkResult sub = ops.submit();
-    if (! frameStepOk(sub)) return sub;
+    if (! frameStepOk(sub)) {
+        if (fence_stranded) *fence_stranded = true;
+        return sub;
+    }
 
     frame_index++;
     submitted = true;

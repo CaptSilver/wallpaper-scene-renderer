@@ -19,19 +19,22 @@ Scene::~Scene() = default;
 std::string Scene::SerializeLayerInitialStates() const {
     nlohmann::json j = nlohmann::json::object();
     for (const auto& [name, lis] : layerInitialStates) {
-        auto entry = nlohmann::json {
-            { "o", { lis.origin[0], lis.origin[1], lis.origin[2] } },
-            { "s", { lis.scale[0], lis.scale[1], lis.scale[2] } },
-            { "a", { lis.angles[0], lis.angles[1], lis.angles[2] } },
-            { "v", lis.visible },
-            { "sz", { lis.size[0], lis.size[1] } },
-            { "pd", { lis.parallaxDepth[0], lis.parallaxDepth[1] } },
-            // World origin/scale baked at parse time —
-            // hit-test uses these so clicks on parented
-            // buttons reach the right layer.
-            { "wo", { lis.worldOrigin[0], lis.worldOrigin[1], lis.worldOrigin[2] } },
-            { "ws", { lis.worldScale[0], lis.worldScale[1], lis.worldScale[2] } }
-        };
+        auto entry =
+            nlohmann::json { { "o", { lis.origin[0], lis.origin[1], lis.origin[2] } },
+                             { "s", { lis.scale[0], lis.scale[1], lis.scale[2] } },
+                             { "a", { lis.angles[0], lis.angles[1], lis.angles[2] } },
+                             { "v", lis.visible },
+                             { "sz", { lis.size[0], lis.size[1] } },
+                             { "an", { lis.anchor[0], lis.anchor[1] } },
+                             { "pd", { lis.parallaxDepth[0], lis.parallaxDepth[1] } },
+                             // World origin/scale baked at parse time —
+                             // hit-test uses these so clicks on parented
+                             // buttons reach the right layer.
+                             { "wo",
+                               { lis.worldOrigin[0], lis.worldOrigin[1], lis.worldOrigin[2] } },
+                             { "ws", { lis.worldScale[0], lis.worldScale[1], lis.worldScale[2] } },
+                             { "wa", { lis.worldAnchor[0], lis.worldAnchor[1] } } };
+        if (! lis.displayName.empty()) entry["dn"] = lis.displayName;
         // Effects metadata for SceneScript getEffect()
         auto eit = layerEffectNames.find(name);
         if (eit != layerEffectNames.end()) {

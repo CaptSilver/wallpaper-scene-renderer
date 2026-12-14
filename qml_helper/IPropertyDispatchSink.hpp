@@ -43,22 +43,26 @@ struct IPropertyDispatchSink {
                                      std::vector<float> floats)                            = 0;
     virtual void updateEffectMaterialValue(int32_t nodeId, int32_t effectIdx, std::string name,
                                            std::vector<float> floats)                      = 0;
-    virtual void setLayerSpriteFrame(int32_t nodeId, bool wantsManual, int32_t frameIdx)   = 0;
+    // Play/pause/stop for the keyframed effect constant a shader-value script
+    // owns (layer id, effect index, author-facing constant name).
+    virtual void effectAnimCommand(int32_t nodeId, int32_t effectIdx, std::string uniform,
+                                   std::string cmd)                                      = 0;
+    virtual void setLayerSpriteFrame(int32_t nodeId, bool wantsManual, int32_t frameIdx) = 0;
     virtual void updateTextStyle(int32_t nodeId, std::string halign, std::string valign,
-                                 std::string fontName)                                     = 0;
-    virtual void updateSoundVolume(int32_t index, float volume)                            = 0;
-    virtual void updateClearColor(float r, float g, float b)                               = 0;
-    virtual void updateBloomStrength(float strength)                                       = 0;
-    virtual void updateBloomThreshold(float threshold)                                     = 0;
-    virtual void updateCameraFov(float fov)                                                = 0;
+                                 std::string fontName)                                   = 0;
+    virtual void updateSoundVolume(int32_t index, float volume)                          = 0;
+    virtual void updateClearColor(float r, float g, float b)                             = 0;
+    virtual void updateBloomStrength(float strength)                                     = 0;
+    virtual void updateBloomThreshold(float threshold)                                   = 0;
+    virtual void updateCameraFov(float fov)                                              = 0;
     virtual void updateCameraLookAt(float ex, float ey, float ez, float cx, float cy, float cz,
-                                    float ux, float uy, float uz)                          = 0;
-    virtual void updateAmbientColor(float r, float g, float b)                             = 0;
-    virtual void updateSkylightColor(float r, float g, float b)                            = 0;
-    virtual void updateLightColor(int32_t index, float r, float g, float b)                = 0;
-    virtual void updateLightRadius(int32_t index, float radius)                            = 0;
-    virtual void updateLightIntensity(int32_t index, float intensity)                      = 0;
-    virtual void updateLightPosition(int32_t index, float x, float y, float z)             = 0;
+                                    float ux, float uy, float uz)                        = 0;
+    virtual void updateAmbientColor(float r, float g, float b)                           = 0;
+    virtual void updateSkylightColor(float r, float g, float b)                          = 0;
+    virtual void updateLightColor(int32_t index, float r, float g, float b)              = 0;
+    virtual void updateLightRadius(int32_t index, float radius)                          = 0;
+    virtual void updateLightIntensity(int32_t index, float intensity)                    = 0;
+    virtual void updateLightPosition(int32_t index, float x, float y, float z)           = 0;
     // GUI-thread-resolved "Now Playing" system-texture reupload -- the
     // crossfade decision already happened in MediaThumbnailCrossfade::apply,
     // this just hands off the {key, image} pair.
@@ -103,6 +107,10 @@ struct SceneWallpaperDispatchSink final : IPropertyDispatchSink {
     void updateEffectMaterialValue(int32_t nodeId, int32_t effectIdx, std::string name,
                                    std::vector<float> floats) override {
         m_scene->updateEffectMaterialValue(nodeId, effectIdx, std::move(name), std::move(floats));
+    }
+    void effectAnimCommand(int32_t nodeId, int32_t effectIdx, std::string uniform,
+                           std::string cmd) override {
+        m_scene->effectAnimCommand(nodeId, effectIdx, uniform, cmd);
     }
     void setLayerSpriteFrame(int32_t nodeId, bool wantsManual, int32_t frameIdx) override {
         m_scene->setLayerSpriteFrame(nodeId, wantsManual, frameIdx);

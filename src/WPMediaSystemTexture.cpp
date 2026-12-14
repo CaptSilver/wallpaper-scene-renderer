@@ -1,5 +1,6 @@
 #include "WPMediaSystemTexture.hpp"
 
+#include <charconv>
 #include <cstring>
 
 #include "Image.hpp"
@@ -64,8 +65,24 @@ std::string ResolveMediaSystemTexture(const std::string& systemName,
         return originalTexName;
     }
 
+    // An authored fallback that is a layer-composite render target can never
+    // decode. The layer behind it still has a static material texture; use
+    // that, so a slot whose alpha an effect reads isn't a transparent hole
+    // until art arrives. The map only has the layer if scene.json listed it
+    // before this one; otherwise this falls through to the placeholder below.
+    std::string fallbackName = originalTexName;
+    if (sstart_with(fallbackName, WE_IMAGE_LAYER_COMPOSITE_PREFIX)) {
+        const std::string_view rest =
+            std::string_view(fallbackName).substr(WE_IMAGE_LAYER_COMPOSITE_PREFIX.size());
+        i32 layerId = -1;
+        if (std::from_chars(rest.data(), rest.data() + rest.size(), layerId).ec == std::errc()) {
+            auto it = pScene->imgIdToSourceTexture.find(layerId);
+            if (it != pScene->imgIdToSourceTexture.end()) fallbackName = it->second;
+        }
+    }
+
     std::shared_ptr<Image> fallback =
-        originalTexName.empty() ? nullptr : pScene->imageParser->Parse(originalTexName);
+        fallbackName.empty() ? nullptr : pScene->imageParser->Parse(fallbackName);
 
     std::shared_ptr<Image> registered;
     i32                    w, h;
@@ -82,9 +99,10 @@ std::string ResolveMediaSystemTexture(const std::string& systemName,
         // thumbnail arriving later down to a single pixel forever, since
         // this slot's own size becomes the resize target for all of them --
         // use a fixed, non-degenerate, transparent placeholder instead.
-        LOG_INFO("media system texture '%s': fallback texture '%s' unavailable, "
-                 "using a transparent %dx%d placeholder",
+        LOG_INFO("media system texture '%s': fallback texture '%s' (authored as '%s') "
+                 "unavailable, using a transparent %dx%d placeholder",
                  systemName.c_str(),
+                 fallbackName.c_str(),
                  originalTexName.c_str(),
                  kMediaSystemTextureFallbackSize,
                  kMediaSystemTextureFallbackSize);

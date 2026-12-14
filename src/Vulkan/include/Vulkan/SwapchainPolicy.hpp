@@ -82,6 +82,21 @@ constexpr PresentTarget classifyPresentTarget(bool with_surface,
     return ex_swapchain_created ? PresentTarget::ExportedOffscreen : PresentTarget::None;
 }
 
+// Layout the screenshot readback transitions an image out of and back into.
+// PRESENT_SRC_KHR needs VK_KHR_swapchain, which the offscreen path does not
+// enable; its exported images are handed to the host in GENERAL (the final
+// pass's present layout), so that is where the readback must start and end.
+constexpr VkImageLayout readbackLayout(PresentTarget target) noexcept {
+    return target == PresentTarget::Surface ? VK_IMAGE_LAYOUT_PRESENT_SRC_KHR
+                                            : VK_IMAGE_LAYOUT_GENERAL;
+}
+
+// Usage of the exported images: rendered into, sampled by the final pass,
+// blitted to, and copied out of for screenshots.
+inline constexpr VkImageUsageFlags kExImageUsage =
+    VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+    VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+
 // Formats for the exported offscreen swapchain -- the one whose images the
 // host imports as dma-bufs.  HDR output wants 16-bit float; everything else
 // gets the 8-bit format.
@@ -111,10 +126,10 @@ inline std::vector<VkFormat> exSwapchainFormatCandidates(VkFormat preferred) {
 // list on a creation failure.
 constexpr bool exSwapchainFormatUsable(const VkFormatProperties& props,
                                        VkImageTiling             tiling) noexcept {
-    constexpr VkFormatFeatureFlags required = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT |
-                                              VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
-                                              VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
-    const VkFormatFeatureFlags     have =
+    constexpr VkFormatFeatureFlags required =
+        VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT |
+        VK_FORMAT_FEATURE_TRANSFER_DST_BIT | VK_FORMAT_FEATURE_TRANSFER_SRC_BIT;
+    const VkFormatFeatureFlags have =
         tiling == VK_IMAGE_TILING_LINEAR ? props.linearTilingFeatures : props.optimalTilingFeatures;
     return (have & required) == required;
 }

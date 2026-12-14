@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <string_view>
 
 namespace wallpaper
 {
@@ -30,6 +31,24 @@ inline std::array<CardVertex, 4> CardStrip(float left, float right, float bottom
         { { right, top, z }, { u1, v0 } },
         { { right, bottom, z }, { u1, v1 } },
     } };
+}
+
+// Where a layer's card sits relative to its authored origin.  The origin is the
+// anchor named by `alignment` ("left", "topright", ...), so the card shifts by
+// half its size the other way.  The offset lives in the card's own space: the
+// node's scale and rotation then apply to it, and children keep measuring from
+// the authored origin.
+inline std::array<float, 2> CardAnchorOffset(std::string_view alignment, float width,
+                                             float height) {
+    auto has = [&](std::string_view s) {
+        return alignment.find(s) != std::string_view::npos;
+    };
+    std::array<float, 2> o { 0.0f, 0.0f };
+    if (has("left")) o[0] += width * 0.5f;
+    if (has("right")) o[0] -= width * 0.5f;
+    if (has("top")) o[1] -= height * 0.5f;
+    if (has("bottom")) o[1] += height * 0.5f;
+    return o;
 }
 
 // SceneVertexArray takes one tightly packed array per attribute, so the strip

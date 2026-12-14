@@ -202,6 +202,8 @@ public:
     Q_INVOKABLE double videoGetCurrentTime(const QString& layerName) const;
     Q_INVOKABLE double videoGetDuration(const QString& layerName) const;
     Q_INVOKABLE bool   videoIsPlaying(const QString& layerName) const;
+    Q_INVOKABLE void   effectAnimCommand(int layerId, int effectIdx, const QString& uniform,
+                                         const QString& cmd);
     Q_INVOKABLE void   videoPlay(const QString& layerName);
     Q_INVOKABLE void   videoPause(const QString& layerName);
     Q_INVOKABLE void   videoStop(const QString& layerName);
@@ -252,6 +254,10 @@ public:
     // recent drawFrame.  Identity for unknown layers.  Scripts mainly read
     // [12]/[13] for world X/Y translation.
     Q_INVOKABLE QJSValue getLayerWorldTransform(const QString& layerName) const;
+
+    // thisLayer.size for text layers: [w, h] of the laid-out text box, or
+    // undefined for any other layer.
+    Q_INVOKABLE QJSValue getLayerTextBox(const QString& layerName) const;
 
     // thisLayer.getBoneIndex(name) — resolves the named MDAT attachment in the
     // layer's puppet (or its parent's puppet, mirroring WE rigging semantics)
@@ -445,16 +451,21 @@ public:
     void seedColorScriptForTesting(int32_t id, const std::string& jsSource);
     // Seed one shader-value script.  argShape is how many components the
     // script's argument carries (1 = scalar, 2/3/4 = VecN), matching the
-    // uniform it drives.
+    // uniform it drives.  `builtEffectIdx` defaults to effectIdx (no earlier
+    // effect went unbuilt).
     void seedShaderValueScriptForTesting(int32_t id, int32_t effectIdx,
                                          const std::string& uniformName, int argShape,
-                                         const std::string& jsSource);
+                                         const std::string&     jsSource,
+                                         std::optional<int32_t> builtEffectIdx = std::nullopt);
     // Compile `jsSource` through the real text-script IIFE wrapper
     // (setupTextScripts' own compile path, not a hand-copied stand-in), so a
     // test catches an export dropped at compile time — the class of bug
     // seedMediaHandlerForTesting can't see, since it hands the JS engine a
     // bare function and skips the wrapper entirely.
-    void seedTextScriptFromSourceForTesting(int32_t id, const std::string& jsSource);
+    // A non-empty `layerName` registers that layer and leaves its proxy bound
+    // as `thisLayer`, the way setupTextScripts binds the script's own layer.
+    void seedTextScriptFromSourceForTesting(int32_t id, const std::string& jsSource,
+                                            const std::string& layerName = {});
     // Same, through the real color-script IIFE wrapper.
     void seedColorScriptFromSourceForTesting(int32_t id, const std::string& jsSource);
     // Same, through the real shader-value-script IIFE wrapper.
@@ -512,6 +523,11 @@ private:
     // setupTextScripts' compile loop so the Effect branch -- unreachable from
     // a doctest otherwise, since it needs a real getEffect() proxy -- has
     // something a test can call directly.
+    // thisObject for a shader-value script: the layer proxy, except that
+    // getAnimation() (no name, or the constant's own name) controls the
+    // script's own keyframed constant instead of a layer animation.
+    QJSValue makeShaderValueThisObject(const QJSValue& thisLayerProxy, int32_t id,
+                                       int32_t effectIdx, const std::string& uniformName);
     QJSValue resolvePropertyScriptThisObject(const QJSValue& thisLayerProxy, int32_t effectIndex,
                                              int32_t animationLayerIndex);
     // Shared by seedEffectVisibleScriptFromSourceForTesting and
@@ -649,8 +665,11 @@ private:
     // Game of Life (3453251764) Canvas: ~50 scripts per scene driving
     // mouseDown/mousePos/cmd/drawRadius/birthSurvive into the cell shader.
     struct ShaderValueScriptState {
-        int32_t     id { -1 };
-        int32_t     effectIdx { 0 };
+        int32_t id { -1 };
+        int32_t effectIdx { 0 };
+        // Index the render thread resolves the write against; the animation
+        // commands keep using effectIdx.  -1: the effect never built.
+        int32_t     builtEffectIdx { 0 };
         std::string uniformName;
         std::string layerName;
         QJSValue    updateFn;

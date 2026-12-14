@@ -5,6 +5,7 @@
 
 #include "Fs/VFS.h"
 #include "wpscene/WPTextObject.h"
+#include "wpscene/WPAnimationJson.h"
 
 // ===========================================================================
 // NBSP normalization — mirrors stripESModuleSyntax's first step
@@ -333,46 +334,335 @@ TEST_SUITE("WPTextObject.originIsScripted") {
 }
 
 // ===========================================================================
-// Rasterization canvas sizing
+// Text stub-size rule
 // ===========================================================================
 
 #include "TextCanvasSize.hpp"
 
-TEST_SUITE("Text canvas sizing") {
-    // kRasterDpiScale, passed explicitly so the rule stays independent of the
-    // renderer header.
-    constexpr float kDpi = 2.0f;
-
+TEST_SUITE("Text stub size rule") {
     // A box too narrow to hold a useful string at its own point size is a stub
     // the author expects to grow.  Game of Life (3453251764) declares an 18x18
-    // box at 8pt for a tooltip whose runtime text is "Stamp"; without growth
-    // the texture clipped it to about two characters.
-    TEST_CASE("a box too narrow for its point size grows to fit") {
-        auto c = wallpaper::ResolveTextCanvasSize(18.0f, 18.0f, 500.0f, 8.0f, kDpi);
-        CHECK(c.autosize_canvas);
-        CHECK(c.texW == 1000); // maxwidth * dpi
+    // box at 8pt for a tooltip whose runtime text is "Stamp".
+    TEST_CASE("a box too narrow for its point size is a stub") {
+        CHECK(wallpaper::IsAutosizeTextBox(18.0f, 18.0f, 8.0f));
     }
 
-    // A real box with a generous maxwidth is an ordinary wrap hint, not a
-    // request to grow.  Real-Time Earth (3557068717) sizes its clock 98x50 at
-    // 12pt with maxwidth 500; growing it re-scaled the clock relative to the
-    // UTC line beside it, which kept the authored path.
-    TEST_CASE("a real box keeps its authored size despite a generous maxwidth") {
-        auto c = wallpaper::ResolveTextCanvasSize(98.0f, 50.0f, 500.0f, 12.0f, kDpi);
-        CHECK_FALSE(c.autosize_canvas);
-        CHECK(c.texW == 196);
-        CHECK(c.texH == 100);
+    // A real box is not a stub whatever maxwidth says: Real-Time Earth
+    // (3557068717) sizes its clock 98x50 at 12pt.
+    TEST_CASE("a real box is not a stub") {
+        CHECK_FALSE(wallpaper::IsAutosizeTextBox(98.0f, 50.0f, 12.0f));
     }
 
     TEST_CASE("the two lines of one clock widget resolve the same way") {
-        auto clock = wallpaper::ResolveTextCanvasSize(98.0f, 50.0f, 500.0f, 12.0f, kDpi);
-        auto utc   = wallpaper::ResolveTextCanvasSize(267.0f, 33.0f, 500.0f, 8.0f, kDpi);
-        CHECK(clock.autosize_canvas == utc.autosize_canvas);
+        CHECK(wallpaper::IsAutosizeTextBox(98.0f, 50.0f, 12.0f) ==
+              wallpaper::IsAutosizeTextBox(267.0f, 33.0f, 8.0f));
     }
 
-    TEST_CASE("a placeholder box still autosizes") {
-        auto c = wallpaper::ResolveTextCanvasSize(2.0f, 2.0f, 0.0f, 14.0f, kDpi);
-        CHECK(c.autosize_canvas);
-        CHECK(c.texW == 2048); // no maxwidth hint -> generous fallback
+    TEST_CASE("a placeholder box is a stub") {
+        CHECK(wallpaper::IsAutosizeTextBox(2.0f, 2.0f, 14.0f));
+    }
+
+    TEST_CASE("a box at or under the placeholder threshold is a stub on either axis") {
+        CHECK(wallpaper::IsAutosizeTextBox(8.0f, 400.0f, 1.0f));
+        CHECK(wallpaper::IsAutosizeTextBox(400.0f, 8.0f, 1.0f));
+        CHECK_FALSE(wallpaper::IsAutosizeTextBox(400.0f, 9.0f, 1.0f));
+    }
+}
+
+TEST_SUITE("Text width and row limits parse") {
+    using namespace wallpaper;
+
+    TEST_CASE("limitwidth, limitrows and limituseellipsis are read") {
+        wpscene::WPTextObject obj;
+        fs::VFS               vfs;
+        nlohmann::json        j = { { "id", 1 },
+                                    { "limitwidth", true },
+                                    { "limitrows", true },
+                                    { "limituseellipsis", true },
+                                    { "maxwidth", 300.0f },
+                                    { "maxrows", 2 } };
+        REQUIRE(obj.FromJson(j, vfs));
+        CHECK(obj.limitwidth);
+        CHECK(obj.limitrows);
+        CHECK(obj.limituseellipsis);
+    }
+
+    TEST_CASE("absent keys leave every limit off") {
+        wpscene::WPTextObject obj;
+        fs::VFS               vfs;
+        nlohmann::json        j = { { "id", 2 }, { "maxwidth", 300.0f }, { "maxrows", 1 } };
+        REQUIRE(obj.FromJson(j, vfs));
+        CHECK_FALSE(obj.limitwidth);
+        CHECK_FALSE(obj.limitrows);
+        CHECK_FALSE(obj.limituseellipsis);
+    }
+
+    // Scenes carry padding as a bare number on some layers and as an "x y"
+    // string on others.
+    TEST_CASE("a vector padding string is read per axis") {
+        wpscene::WPTextObject obj;
+        fs::VFS               vfs;
+        nlohmann::json        j = { { "id", 3 }, { "padding", "32.00000 32.00000" } };
+        REQUIRE(obj.FromJson(j, vfs));
+        CHECK(obj.padding[0] == doctest::Approx(32.0f));
+        CHECK(obj.padding[1] == doctest::Approx(32.0f));
+    }
+
+    TEST_CASE("a bare padding number applies to both axes") {
+        wpscene::WPTextObject obj;
+        fs::VFS               vfs;
+        nlohmann::json        j = { { "id", 3 }, { "padding", 32 } };
+        REQUIRE(obj.FromJson(j, vfs));
+        CHECK(obj.padding[0] == doctest::Approx(32.0f));
+        CHECK(obj.padding[1] == doctest::Approx(32.0f));
+    }
+
+    TEST_CASE("a padding string with different axes keeps them apart") {
+        wpscene::WPTextObject obj;
+        fs::VFS               vfs;
+        nlohmann::json        j = { { "id", 3 }, { "padding", "30.00000 8.00000" } };
+        REQUIRE(obj.FromJson(j, vfs));
+        CHECK(obj.padding[0] == doctest::Approx(30.0f));
+        CHECK(obj.padding[1] == doctest::Approx(8.0f));
+    }
+
+    TEST_CASE("zero padding and an absent key both read as zero") {
+        wpscene::WPTextObject zero;
+        wpscene::WPTextObject absent;
+        fs::VFS               vfs;
+        REQUIRE(zero.FromJson(nlohmann::json { { "id", 3 }, { "padding", 0 } }, vfs));
+        REQUIRE(absent.FromJson(nlohmann::json { { "id", 4 } }, vfs));
+        CHECK(zero.padding[0] == 0.0f);
+        CHECK(zero.padding[1] == 0.0f);
+        CHECK(absent.padding[0] == 0.0f);
+        CHECK(absent.padding[1] == 0.0f);
+    }
+
+    TEST_CASE("a padding string with one number applies to both axes") {
+        wpscene::WPTextObject obj;
+        fs::VFS               vfs;
+        nlohmann::json        j = { { "id", 3 }, { "padding", "12" } };
+        REQUIRE(obj.FromJson(j, vfs));
+        CHECK(obj.padding[0] == doctest::Approx(12.0f));
+        CHECK(obj.padding[1] == doctest::Approx(12.0f));
+    }
+}
+
+// ===========================================================================
+// Text card geometry: where the card sits relative to the layer origin
+// ===========================================================================
+
+#include "TextCardGeometry.hpp"
+
+TEST_SUITE("TextCardGeometry") {
+    using wallpaper::ComputeTextCardGeometry;
+    using wallpaper::TextCardGeometry;
+
+    // Hand-derived for a 512x128 canvas: the anchored edge sits on the origin.
+    TEST_CASE("centre anchors centre the card on the origin") {
+        auto g = ComputeTextCardGeometry("center", "center", 512, 128);
+        CHECK(g.left == doctest::Approx(-256.0f));
+        CHECK(g.right == doctest::Approx(256.0f));
+        CHECK(g.bottom == doctest::Approx(-64.0f));
+        CHECK(g.top == doctest::Approx(64.0f));
+        CHECK(g.u0 == 0.0f);
+        CHECK(g.u1 == 1.0f);
+        CHECK(g.v0 == 0.0f);
+        CHECK(g.v1 == 1.0f);
+    }
+
+    // The text wrap width relies on this: an uncropped card is exactly as many
+    // layer units as its canvas has pixels, the 2x raster scale included.  An
+    // 842x142 box rasterizes into 1684x284.
+    TEST_CASE("an uncropped card spans one layer unit per canvas pixel") {
+        auto g = ComputeTextCardGeometry("center", "center", 1684, 284);
+        CHECK(g.right - g.left == doctest::Approx(1684.0f));
+        CHECK(g.top - g.bottom == doctest::Approx(284.0f));
+        CHECK(g.left == doctest::Approx(-842.0f));
+        CHECK(g.u0 == 0.0f);
+        CHECK(g.u1 == 1.0f);
+    }
+
+    TEST_CASE("unknown alignment strings fall back to centre") {
+        auto g = ComputeTextCardGeometry("", "", 512, 128);
+        CHECK(g.left == doctest::Approx(-256.0f));
+        CHECK(g.top == doctest::Approx(64.0f));
+    }
+
+    TEST_CASE("left puts the card's left edge on the origin") {
+        auto g = ComputeTextCardGeometry("left", "center", 512, 128);
+        CHECK(g.left == doctest::Approx(0.0f));
+        CHECK(g.right == doctest::Approx(512.0f));
+        CHECK(g.bottom == doctest::Approx(-64.0f));
+        CHECK(g.top == doctest::Approx(64.0f));
+    }
+
+    TEST_CASE("right puts the card's right edge on the origin") {
+        auto g = ComputeTextCardGeometry("right", "center", 512, 128);
+        CHECK(g.left == doctest::Approx(-512.0f));
+        CHECK(g.right == doctest::Approx(0.0f));
+    }
+
+    TEST_CASE("top puts the card's top edge on the origin") {
+        auto g = ComputeTextCardGeometry("center", "top", 512, 128);
+        CHECK(g.bottom == doctest::Approx(-128.0f));
+        CHECK(g.top == doctest::Approx(0.0f));
+        CHECK(g.left == doctest::Approx(-256.0f));
+    }
+
+    TEST_CASE("bottom puts the card's bottom edge on the origin") {
+        auto g = ComputeTextCardGeometry("center", "bottom", 512, 128);
+        CHECK(g.bottom == doctest::Approx(0.0f));
+        CHECK(g.top == doctest::Approx(128.0f));
+    }
+
+    // The canvas keeps a margin around the text box for ink that overhangs it.
+    // The box edge, not the canvas edge, is what sits on the origin.
+    TEST_CASE("an inset puts the box edge on the origin, not the canvas edge, per axis") {
+        auto l = ComputeTextCardGeometry("left", "top", 512, 128, 10, 6);
+        CHECK(l.left == doctest::Approx(-10.0f));
+        CHECK(l.right == doctest::Approx(502.0f));
+        CHECK(l.top == doctest::Approx(6.0f));
+        CHECK(l.bottom == doctest::Approx(-122.0f));
+
+        auto r = ComputeTextCardGeometry("right", "bottom", 512, 128, 10, 6);
+        CHECK(r.right == doctest::Approx(10.0f));
+        CHECK(r.left == doctest::Approx(-502.0f));
+        CHECK(r.bottom == doctest::Approx(-6.0f));
+        CHECK(r.top == doctest::Approx(122.0f));
+    }
+
+    TEST_CASE("a centred axis ignores the inset") {
+        auto g = ComputeTextCardGeometry("center", "center", 512, 128, 10, 6);
+        CHECK(g.left == doctest::Approx(-256.0f));
+        CHECK(g.right == doctest::Approx(256.0f));
+        CHECK(g.bottom == doctest::Approx(-64.0f));
+        CHECK(g.top == doctest::Approx(64.0f));
+    }
+
+    TEST_CASE("the card always samples the whole canvas") {
+        auto g = ComputeTextCardGeometry("left", "top", 512, 128, 10, 10);
+        CHECK(g.u0 == 0.0f);
+        CHECK(g.u1 == 1.0f);
+        CHECK(g.v0 == 0.0f);
+        CHECK(g.v1 == 1.0f);
+    }
+
+    // Text grows away from the anchored edge: widening the canvas moves the far
+    // edge only.
+    TEST_CASE("growing the canvas keeps the anchored edge on the origin") {
+        auto small = ComputeTextCardGeometry("left", "top", 512, 128, 10, 10);
+        auto big   = ComputeTextCardGeometry("left", "top", 1024, 256, 10, 10);
+        CHECK(big.left == doctest::Approx(small.left));
+        CHECK(big.top == doctest::Approx(small.top));
+        auto rsmall = ComputeTextCardGeometry("right", "bottom", 512, 128, 10, 10);
+        auto rbig   = ComputeTextCardGeometry("right", "bottom", 1024, 256, 10, 10);
+        CHECK(rbig.right == doctest::Approx(rsmall.right));
+        CHECK(rbig.bottom == doctest::Approx(rsmall.bottom));
+    }
+}
+
+// ===========================================================================
+// Keyframe animation blocks on text layers
+// ===========================================================================
+TEST_SUITE("WPTextObject.propertyAnimations") {
+    using namespace wallpaper;
+
+    static const char* kAlphaTrack = R"JSON(
+      { "id": 5, "alpha": { "value": 0.8, "animation": {
+          "c0": [ { "frame": 0, "value": 0 }, { "frame": 10, "value": 1 } ],
+          "options": { "fps": 10, "length": 10, "mode": "single", "name": "fade" } } } })JSON";
+
+    TEST_CASE("a plain alpha has no animation") {
+        wpscene::WPTextObject obj;
+        fs::VFS               vfs;
+        REQUIRE(obj.FromJson(nlohmann::json::parse(R"({"id":5,"alpha":0.5})"), vfs));
+        CHECK(obj.propertyAnimations.empty());
+        CHECK(obj.alpha == doctest::Approx(0.5f));
+    }
+
+    TEST_CASE("an alpha track keeps its base value and options") {
+        wpscene::WPTextObject obj;
+        fs::VFS               vfs;
+        REQUIRE(obj.FromJson(nlohmann::json::parse(kAlphaTrack), vfs));
+        REQUIRE(obj.propertyAnimations.size() == 1u);
+        const auto& a = obj.propertyAnimations[0];
+        CHECK(a.property == "alpha");
+        CHECK(a.name == "fade");
+        CHECK(a.initialValue == doctest::Approx(0.8f));
+        CHECK(a.keyframes.size() == 2u);
+        CHECK(a.mode == PropertyAnimMode::Single);
+    }
+
+    TEST_CASE("origin, scale and angles tracks give one entry per animated axis") {
+        wpscene::WPTextObject obj;
+        fs::VFS               vfs;
+        auto                  j = nlohmann::json::parse(R"JSON(
+          { "id": 6, "origin": { "value": "10 20 0", "animation": {
+                "c0": [ { "frame": 0, "value": 10 }, { "frame": 5, "value": 30 } ],
+                "c1": [ { "frame": 0, "value": 20 }, { "frame": 5, "value": 20 } ] } },
+            "scale": { "value": "1 1 1", "relative": true, "animation": {
+                "c2": [ { "frame": 0, "value": 0.5 } ], "relative": true } },
+            "angles": { "value": "0 0 90", "animation": {
+                "c2": [ { "frame": 0, "value": 90 }, { "frame": 5, "value": 0 } ] } } })JSON");
+        REQUIRE(obj.FromJson(j, vfs));
+        std::vector<std::string> props;
+        for (const auto& a : obj.propertyAnimations) props.push_back(a.property);
+        CHECK(props == std::vector<std::string> { "origin.x", "origin.y", "scale.z", "angles.z" });
+        CHECK(obj.propertyAnimations[0].initialValue == doctest::Approx(10.0f));
+        CHECK(obj.propertyAnimations[2].relative);
+    }
+}
+
+TEST_SUITE("WPAnimationJson property tracks") {
+    using namespace wallpaper;
+
+    TEST_CASE("TryParsePropertyAnimation rejects a plain scalar") {
+        PropertyAnimation out;
+        CHECK_FALSE(wpscene::TryParsePropertyAnimation(nlohmann::json(1.0f), "alpha", 1.0f, out));
+        CHECK_FALSE(wpscene::TryParsePropertyAnimation(
+            nlohmann::json::parse(R"({"value":1})"), "alpha", 1.0f, out));
+    }
+
+    TEST_CASE("TryParsePropertyAnimation names an unnamed track after its property") {
+        PropertyAnimation out;
+        auto              j =
+            nlohmann::json::parse(R"({"value":0.4,"animation":{"c0":[{"frame":0,"value":1}]}})");
+        REQUIRE(wpscene::TryParsePropertyAnimation(j, "alpha", 1.0f, out));
+        CHECK(out.name == "alpha");
+        CHECK(out.initialValue == doctest::Approx(0.4f));
+    }
+
+    TEST_CASE("TryParseVec3PropertyAnimation skips channels without keyframes") {
+        std::vector<PropertyAnimation> out;
+        auto j = nlohmann::json::parse(R"({"animation":{"c0":[],"c1":[{"frame":0,"value":2}]}})");
+        REQUIRE(wpscene::TryParseVec3PropertyAnimation(j, "scale", { 1, 3, 1 }, out));
+        REQUIRE(out.size() == 1u);
+        CHECK(out[0].property == "scale.y");
+        CHECK(out[0].initialValue == doctest::Approx(3.0f));
+    }
+
+    TEST_CASE(
+        "ShiftOriginAnimations moves absolute keyframes and the base, relative only the base") {
+        PropertyAnimation abs {};
+        abs.property            = "origin.x";
+        abs.initialValue        = 10.0f;
+        abs.keyframes           = { { 0.0f, 10.0f }, { 5.0f, 30.0f } };
+        PropertyAnimation rel   = abs;
+        rel.property            = "origin.y";
+        rel.relative            = true;
+        rel.keyframes           = { { 0.0f, 0.0f }, { 5.0f, 8.0f } };
+        PropertyAnimation other = abs;
+        other.property          = "alpha";
+        std::vector<PropertyAnimation> v { abs, rel, other };
+
+        wpscene::ShiftOriginAnimations(v, { 100.0f, 7.0f, 0.0f });
+        CHECK(v[0].initialValue == doctest::Approx(110.0f));
+        CHECK(v[0].keyframes[1].value == doctest::Approx(130.0f));
+        CHECK(v[1].initialValue == doctest::Approx(17.0f));
+        CHECK(v[1].keyframes[1].value == doctest::Approx(8.0f));
+        // Only origin tracks move.
+        CHECK(v[2].initialValue == doctest::Approx(10.0f));
+        CHECK(v[2].keyframes[1].value == doctest::Approx(30.0f));
     }
 }

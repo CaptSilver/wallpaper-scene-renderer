@@ -14,6 +14,7 @@
 // is the practical default for `ctest` and direct binary runs from
 // build/sub/.
 
+#include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <string>
@@ -36,6 +37,24 @@ inline std::filesystem::path test_data_root() {
     }
     return fs::path("tests") / "fixtures";
 #endif
+}
+
+// Whether the font fixtures the text layout tests draw with exist.  They ship
+// with the parent repo (tests/fixtures/fonts); a standalone renderer checkout
+// has none.  Says so once on stderr, so a skipped suite is not mistaken for a
+// passing one.
+inline bool font_fixtures_present() {
+    static const bool present = [] {
+        const auto dir = test_data_root() / "fonts";
+        const bool ok  = std::filesystem::exists(dir / "RobotoMono-Regular.ttf");
+        if (! ok)
+            std::fprintf(stderr,
+                         "WARNING: font fixtures not found at %s; the text layout suites that "
+                         "need them are skipped\n",
+                         dir.string().c_str());
+        return ok;
+    }();
+    return present;
 }
 
 } // namespace wallpaper::test

@@ -281,6 +281,14 @@ void setAndParseArg(argparse::ArgumentParser& arg, int argc, char** argv) {
         .default_value(std::string())
         .nargs(1);
 
+    arg.add_argument("--media-playback")
+        .help("(sceneviewer-script only) playback state sent at --media-delay, after a "
+              "mediaStatusChanged(true): 0 stopped, 1 playing, 2 paused. Media panels that "
+              "only show the track once something plays need 1. Default -1 sends nothing.")
+        .default_value<int>(-1)
+        .nargs(1)
+        .scan<'i', int>();
+
     arg.add_argument("--media-delay")
         .help("(sceneviewer-script only) seconds before the first --media-thumbnail entry or the "
               "--media-properties event (default 2)")

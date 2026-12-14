@@ -159,6 +159,7 @@ struct RecordingDispatchSink : scenebackend::IPropertyDispatchSink {
     void updateLightPosition(int32_t index, float x, float y, float z) override {
         calls.push_back({ "updateLightPosition", index, 0, {}, {}, {}, false, { x, y, z } });
     }
+    void effectAnimCommand(int32_t, int32_t, std::string, std::string) override {}
     void updateSystemTexture(std::string, std::shared_ptr<wallpaper::Image>) override {}
 
     const Call* find(const std::string& method) const {
@@ -386,6 +387,7 @@ TEST_SUITE("SceneScript bridge surface") {
                                "getLayerSpriteInfo",
                                "setTextStyle",
                                "getLayerWorldTransform",
+                               "getLayerTextBox",
                                "getBoneIndex",
                                "setLayerParent",
                                "sortLayer",
@@ -480,6 +482,7 @@ TEST_SUITE("SceneScript bridge surface") {
                                               "getLayerSpriteInfo",
                                               "setTextStyle",
                                               "getLayerWorldTransform",
+                                              "getLayerTextBox",
                                               "getBoneIndex",
                                               "setLayerParent",
                                               "sortLayer",
@@ -488,6 +491,7 @@ TEST_SUITE("SceneScript bridge surface") {
                                               "lsSet",
                                               "lsRemove",
                                               "lsClear",
+                                              "effectAnimCommand",
                                               "videoGetCurrentTime",
                                               "videoGetDuration",
                                               "videoIsPlaying",
@@ -663,6 +667,38 @@ TEST_SUITE("SceneScript event dispatch error surface") {
         CHECK(DispatchLogCapture::mentions("cursorLeave"));
         CHECK(DispatchLogCapture::mentions("hoverzone"));
         CHECK_FALSE(DispatchLogCapture::mentions("boom"));
+    }
+}
+
+// ------------------------------------------------------------------
+// Which effect index a shader-value write is addressed with.
+//
+// The render thread indexes a layer's built effects; a script's own effect
+// index counts the scene's effects array, which includes ones that never
+// built.  The write uses the built index; animation commands keep the array
+// index the parser records on the keyframed constant.
+// ------------------------------------------------------------------
+TEST_SUITE("Shader-value effect addressing") {
+    TEST_CASE("a write is addressed by the built effect index, not the array index") {
+        RecordingDispatchSink* sink = nullptr;
+        auto                   obj  = makeObj(&sink);
+        obj->seedShaderValueScriptForTesting(5, 1, "g_Speed", 1, "(function(v){ return 2; })", 0);
+
+        obj->evaluateColorScriptsForTesting();
+        REQUIRE(sink->count("updateEffectMaterialValue") == 1);
+        const auto* c = sink->find("updateEffectMaterialValue");
+        REQUIRE(c != nullptr);
+        CHECK(c->id == 5);
+        CHECK(c->i0 == 0);
+    }
+
+    TEST_CASE("a script on an effect that never built writes nothing") {
+        RecordingDispatchSink* sink = nullptr;
+        auto                   obj  = makeObj(&sink);
+        obj->seedShaderValueScriptForTesting(5, 1, "g_Speed", 1, "(function(v){ return 2; })", -1);
+
+        obj->evaluateColorScriptsForTesting();
+        CHECK(sink->count("updateEffectMaterialValue") == 0);
     }
 }
 

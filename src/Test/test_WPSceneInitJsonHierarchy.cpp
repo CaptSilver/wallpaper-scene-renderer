@@ -112,6 +112,40 @@ TEST_SUITE("WPSceneInitJson.Hierarchy") {
         CHECK(j["Time Difference 1"]["text"].get<std::string>() == "+1");
     }
 
+    TEST_CASE("card anchor is serialized as an") {
+        Scene s;
+        auto  n                   = std::make_shared<SceneNode>();
+        n->ID()                   = 44;
+        s.nodeNameToId["Aligned"] = 44;
+        s.nodeById[44]            = n.get();
+        Scene::LayerInitialState lis;
+        lis.anchor                      = { -254.0f, 10.0f };
+        s.layerInitialStates["Aligned"] = lis;
+        s.sceneGraph->AppendChild(n);
+
+        auto j = json::parse(s.SerializeLayerInitialStates());
+        REQUIRE(j["Aligned"].contains("an"));
+        CHECK(j["Aligned"]["an"][0].get<float>() == doctest::Approx(-254.0f));
+        CHECK(j["Aligned"]["an"][1].get<float>() == doctest::Approx(10.0f));
+    }
+
+    TEST_CASE("world anchor is serialized as wa") {
+        Scene s;
+        auto  n                    = std::make_shared<SceneNode>();
+        n->ID()                    = 45;
+        s.nodeNameToId["Mirrored"] = 45;
+        s.nodeById[45]             = n.get();
+        Scene::LayerInitialState lis;
+        lis.worldAnchor                  = { 254.0f, -3.0f };
+        s.layerInitialStates["Mirrored"] = lis;
+        s.sceneGraph->AppendChild(n);
+
+        auto j = json::parse(s.SerializeLayerInitialStates());
+        REQUIRE(j["Mirrored"].contains("wa"));
+        CHECK(j["Mirrored"]["wa"][0].get<float>() == doctest::Approx(254.0f));
+        CHECK(j["Mirrored"]["wa"][1].get<float>() == doctest::Approx(-3.0f));
+    }
+
     TEST_CASE("text layer with empty text omits the text field") {
         // An empty seed is identical to the proxy's '' default, so don't bloat
         // the JSON with it (matches the halign/valign/font non-empty gating).

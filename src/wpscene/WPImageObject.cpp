@@ -10,125 +10,6 @@ using namespace wallpaper::wpscene;
 
 namespace
 {
-using wallpaper::ParsePropertyAnimMode;
-using wallpaper::PropertyAnimation;
-using wallpaper::PropertyAnimKeyframe;
-
-void LogPropertyAnimation(const PropertyAnimation& anim) {
-    LOG_INFO("property anim parsed: prop=%s name='%s' mode=%d fps=%.2f len=%.2f paused=%d "
-             "relative=%d wraploop=%d keys=%zu base=%.3f",
-             anim.property.c_str(),
-             anim.name.c_str(),
-             (int)anim.mode,
-             anim.fps,
-             anim.length,
-             (int)anim.startPaused,
-             (int)anim.relative,
-             (int)anim.wraploop,
-             anim.keyframes.size(),
-             anim.initialValue);
-}
-
-// Try to extract a scalar property's embedded keyframe animation:
-//   "<prop>": { "animation": { "c0":[…],
-//                              "options":{name,fps,length,mode,startpaused,wraploop} },
-//               "value": <fallback> }
-// Returns true iff an animation was found and parsed.  Silently returns
-// false for the common case where <prop> is a plain scalar.
-bool TryParsePropertyAnimation(const nlohmann::json& fieldJson, std::string_view propertyName,
-                               float fallbackInitial, PropertyAnimation& out) {
-    if (! fieldJson.is_object()) return false;
-    if (! fieldJson.contains("animation")) return false;
-    const auto& animJson = fieldJson.at("animation");
-    if (! animJson.is_object()) return false;
-
-    out              = PropertyAnimation {};
-    out.property     = std::string(propertyName);
-    out.initialValue = fallbackInitial;
-    if (fieldJson.contains("value") && fieldJson.at("value").is_number()) {
-        out.initialValue = fieldJson.at("value").get<float>();
-    }
-
-    ParseAnimationOptions(animJson, out);
-
-    // WE stores keyframes under "c0" for single-channel tracks, "c0"/"c1"/"c2"
-    // for multi-channel.  We only handle scalar (c0) today; color vec3 support
-    // would extend this.
-    if (animJson.contains("c0") && animJson.at("c0").is_array()) {
-        for (const auto& kfJson : animJson.at("c0")) {
-            PropertyAnimKeyframe kf {};
-            GET_JSON_NAME_VALUE_NOWARN(kfJson, "frame", kf.frame);
-            GET_JSON_NAME_VALUE_NOWARN(kfJson, "value", kf.value);
-            out.keyframes.push_back(kf);
-        }
-    }
-
-    if (out.name.empty()) {
-        // WE allows unnamed animations; scripts can't address them, but they
-        // should still play if not startPaused.  Give a synthetic name derived
-        // from the property for script lookup determinism.
-        out.name = std::string(propertyName);
-    }
-
-    LogPropertyAnimation(out);
-    return true;
-}
-
-// Vec3 property keyframe animation:
-//   "<prop>": { "animation": { "c0":[…], "c1":[…], "c2":[…],
-//                              "options":{name,fps,length,mode,startpaused,wraploop},
-//                              "relative":<bool> },
-//               "value": "x y z" }
-// WE stores one curve per axis (c0=x, c1=y, c2=z) on the same animation.  We
-// emit three PropertyAnimation entries — one per axis — with property names
-// "<prop>.x" / "<prop>.y" / "<prop>.z" so tickPropertyAnimations can dispatch
-// per component.  Each entry's initialValue carries the corresponding axis of
-// the JSON `value` string so relative mode can compose deltas onto the base.
-//
-// Drove the Rella whale (3363252053 id=173) fish school stuck at static origin
-// because origin.animation was silently dropped — alpha had its own parser
-// path but origin/scale/angles fell through.
-bool TryParseVec3PropertyAnimation(const nlohmann::json& fieldJson, std::string_view propertyName,
-                                   const std::array<float, 3>&     fallbackBase,
-                                   std::vector<PropertyAnimation>& out) {
-    if (! fieldJson.is_object()) return false;
-    if (! fieldJson.contains("animation")) return false;
-    const auto& animJson = fieldJson.at("animation");
-    if (! animJson.is_object()) return false;
-
-    // The three axes share one set of options; parse it once into a template
-    // the per-axis entries copy.
-    PropertyAnimation shared {};
-    ParseAnimationOptions(animJson, shared);
-
-    constexpr std::array<const char*, 3> kChannelKeys { "c0", "c1", "c2" };
-    constexpr std::array<const char*, 3> kAxisSuffix { ".x", ".y", ".z" };
-
-    bool emittedAny = false;
-    for (int axis = 0; axis < 3; ++axis) {
-        if (! animJson.contains(kChannelKeys[axis])) continue;
-        const auto& channelJson = animJson.at(kChannelKeys[axis]);
-        if (! channelJson.is_array() || channelJson.empty()) continue;
-
-        PropertyAnimation panim { shared };
-        if (panim.name.empty()) panim.name = std::string(propertyName);
-        panim.property     = std::string(propertyName) + kAxisSuffix[axis];
-        panim.initialValue = fallbackBase[(std::size_t)axis];
-
-        for (const auto& kfJson : channelJson) {
-            PropertyAnimKeyframe kf {};
-            GET_JSON_NAME_VALUE_NOWARN(kfJson, "frame", kf.frame);
-            GET_JSON_NAME_VALUE_NOWARN(kfJson, "value", kf.value);
-            panim.keyframes.push_back(kf);
-        }
-
-        LogPropertyAnimation(panim);
-        out.push_back(std::move(panim));
-        emittedAny = true;
-    }
-    return emittedAny;
-}
-
 // An image's `visible` is re-resolved at runtime for a bound property, so the
 // read is not a parse-time use.  Parsing still routes a layer that starts
 // hidden to an offscreen target, which the runtime path never undoes; the
@@ -448,20 +329,10 @@ bool WPImageObject::FromJson(const nlohmann::json& json, fs::VFS& vfs) {
         GET_JSON_NAME_VALUE(json, "angles", angles);
         GET_JSON_NAME_VALUE(json, "scale", scale);
         GET_JSON_NAME_VALUE_NOWARN(json, "parallaxDepth", parallaxDepth);
-        // GET_JSON_NAME_VALUE already extracts the `value` field from object-wrapped
-        // origin/scale/angles (so the static base is correct), but the embedded
-        // c0/c1/c2 keyframe tracks fell on the floor.  Pull them into the
-        // propertyAnimations vector now so tickPropertyAnimations can drive
-        // the node transform each frame.
-        if (json.contains("origin") && json.at("origin").is_object()) {
-            TryParseVec3PropertyAnimation(json.at("origin"), "origin", origin, propertyAnimations);
-        }
-        if (json.contains("scale") && json.at("scale").is_object()) {
-            TryParseVec3PropertyAnimation(json.at("scale"), "scale", scale, propertyAnimations);
-        }
-        if (json.contains("angles") && json.at("angles").is_object()) {
-            TryParseVec3PropertyAnimation(json.at("angles"), "angles", angles, propertyAnimations);
-        }
+        // GET_JSON_NAME_VALUE keeps only the static `value` of an object-wrapped
+        // origin/scale/angles; the c0/c1/c2 keyframe tracks are parsed here so
+        // tickPropertyAnimations can drive the node transform.
+        ParseTransformAnimations(json, origin, scale, angles, propertyAnimations);
         if (jImage.contains("width")) {
             int32_t w, h;
             GET_JSON_NAME_VALUE(jImage, "width", w);
@@ -481,12 +352,7 @@ bool WPImageObject::FromJson(const nlohmann::json& json, fs::VFS& vfs) {
     GET_JSON_NAME_VALUE_NOWARN(jImage, "nopadding", nopadding);
     ParseColorField(json, color, colorScript, colorScriptProperties, id);
     GET_JSON_NAME_VALUE_NOWARN(json, "alpha", alpha);
-    if (json.contains("alpha") && json.at("alpha").is_object()) {
-        PropertyAnimation panim;
-        if (TryParsePropertyAnimation(json.at("alpha"), "alpha", alpha, panim)) {
-            propertyAnimations.push_back(std::move(panim));
-        }
-    }
+    ParseAlphaAnimation(json, alpha, propertyAnimations);
     GET_JSON_NAME_VALUE_NOWARN(json, "brightness", brightness);
 
     GET_JSON_NAME_VALUE_NOWARN(jImage, "puppet", puppet);

@@ -39,6 +39,7 @@ public:
     float                alpha { 1.0f };
     float                brightness { 1.0f };
     int32_t              colorBlendMode { 0 };
+    bool                 opaquebackground { false };
     bool                 visible { true };
 
     std::string font;
@@ -46,12 +47,19 @@ public:
     std::string horizontalalign { "center" };
     std::string verticalalign { "center" };
     std::string anchor { "none" }; // WE bbox-anchor field, separate from h/valign
-    int32_t     padding { 0 };
-    // maxwidth: the author-declared soft word-wrap boundary (in scene units)
-    // for autosize text.  Used as the canvas width so final rendered width
-    // matches WE semantics — multi-line wrapping happens inside this box.
-    float   maxwidth { 0.0f };
-    int32_t maxrows { 0 }; // 0 = unlimited; wallpaper 2866203962 sets 1 for track name
+    // The margin an offscreen text pass keeps per axis, in layer units.  scene.json writes
+    // it as a bare number or as an "x y" string.
+    std::array<float, 2> padding { 0.0f, 0.0f };
+    // maxwidth: the author-declared word-wrap boundary (scene units).  It
+    // sizes the canvas of autosize text, and with limitwidth set the
+    // rasterizer also wraps at it.
+    float maxwidth { 0.0f };
+    // Scenes write maxrows 1 on every text layer, so it only counts when
+    // limitrows is true.
+    int32_t maxrows { 0 };
+    bool    limitwidth { false };
+    bool    limitrows { false };
+    bool    limituseellipsis { false }; // mark a row cut by limitrows with "..."
 
     std::string textValue;            // from text.value
     std::string textScript;           // from text.script
@@ -59,6 +67,10 @@ public:
     std::string pointsizeUserProp;    // user property name controlling pointsize
 
     std::vector<WPImageEffect> effects;
+
+    // Keyframe tracks authored on alpha / origin / scale / angles.  The static
+    // fields above hold only each track's base value.
+    std::vector<PropertyAnimation> propertyAnimations;
 };
 
 // Collect every image id a text layer's effect chain reads via a raw

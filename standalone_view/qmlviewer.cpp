@@ -16,6 +16,7 @@
 #include <sys/statfs.h>
 #include <linux/magic.h>
 #include "arg.hpp"
+#include "screenshot_clock.hpp"
 #include "Vulkan/SwapchainPolicy.hpp"
 
 // Returns true iff `p` is on a RAM-backed filesystem (tmpfs / ramfs).  Pass
@@ -369,6 +370,20 @@ int main(int argc, char** argv) {
         }
     }
 
+    // --media-playback N   media integration on, then one playback-state event,
+    // so scenes that switch their media panel on with playback have a reason to.
+    {
+        const int state = program.get<int>("--media-playback");
+        if (state >= 0) {
+            const double delay_s = program.get<double>("--media-delay");
+            QTimer::singleShot(DelayMs(delay_s, 2.0), sv, [sv, state]() {
+                std::cout << "media-playback: " << state << std::endl;
+                QMetaObject::invokeMethod(sv, "mediaStatusChanged", Q_ARG(bool, true));
+                QMetaObject::invokeMethod(sv, "mediaPlaybackChanged", Q_ARG(int, state));
+            });
+        }
+    }
+
     // --cursor X,Y   repeat cursor hover at that widget-space position each
     //                second (keeps hover-driven UI visible for screenshots).
     // --click  X,Y   fire a single click event 1s after startup.
@@ -420,12 +435,12 @@ int main(int argc, char** argv) {
         if (! screenshot_path.empty() && interval_s > 0.0) {
             // Interval (time-lapse) mode.  Fire a screenshot every
             // interval_s seconds; each one writes to `<base>_<ms>.ppm`
-            // where <ms> is wall-clock elapsed since start (zero-padded
-            // 6 digits so `ls` sorts chronologically).  Exit when
-            // max_time_s has elapsed.  Default max_time to 10 intervals
-            // if unset so a user typing just --screenshot-interval gets
-            // a bounded run.
-            if (max_time_s <= 0.0) max_time_s = interval_s * 10.0;
+            // where <ms> is wall-clock elapsed since the FIRST RENDERED
+            // FRAME (zero-padded 6 digits so `ls` sorts chronologically).
+            // The clock starts there rather than at window creation so a
+            // slow scene load does not eat the capture window.  Exit when
+            // max_time_s has elapsed on that clock.
+            max_time_s = IntervalMaxTimeS(interval_s, max_time_s);
 
             // Find a sensible base name: strip any trailing .ppm so the
             // suffixed filenames still end with .ppm.
@@ -435,24 +450,21 @@ int main(int argc, char** argv) {
                 base = base.substr(0, base.size() - 4);
             }
 
-            auto* start      = new qint64 { 0 };
+            auto* clock      = new IntervalClock {};
             auto* shot_timer = new QTimer(&app);
             shot_timer->setSingleShot(false);
             QObject::connect(
                 shot_timer,
                 &QTimer::timeout,
-                [sv, base, ext, max_time_s, start, shot_timer, &app]() {
-                    qint64 now = QDateTime::currentMSecsSinceEpoch();
-                    if (*start == 0) *start = now;
-                    double elapsed_ms = (double)(now - *start);
-                    char   name_buf[32];
-                    std::snprintf(name_buf, sizeof(name_buf), "_%06d", (int)elapsed_ms);
-                    std::string path = base + name_buf + ext;
-                    std::cout << "interval screenshot @ " << (elapsed_ms / 1000.0) << "s -> "
-                              << path << std::endl;
+                [sv, base, ext, max_time_s, clock, shot_timer, &app]() {
+                    const int64_t elapsed_ms =
+                        clock->ElapsedMs(QDateTime::currentMSecsSinceEpoch());
+                    std::string path = base + IntervalShotSuffix(elapsed_ms) + ext;
+                    std::cout << "interval screenshot @ " << ((double)elapsed_ms / 1000.0)
+                              << "s -> " << path << std::endl;
                     QMetaObject::invokeMethod(
                         sv, "requestScreenshot", Q_ARG(QString, QString::fromStdString(path)));
-                    if (elapsed_ms / 1000.0 >= max_time_s) {
+                    if (IntervalWindowDone(elapsed_ms, max_time_s)) {
                         shot_timer->stop();
                         // give the last capture time to flush before quitting
                         QTimer::singleShot(500, &app, [&app]() {
@@ -460,13 +472,43 @@ int main(int argc, char** argv) {
                         });
                     }
                 });
-            shot_timer->start(DelayMs(interval_s, 1.0));
 
-            // Small initial delay so the scene has some frames under its belt.
-            QTimer::singleShot(300, sv, [shot_timer]() {
-                // fire the first capture immediately, then keep cadence
-                QMetaObject::invokeMethod(shot_timer, "timeout");
-            });
+            // firstFrame never fires on a load failure, missing interop or a
+            // hung parse; bound the wait so the run still ends.
+            QTimer::singleShot(DelayMs(kIntervalFirstFrameDeadlineS, 1.0),
+                               Qt::PreciseTimer,
+                               &app,
+                               [clock, &app]() {
+                                   if (! IntervalNoFrameDeadlineExpired(*clock)) return;
+                                   std::cout << "interval screenshot: no first frame after "
+                                             << kIntervalFirstFrameDeadlineS << "s, quitting"
+                                             << std::endl;
+                                   app.quit();
+                               });
+            QObject::connect(sv,
+                             &scenebackend::SceneObject::sceneLoadFailed,
+                             &app,
+                             [clock, &app](const QString& reason) {
+                                 if (clock->started()) return;
+                                 std::cout << "interval screenshot: scene load failed ("
+                                           << reason.toStdString() << "), quitting" << std::endl;
+                                 app.quit();
+                             });
+
+            QObject::connect(sv,
+                             &scenebackend::SceneObject::firstFrame,
+                             sv,
+                             [clock, shot_timer, sv, interval_s]() {
+                                 if (! clock->Start(QDateTime::currentMSecsSinceEpoch())) return;
+                                 std::cout << "interval screenshot clock started at first frame"
+                                           << std::endl;
+                                 shot_timer->start(DelayMs(interval_s, 1.0));
+                                 // Small initial delay so the scene has some frames under
+                                 // its belt, then capture immediately and keep cadence.
+                                 QTimer::singleShot(300, sv, [shot_timer]() {
+                                     QMetaObject::invokeMethod(shot_timer, "timeout");
+                                 });
+                             });
         } else if (! screenshot_path.empty()) {
             // Polls screenshotDone() every 20ms and force-quits after 30s
             // regardless — shared by both capture modes below.  Bumped to

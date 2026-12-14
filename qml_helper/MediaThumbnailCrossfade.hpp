@@ -47,9 +47,17 @@ public:
     // $mediaThumbnail / $mediaPreviousThumbnail respectively (whichever
     // exist in this scene); `newImage` is the freshly resized album art, or
     // null for "no art on this track" / a decode failure.
-    std::vector<SystemTextureUpload> apply(std::shared_ptr<wallpaper::Image>          newImage,
-                                           std::optional<wallpaper::MediaTextureSlot> currentSlot,
-                                           std::optional<wallpaper::MediaTextureSlot> previousSlot);
+    //
+    // `newImageForPrevious` is the same art resized to previousSlot's own
+    // dimensions. Pass it when that slot's size differs from the current
+    // slot's (two slots authored over different fallback textures): the
+    // crossfade can't resize, so without it a mismatched Previous slot is
+    // never written and keeps its authored fallback forever.
+    std::vector<SystemTextureUpload>
+    apply(std::shared_ptr<wallpaper::Image>          newImage,
+          std::optional<wallpaper::MediaTextureSlot> currentSlot,
+          std::optional<wallpaper::MediaTextureSlot> previousSlot,
+          std::shared_ptr<wallpaper::Image>          newImageForPrevious = nullptr);
 
     // Scene reload: a cover from the previous wallpaper must not be promoted
     // into the new one's Previous slot.
@@ -57,6 +65,11 @@ public:
 
 private:
     std::shared_ptr<wallpaper::Image> m_current;
+    // The cover currently on screen, sized for the Previous slot. Only set
+    // when the caller supplied a previous-sized copy.
+    std::shared_ptr<wallpaper::Image> m_currentForPrevious;
+    // Previous has held real art since construction or reset().
+    bool m_previousHasArt { false };
 };
 
 } // namespace scenebackend

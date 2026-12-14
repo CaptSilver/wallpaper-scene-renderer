@@ -12,6 +12,7 @@
 namespace wallpaper
 {
 class Scene;
+class SceneNode;
 struct Image;
 
 namespace vulkan
@@ -32,6 +33,20 @@ public:
     // caller must decide whether to retry rather than clear its dirty state.
     [[nodiscard]] bool reuploadTexture(const std::string& key, Image& image);
 
+    // Swap the texture behind `key` for one of another extent and rebind every
+    // pass that samples it.  The old texture stays when this returns false.
+    // Only call between frames, on the render thread.
+    [[nodiscard]] bool replaceTexture(const std::string& key, Image& image);
+
+    // Rewrite the staged vertex data of `node`'s static mesh after the mesh
+    // was changed in place (same vertex count).  Nothing reaches the GPU until
+    // flushMeshUploads, so a drain that grows several layers pays one upload.
+    // Between frames, render thread.
+    [[nodiscard]] bool rewriteNodeMesh(SceneNode* node);
+    // Upload every mesh rewritten since the last call.  True when none was
+    // pending or the upload landed.
+    [[nodiscard]] bool flushMeshUploads();
+
     void clearLastRenderGraph(Scene* scene = nullptr);
     void compileRenderGraph(Scene&, rg::RenderGraph&);
     // Logs VMA block/allocation statistics; no-op before the device exists.
@@ -41,7 +56,10 @@ public:
     ExSwapchain* exSwapchain() const;
     bool         inited() const;
     bool         deviceLost() const;
-    bool         hdrContent() const;
+    // True when deviceLost() was raised by a submit that failed after its fence
+    // was reset (nothing will signal it), rather than by VK_ERROR_DEVICE_LOST.
+    bool deviceLostFromStrandedFence() const;
+    bool hdrContent() const;
     // Update FinPass tonemap state to match the scene's HDR intent. Forces FinPass
     // to re-prepare on next compileRenderGraph if the state changes.
     void setSceneHdrContent(bool hdr);
