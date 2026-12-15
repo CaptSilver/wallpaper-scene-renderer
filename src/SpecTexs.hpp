@@ -154,6 +154,7 @@ constexpr std::string_view G_DEPTHLINEARIZEPARAMS { "g_DepthLinearizeParams" };
 constexpr std::string_view G_DEPTHLINEARIZEPARAMSPERSPECTIVE {
     "g_DepthLinearizeParamsPerspective"
 };
+constexpr std::string_view G_PARTICLE_NEAR_FADE_PLANE { "g_ParticleNearFadePlane" };
 
 // Audio spectrum uniforms (std140 float arrays with vec4 stride)
 constexpr std::string_view G_AUDIOSPECTRUM16LEFT { "g_AudioSpectrum16Left" };
