@@ -168,6 +168,7 @@ void WPShaderValueUpdater::InitUniforms(SceneNode* pNode, const ExistsUniformOp&
     info.has_EYEPOSITION        = existsOp(G_EYEPOSITION);
     info.has_DEPTHLINEARIZE             = existsOp(G_DEPTHLINEARIZEPARAMS);
     info.has_DEPTHLINEARIZE_PERSPECTIVE = existsOp(G_DEPTHLINEARIZEPARAMSPERSPECTIVE);
+    info.has_PARTICLE_NEAR_FADE_PLANE   = existsOp(G_PARTICLE_NEAR_FADE_PLANE);
 
     info.has_TEXTUREREDUCTIONSCALE = existsOp(G_TEXTUREREDUCTIONSCALE);
 
@@ -786,6 +787,10 @@ void WPShaderValueUpdater::UpdateUniforms(SceneNode* pNode, sprite_map_t& sprite
     if (info.has_DEPTHLINEARIZE_PERSPECTIVE) {
         updateOp(G_DEPTHLINEARIZEPARAMSPERSPECTIVE,
                  DepthLinearizeParams(true, camera->NearClip(), camera->FarClip()));
+    }
+    if (info.has_PARTICLE_NEAR_FADE_PLANE) {
+        // Keep particles visible (nearFade = clipPos.w) instead of leaving it zeroed.
+        updateOp(G_PARTICLE_NEAR_FADE_PLANE, std::array { 0.0f, 0.0f, 0.0f, 1.0f });
     }
 
     // Audio spectrum uniforms — write zeros when no data available to avoid

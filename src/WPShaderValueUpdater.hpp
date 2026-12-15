@@ -88,6 +88,7 @@ struct WPUniformInfo {
     bool has_EYEPOSITION { false };
     bool has_DEPTHLINEARIZE { false };
     bool has_DEPTHLINEARIZE_PERSPECTIVE { false };
+    bool has_PARTICLE_NEAR_FADE_PLANE { false };
 
     bool has_AUDIOSPECTRUM16LEFT { false };
     bool has_AUDIOSPECTRUM16RIGHT { false };

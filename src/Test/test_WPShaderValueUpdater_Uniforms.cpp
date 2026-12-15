@@ -1451,3 +1451,39 @@ TEST_SUITE("WPShaderValueUpdater::Uniforms::depth_linearize") {
         }
     }
 }
+
+TEST_SUITE("g_ParticleNearFadePlane") {
+    TEST_CASE("uploads (0, 0, 0, 1) when shader declares g_ParticleNearFadePlane") {
+        Scene scene;
+        installActiveCamera(scene);
+        auto f = NodeFixture::make();
+        scene.sceneGraph->AppendChild(f.node);
+
+        WPShaderValueUpdater updater(&scene);
+        updater.InitUniforms(f.node.get(), makeExistsOp({ G_PARTICLE_NEAR_FADE_PLANE }));
+        UniformCapture cap;
+        sprite_map_t   sprites;
+        updater.UpdateUniforms(f.node.get(), sprites, cap.op());
+        const auto* w = cap.find(G_PARTICLE_NEAR_FADE_PLANE);
+        REQUIRE(w != nullptr);
+        REQUIRE(w->values.size() == 4);
+        CHECK(w->values[0] == doctest::Approx(0.0f));
+        CHECK(w->values[1] == doctest::Approx(0.0f));
+        CHECK(w->values[2] == doctest::Approx(0.0f));
+        CHECK(w->values[3] == doctest::Approx(1.0f));
+    }
+
+    TEST_CASE("skips upload when shader does not declare g_ParticleNearFadePlane") {
+        Scene scene;
+        installActiveCamera(scene);
+        auto f = NodeFixture::make();
+        scene.sceneGraph->AppendChild(f.node);
+
+        WPShaderValueUpdater updater(&scene);
+        updater.InitUniforms(f.node.get(), makeExistsOp({}));
+        UniformCapture cap;
+        sprite_map_t   sprites;
+        updater.UpdateUniforms(f.node.get(), sprites, cap.op());
+        CHECK(cap.find(G_PARTICLE_NEAR_FADE_PLANE) == nullptr);
+    }
+}
