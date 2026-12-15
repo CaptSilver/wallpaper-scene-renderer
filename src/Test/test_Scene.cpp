@@ -854,6 +854,24 @@ TEST_SUITE("Authored parent chain") {
         CHECK(wallpaper::WorldFromAuthoredChain(99, c).isIdentity());
     }
 
+    // A child rigged into a parent puppet attachment: the bone offset sits
+    // between the parent's world and the child's local, once per link.
+    TEST_CASE("a link offset applies between parent and child, never on the root") {
+        Chain c;
+        c[10] = { -1, translation(100.0) };
+        c[20] = { 10, translation(5.0) };
+        c[30] = { 20, translation(1.0) };
+        std::vector<std::pair<wallpaper::i32, wallpaper::i32>> links;
+        auto w = wallpaper::WorldFromAuthoredChain(30, c, [&](wallpaper::i32 p, wallpaper::i32 k) {
+            links.emplace_back(p, k);
+            return k == 20 ? translation(1000.0) : Eigen::Matrix4d::Identity().eval();
+        });
+        CHECK(w(0, 3) == doctest::Approx(1106.0));
+        REQUIRE(links.size() == 2u);
+        CHECK(links[0] == std::make_pair(10, 20));
+        CHECK(links[1] == std::make_pair(20, 30));
+    }
+
     // A malformed scene must not hang the parser.
     TEST_CASE("a parent cycle terminates") {
         Chain c;

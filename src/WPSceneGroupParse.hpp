@@ -20,6 +20,7 @@
 
 #include <array>
 #include <memory>
+#include <string>
 
 namespace wallpaper
 {
@@ -36,6 +37,10 @@ struct GroupParseResult {
     // with three solidlayer children that don't set their own.
     std::array<float, 2>       parallaxDepth { 0.0f, 0.0f };
     bool                       hasParallaxDepth { false };
+    // Named attachment slot on the parent puppet the group rigs into, as for
+    // an image child (e.g. a "hair" group riding the head bone).  Empty when
+    // the group hangs off its parent's origin.
+    std::string attachment;
 };
 
 // Parse a single group JSON object into a SceneNode + linkage info.
@@ -54,6 +59,7 @@ inline GroupParseResult ParseGroupNode(const nlohmann::json& obj) {
     GET_JSON_NAME_VALUE_NOWARN(obj, "angles", angles);
     GET_JSON_NAME_VALUE_LIVE_NOWARN(obj, "visible", r.visible);
     GET_JSON_NAME_VALUE_NOWARN(obj, "parent", r.parent_id);
+    GET_JSON_NAME_VALUE_NOWARN(obj, "attachment", r.attachment);
     if (obj.contains("parallaxDepth")) {
         r.hasParallaxDepth =
             GET_JSON_NAME_VALUE_NOWARN(obj, "parallaxDepth", r.parallaxDepth);

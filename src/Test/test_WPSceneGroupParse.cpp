@@ -52,6 +52,13 @@ TEST_SUITE("WPSceneGroupParse") {
         CHECK(g.parent_id == 99);
     }
 
+    TEST_CASE("attachment field captured, empty when absent") {
+        auto g =
+            ParseGroupNode(json::parse(R"({"id": 2754, "parent": 1547, "attachment": "hair"})"));
+        CHECK(g.attachment == "hair");
+        CHECK(ParseGroupNode(json::parse(R"({"id": 3})")).attachment.empty());
+    }
+
     TEST_CASE("visible:false propagates to SceneNode (the Solar System fix)") {
         auto j = json::parse(R"({"id": 1385, "visible": false})");
         auto g = ParseGroupNode(j);
