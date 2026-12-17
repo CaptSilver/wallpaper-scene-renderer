@@ -12,14 +12,22 @@ struct ExSubmitSync {
     bool wait_release { false };
     bool wait_render_done { false };
     bool signal_render_done { false };
+    // Publish the image only once this submit has finished on the GPU.  A submit
+    // that drains render-done also signals it again.  The consumer waits on that
+    // same semaphore as soon as it gets the image, and nothing orders its wait
+    // behind the drain: if it runs first it takes the signal the drain is waiting
+    // for, the submit never finishes, and everything behind it on either side
+    // hangs (a binary semaphore may have only one queue waiting on it at a time).
+    bool finish_before_publish { false };
 };
 
 inline ExSubmitSync PlanExSubmitSync(ExInprogressWait wait, bool interop_sync) {
     if (! interop_sync) return {};
     return ExSubmitSync {
-        .wait_release       = wait == ExInprogressWait::Release,
-        .wait_render_done   = wait == ExInprogressWait::DrainRenderDone,
-        .signal_render_done = true,
+        .wait_release          = wait == ExInprogressWait::Release,
+        .wait_render_done      = wait == ExInprogressWait::DrainRenderDone,
+        .signal_render_done    = true,
+        .finish_before_publish = wait == ExInprogressWait::DrainRenderDone,
     };
 }
 

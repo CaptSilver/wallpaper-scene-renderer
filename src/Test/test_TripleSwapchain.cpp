@@ -1,11 +1,15 @@
 #include <doctest.h>
 
+#include "Swapchain/ExInteropSync.hpp"
 #include "Swapchain/TripleSwapchain.hpp"
 
 #include <array>
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <functional>
+#include <string>
 
 using wallpaper::TripleSwapchain;
 
@@ -335,5 +339,117 @@ TEST_SUITE("TripleSwapchain sync") {
         h.produce();
         h.run("EPEPPE");
         CHECK(h.newest_shown == h.shown);
+    }
+}
+
+namespace
+{
+
+// The same traffic on two GPU queues that run on their own time.  The fakes
+// above complete every wait and signal as it is submitted; a real queue gets to
+// them later, and which of the two queues gets there first is up to the GPU.
+// All the hardware knows is whether a semaphore is signalled: the first wait to
+// find it so takes the signal, whichever signal it was meant for.  Signalling a
+// semaphore that is still signalled is invalid, so it fails the run like a hang.
+struct AsyncHandoff {
+    struct Op {
+        bool* semaphore;
+        bool  signal;
+    };
+    using Queue = std::deque<Op>;
+
+    TestSwapchain       chain;
+    std::array<bool, 3> render_done {};
+    std::array<bool, 3> release {};
+    Queue               vulkan; // the renderer's submits
+    Queue               gl;     // Qt's
+    bool                signalled_twice = false;
+
+    static bool& of(std::array<bool, 3>& sems, const Image* img) {
+        return sems[static_cast<std::size_t>(img->index)];
+    }
+
+    // Runs a queue until it is empty or stuck on a wait; true if it got anywhere.
+    bool advance(Queue& q) {
+        bool moved = false;
+        while (! q.empty()) {
+            const Op op = q.front();
+            if (! op.signal && ! *op.semaphore) break;
+            if (op.signal && *op.semaphore) signalled_twice = true;
+            *op.semaphore = op.signal;
+            q.pop_front();
+            moved = true;
+        }
+        return moved;
+    }
+    // Lets both GPUs catch up; false if they hang or misuse a semaphore.
+    bool settle() {
+        for (bool moved = true; moved;) {
+            const bool gl_moved = advance(gl);
+            moved               = advance(vulkan) || gl_moved;
+        }
+        return vulkan.empty() && gl.empty() && ! signalled_twice;
+    }
+
+    // As drawFrameOffscreen: submit, wait for the GPU if the plan says so, publish.
+    bool produce() {
+        Image*     img  = chain.getInprogress();
+        const auto sync = wallpaper::PlanExSubmitSync(chain.inprogressWait(), true);
+        if (sync.wait_release) vulkan.push_back({ &of(release, img), false });
+        if (sync.wait_render_done) vulkan.push_back({ &of(render_done, img), false });
+        if (sync.signal_render_done) vulkan.push_back({ &of(render_done, img), true });
+        if (sync.finish_before_publish && ! settle()) return false;
+        chain.renderFrame();
+        return true;
+    }
+    // As TextureNode::newTexture.
+    void repaint() {
+        Image* img = chain.eatFrame([this](Image* outgoing) {
+            gl.push_back({ &of(release, outgoing), true });
+        });
+        if (img) gl.push_back({ &of(render_done, img), false });
+    }
+
+    // 'P' publish, 'E' repaint, 'v' / 'g' the renderer's / Qt's GPU catches up.
+    bool play(const std::string& script) {
+        for (char c : script) {
+            if (c == 'P' && ! produce()) return false;
+            if (c == 'E') repaint();
+            if (c == 'v') advance(vulkan);
+            if (c == 'g') advance(gl);
+        }
+        return settle();
+    }
+};
+
+} // namespace
+
+TEST_SUITE("TripleSwapchain sync on GPUs that run on their own time") {
+    // Qt misses two frames, so the next render drains and re-signals the dropped
+    // image's render-done.  Qt then gets that image before the renderer's GPU has
+    // got to the drain, and Qt's GPU is the faster one.
+    TEST_CASE("Qt cannot take the signal a dropped frame's drain is waiting for") {
+        AsyncHandoff h;
+        CHECK(h.play("PPPvPEgv"));
+    }
+
+    // Every order of publishes, repaints and GPU progress up to this length.
+    TEST_CASE("no interleaving hangs either GPU or signals a signalled semaphore") {
+        constexpr std::array<char, 4> steps { 'P', 'E', 'v', 'g' };
+        constexpr int                 length = 8;
+        int                           broken = 0;
+        std::string                   first;
+        for (int n = 0; n < (1 << (2 * length)); ++n) {
+            std::string script(length, ' ');
+            for (int i = 0; i < length; ++i)
+                script[static_cast<std::size_t>(i)] =
+                    steps[static_cast<std::size_t>((n >> (2 * i)) & 3)];
+            AsyncHandoff h;
+            if (! h.play(script) && broken++ == 0) first = script;
+        }
+        CHECK_MESSAGE(broken == 0,
+                      broken,
+                      " scripts hang or signal a signalled semaphore, the first is ",
+                      first);
     }
 }
