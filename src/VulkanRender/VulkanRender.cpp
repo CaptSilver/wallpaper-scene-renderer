@@ -1566,10 +1566,11 @@ void VulkanRender::Impl::drawFrameOffscreen() {
     if (! checkFrameCycle(cycle, stranded) || ! submitted) return;
     m_rt_ts_pending[slot] = m_rt_ts_recorded;
 
-    // Screenshot/pass-dump readback needs this slot's work to be done
-    // before sampling the output image.  Same per-slot fence wait as the
-    // swapchain path; normal rendering pays nothing because the request
-    // strings are both empty.
+    // Wait for this slot's work before publishing in two cases: a
+    // screenshot/pass-dump reads the output image, or the submit drained a
+    // dropped frame's render-done (see ExSubmitSync::finish_before_publish).
+    // Same per-slot fence wait as the swapchain path.  Every other frame is
+    // published straight after the submit.
     bool need_readback = false;
     {
         std::lock_guard<std::mutex> lock(m_screenshot_mutex);
