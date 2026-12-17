@@ -349,7 +349,8 @@ namespace
 // above complete every wait and signal as it is submitted; a real queue gets to
 // them later, and which of the two queues gets there first is up to the GPU.
 // All the hardware knows is whether a semaphore is signalled: the first wait to
-// find it so takes the signal, whichever signal it was meant for.
+// find it so takes the signal, whichever signal it was meant for.  Signalling a
+// semaphore that is still signalled is invalid, so it fails the run like a hang.
 struct AsyncHandoff {
     struct Op {
         bool* semaphore;
@@ -362,27 +363,32 @@ struct AsyncHandoff {
     std::array<bool, 3> release {};
     Queue               vulkan; // the renderer's submits
     Queue               gl;     // Qt's
+    bool                signalled_twice = false;
 
     static bool& of(std::array<bool, 3>& sems, const Image* img) {
         return sems[static_cast<std::size_t>(img->index)];
     }
 
-    // Runs a queue until it is empty or stuck on a wait.
-    static void run(Queue& q) {
+    // Runs a queue until it is empty or stuck on a wait; true if it got anywhere.
+    bool advance(Queue& q) {
+        bool moved = false;
         while (! q.empty()) {
             const Op op = q.front();
-            if (! op.signal && ! *op.semaphore) return;
+            if (! op.signal && ! *op.semaphore) break;
+            if (op.signal && *op.semaphore) signalled_twice = true;
             *op.semaphore = op.signal;
             q.pop_front();
+            moved = true;
         }
+        return moved;
     }
-    // Lets both GPUs catch up; false if they hang.
+    // Lets both GPUs catch up; false if they hang or misuse a semaphore.
     bool settle() {
-        for (int i = 0; i < 8; ++i) {
-            run(gl);
-            run(vulkan);
+        for (bool moved = true; moved;) {
+            const bool gl_moved = advance(gl);
+            moved               = advance(vulkan) || gl_moved;
         }
-        return vulkan.empty() && gl.empty();
+        return vulkan.empty() && gl.empty() && ! signalled_twice;
     }
 
     // As drawFrameOffscreen: submit, wait for the GPU if the plan says so, publish.
@@ -405,12 +411,12 @@ struct AsyncHandoff {
     }
 
     // 'P' publish, 'E' repaint, 'v' / 'g' the renderer's / Qt's GPU catches up.
-    bool run(const std::string& script) {
+    bool play(const std::string& script) {
         for (char c : script) {
             if (c == 'P' && ! produce()) return false;
             if (c == 'E') repaint();
-            if (c == 'v') run(vulkan);
-            if (c == 'g') run(gl);
+            if (c == 'v') advance(vulkan);
+            if (c == 'g') advance(gl);
         }
         return settle();
     }
@@ -424,14 +430,14 @@ TEST_SUITE("TripleSwapchain sync on GPUs that run on their own time") {
     // got to the drain, and Qt's GPU is the faster one.
     TEST_CASE("Qt cannot take the signal a dropped frame's drain is waiting for") {
         AsyncHandoff h;
-        CHECK(h.run("PPPvPEgv"));
+        CHECK(h.play("PPPvPEgv"));
     }
 
     // Every order of publishes, repaints and GPU progress up to this length.
-    TEST_CASE("no interleaving hangs either GPU") {
+    TEST_CASE("no interleaving hangs either GPU or signals a signalled semaphore") {
         constexpr std::array<char, 4> steps { 'P', 'E', 'v', 'g' };
         constexpr int                 length = 8;
-        int                           hangs  = 0;
+        int                           broken = 0;
         std::string                   first;
         for (int n = 0; n < (1 << (2 * length)); ++n) {
             std::string script(length, ' ');
@@ -439,8 +445,11 @@ TEST_SUITE("TripleSwapchain sync on GPUs that run on their own time") {
                 script[static_cast<std::size_t>(i)] =
                     steps[static_cast<std::size_t>((n >> (2 * i)) & 3)];
             AsyncHandoff h;
-            if (! h.run(script) && hangs++ == 0) first = script;
+            if (! h.play(script) && broken++ == 0) first = script;
         }
-        CHECK_MESSAGE(hangs == 0, hangs, " scripts hang, the first is ", first);
+        CHECK_MESSAGE(broken == 0,
+                      broken,
+                      " scripts hang or signal a signalled semaphore, the first is ",
+                      first);
     }
 }
