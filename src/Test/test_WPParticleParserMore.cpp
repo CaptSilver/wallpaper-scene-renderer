@@ -11,6 +11,7 @@
 #include <chrono>
 #include <cmath>
 #include <future>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <thread>
@@ -1091,11 +1092,14 @@ TEST_SUITE("genParticleEmittOp periodic emission") {
 
     // The drive runs on a detached thread so a regression shows up as a timeout instead of
     // hanging the whole suite. Returns the emitted count, or nullopt on timeout.
-    std::optional<size_t> emittedWithin(const wpscene::Emitter& e, std::chrono::seconds limit) {
+    std::optional<size_t> emittedWithin(const wpscene::Emitter& e,
+                                        std::chrono::seconds    limit,
+                                        double                  seconds = 20.0,
+                                        double                  step    = 0.01) {
         auto done = std::make_shared<std::promise<size_t>>();
         auto fut  = done->get_future();
-        std::thread([e, done] {
-            done->set_value(emittedOver(e, 20.0, 0.01));
+        std::thread([e, done, seconds, step] {
+            done->set_value(emittedOver(e, seconds, step));
         }).detach();
         if (fut.wait_for(limit) != std::future_status::ready) return std::nullopt;
         return fut.get();
@@ -1118,6 +1122,34 @@ TEST_SUITE("genParticleEmittOp periodic emission") {
         const auto n                                  = emittedWithin(e, std::chrono::seconds(10));
         REQUIRE(n.has_value());
         CHECK(*n > 0u);
+    }
+
+    TEST_CASE("a tiny positive periodic phase length cannot stall the phase loop") {
+        // 1 ns phases: stepping through them one by one is ten million iterations per tick.
+        auto e                = steadyEmitter();
+        e.minperiodicduration = e.maxperiodicduration = 1e-9f;
+        e.minperiodicdelay = e.maxperiodicdelay = 1e-9f;
+        const auto n                            = emittedWithin(e, std::chrono::seconds(10));
+        REQUIRE(n.has_value());
+        CHECK(*n > 0u);
+    }
+
+    TEST_CASE("an infinite maximum periodic delay cannot stall the phase loop") {
+        // The cycle length is infinite, so the random initial offset into it is too, and
+        // subtracting finite phases from an infinite timer never brings it down.
+        auto e                = steadyEmitter();
+        e.minperiodicduration = e.maxperiodicduration = 0.1f;
+        e.minperiodicdelay                            = 0.1f;
+        e.maxperiodicdelay                            = std::numeric_limits<float>::infinity();
+        REQUIRE(emittedWithin(e, std::chrono::seconds(10)).has_value());
+    }
+
+    TEST_CASE("one tick with a huge time step cannot stall the phase loop") {
+        // 1 ms phases over a 1e7 s step: ten billion phase steps if each is walked.
+        auto e                = steadyEmitter();
+        e.minperiodicduration = e.maxperiodicduration = 1e-3f;
+        e.minperiodicdelay = e.maxperiodicdelay = 1e-3f;
+        REQUIRE(emittedWithin(e, std::chrono::seconds(10), 1e7, 1e7).has_value());
     }
 
     TEST_CASE("periodic phase lengths follow the authored ranges") {

@@ -2162,12 +2162,18 @@ ParticleEmittOp WPParticleParser::genParticleEmittOp(const wpscene::Emitter& wpe
     bool hasPeriodic = wpe.maxperiodicduration > 0 || wpe.maxperiodicdelay > 0;
     if (hasPeriodic) {
         // A phase must have positive length: a range reaching below zero (negative minimum, or
-        // NaN) can draw zero or less, and the phase loop below would then never catch up.
-        auto drawPhase = [](float mn, float mx) -> double {
+        // NaN) can draw zero or less, and the phase loop below would then never catch up. A
+        // tiny positive length is floored for the same reason: 1 ns phases are ten million loop
+        // steps per tick, and nothing shorter than a millisecond is visible at any frame rate.
+        static constexpr double kMinPhaseSec = 1e-3;
+        auto                    drawPhase    = [](float mn, float mx) -> double {
             if (! (mx > 0)) return 0.1;
             const double d = Random::get((double)mn, (double)mx);
-            return d > 0 ? d : 0.1;
+            return d > 0 ? std::max(d, kMinPhaseSec) : 0.1;
         };
+        // Even floored phases add up over a long stall's time step; past this many steps in one
+        // tick the remaining time is folded into the current phase instead of walked.
+        static constexpr int kMaxPhaseStepsPerTick = 10000;
         float minDelay = wpe.minperiodicdelay;
         float maxDelay = wpe.maxperiodicdelay;
         float minDur   = wpe.minperiodicduration;
@@ -2198,7 +2204,12 @@ ParticleEmittOp WPParticleParser::genParticleEmittOp(const wpscene::Emitter& wpe
             }
             bool justActivated = false;
             timer += timepass;
+            int steps = 0;
             while (timer >= phaseDur) {
+                if (++steps > kMaxPhaseStepsPerTick) {
+                    timer = std::fmod(timer, phaseDur);
+                    break;
+                }
                 timer -= phaseDur;
                 active = ! active;
                 if (active) {
