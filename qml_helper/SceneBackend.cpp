@@ -2039,7 +2039,10 @@ static void flushJsConsole(QJSEngine* engine, const QJSValue& consoleObj, qint64
     QJSValue consoleBuf = consoleObj.property("_buf");
     if (! consoleBuf.isArray()) return;
     int len = consoleBuf.property("length").toInt();
-    for (int b = 0; b < len; b++) {
+    // INFO lines are off by default; skip the key building and dedup
+    // bookkeeping rather than record messages nobody will see.
+    const bool logInfo = wallpaper::LogInfoEnabled();
+    for (int b = 0; b < len && logInfo; b++) {
         QString msg = consoleBuf.property(b).toString();
         // Key on the call site too: a timer and the per-tick evaluator logging
         // the same text are separate events and must not suppress each other.

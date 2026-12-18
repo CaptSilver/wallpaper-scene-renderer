@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 #include <unordered_map>
@@ -23,6 +24,11 @@ public:
     // instead of going silent for the rest of the session.
     static constexpr int64_t kWindowTicks = 300;
 
+    // Cap on remembered messages. A script logging a value that changes every
+    // tick produces a new key each time; without a cap the map grows for the
+    // life of the process.
+    static constexpr size_t kMaxEntries = 1024;
+
     struct Decision {
         // Whether the caller should emit the log line this call.
         bool shouldLog = false;
@@ -36,7 +42,12 @@ public:
     // the caller's monotonic tick counter (ticks, not wall-clock time -- a
     // paused wallpaper shouldn't age its suppression window).
     Decision recordAndDecide(const std::string& message, int64_t tick) {
-        Entry& entry = m_entries[message];
+        auto it = m_entries.find(message);
+        if (it == m_entries.end()) {
+            if (m_entries.size() >= kMaxEntries) makeRoom(tick);
+            it = m_entries.try_emplace(message).first;
+        }
+        Entry& entry = it->second;
         if (entry.lastLoggedTick < 0 || tick - entry.lastLoggedTick >= kWindowTicks) {
             Decision decision { true, entry.suppressedCount };
             entry.lastLoggedTick  = tick;
@@ -47,7 +58,21 @@ public:
         return Decision {};
     }
 
+    size_t size() const { return m_entries.size(); }
+
 private:
+    // Drop entries whose window has passed (only a pending repeat count is
+    // lost); if everything is still inside its window, forget all of it.
+    void makeRoom(int64_t tick) {
+        for (auto it = m_entries.begin(); it != m_entries.end();) {
+            if (tick - it->second.lastLoggedTick >= kWindowTicks)
+                it = m_entries.erase(it);
+            else
+                ++it;
+        }
+        if (m_entries.size() >= kMaxEntries) m_entries.clear();
+    }
+
     struct Entry {
         int64_t lastLoggedTick  = -1;
         int     suppressedCount = 0;
