@@ -269,9 +269,7 @@ inline PassDemandFrame DemandFrameFor(const HideableFrame& hf, bool cached) {
 // entries (Wallpaper Engine materials only ever declare g_Texture0 through
 // g_Texture12). Bounds-checked stand-in for indexing the array directly --
 // returns null past the table instead of reading out of bounds.
-inline const char* GLTexNameForIndex(usize index) {
-    return index < WE_GLTEX_NAMES.size() ? WE_GLTEX_NAMES[index] : nullptr;
-}
+inline const char* GLTexNameForIndex(usize index) { return BoundedName(WE_GLTEX_NAMES, index); }
 
 // True for a texture slot that only the passthrough pipeline reads: the slots
 // a hideable pass appends after the material's own textures. The real

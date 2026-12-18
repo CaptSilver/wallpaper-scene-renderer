@@ -141,6 +141,22 @@ TEST_SUITE("WPMaterialPass::FromJson") {
         CHECK(p.bind[0].name == "src");
         CHECK(p.bind[1].index == 1);
     }
+
+    TEST_CASE("bind entry without an index parses as an invalid slot") {
+        auto           j = nlohmann::json::parse(R"({"bind": [{"name": "previous"}]})");
+        WPMaterialPass p;
+        REQUIRE(p.FromJson(j));
+        REQUIRE(p.bind.size() == 1u);
+        CHECK(p.bind[0].index == -1);
+    }
+
+    TEST_CASE("bind entry keeps an explicit negative index") {
+        auto j = nlohmann::json::parse(R"({"bind": [{"name": "previous", "index": -1}]})");
+        WPMaterialPass p;
+        REQUIRE(p.FromJson(j));
+        REQUIRE(p.bind.size() == 1u);
+        CHECK(p.bind[0].index == -1);
+    }
 }
 
 TEST_SUITE("WPMaterialPass::FromJson — keyframed constants") {

@@ -15,7 +15,7 @@ class WPMaterialPassBindItem {
 public:
     bool        FromJson(const nlohmann::json&);
     std::string name;
-    int32_t     index;
+    int32_t     index { -1 };
 };
 
 // One slot of a pass's `usertextures` array, index-aligned with `textures`.

@@ -24,6 +24,22 @@ constexpr std::array WE_GLTEX_TRANSLATION_NAMES { BASE_GLTEX_NAMES("Translation"
 constexpr std::array WE_GLTEX_MIPMAPINFO_NAMES { BASE_GLTEX_NAMES("MipMapInfo") };
 #undef BASE_GLTEX_NAMES
 
+// Bounds-checked lookup into one of the fixed 13-entry texture-name tables:
+// null past the end instead of an out-of-bounds read. Material slot counts are
+// not capped at 13 (a hideable pass appends slots, a shader may name a higher
+// g_Texture<N>), so callers must not index the tables directly.
+template<typename Table>
+inline const char* BoundedName(const Table& table, usize index) {
+    return index < table.size() ? table[index] : nullptr;
+}
+
+// True when a `bind` entry's index names a real texture slot. The field is
+// read from workshop JSON, so a missing key (-1) or a hostile value must not
+// reach the vector resize that sizes the material's texture list.
+inline bool IsValidBindSlot(int32_t index) {
+    return index >= 0 && (usize)index < WE_GLTEX_NAMES.size();
+}
+
 constexpr std::string_view WE_SPEC_PREFIX { "_rt_" };
 constexpr std::string_view WE_IMAGE_LAYER_COMPOSITE_PREFIX { "_rt_imageLayerComposite_" };
 // True when `tex`, bound to an effect's input slot (g_Texture0) on layer

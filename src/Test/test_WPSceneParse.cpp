@@ -93,6 +93,39 @@ std::unique_ptr<fs::VFS> makeEmptyAssetsVfs() {
     return vfs;
 }
 
+// Minimal single-mip RGBA8 .tex, enough for the image parser to report a size.
+std::string makeSolidRgba8Tex(int32_t w, int32_t h) {
+    std::string buf;
+    auto        i32 = [&buf](int32_t v) {
+        char b[4];
+        std::memcpy(b, &v, 4);
+        buf.append(b, 4);
+    };
+    auto version = [&buf](const char* tag) {
+        char hdr[9] {};
+        std::snprintf(hdr, sizeof(hdr), "%.4s%.4d", tag, 1);
+        buf.append(hdr, 9);
+    };
+    version("TEXV");
+    version("TEXI");
+    i32(0); // RGBA8
+    i32(0); // flags
+    i32(w);
+    i32(h);
+    i32(w); // mapWidth
+    i32(h); // mapHeight
+    i32(0);
+    version("TEXB");
+    i32(1); // image count
+    i32(1); // mipmap count
+    i32(w);
+    i32(h);
+    const std::string pixels((size_t)(w * h * 4), '\xAB');
+    i32((int32_t)pixels.size());
+    buf += pixels;
+    return buf;
+}
+
 // A translucent material that explicitly asks for depthwrite:enabled -- the
 // exact shape hud1.json (Live Solar System, workshop 3662790108) uses. Every
 // other material fixture in this file omits depthwrite and gets WPMaterial's
@@ -6636,6 +6669,169 @@ void main() {
         auto ss = scene->imageParser->Parse("SS");
         REQUIRE(ss);
         CHECK(ss->key == "SS");
+    }
+
+    // Texture slot numbers come from workshop JSON (bind index) and shader
+    // text (g_Texture<N> defaults), and size the material's texture list.
+    // The material's own `textures` array has no cap either, but only
+    // g_Texture0..12 have a Resolution uniform.
+    TEST_CASE("E2E: an effect bind index outside the texture slots is skipped, a valid one binds") {
+        ensureGlslangInit();
+        const char*         kFrag      = R"GLSL(
+uniform sampler2D g_Texture0;
+uniform sampler2D g_Texture1;
+void main() {
+    gl_FragColor = vec4(1.0);
+}
+)GLSL";
+        auto                vfs        = makeAssetsVfsWith({
+            { "/shaders/_bindfx.vert", kTrivialVert },
+            { "/shaders/_bindfx.frag", kFrag },
+            { "/materials/_bindfx.json",
+              R"({"passes": [{"shader": "_bindfx", "blending": "translucent", "textures": []}]})" },
+            { "/effects/bindfx.json", R"({
+                "name": "bindfx",
+                "fbos": [{ "name": "Scratch", "scale": 1 }],
+                "passes": [{ "material": "materials/_bindfx.json",
+                             "bind": [
+                                 { "name": "previous", "index": -1 },
+                                 { "name": "previous", "index": 2000000000 },
+                                 { "name": "previous" },
+                                 { "name": "Scratch", "index": 1 }
+                             ] }]
+            })" },
+        });
+        const char*         kSceneJson = R"JSON(
+{
+  "general": { "clearcolor": "0 0 0",
+               "orthogonalprojection": { "width": 1280, "height": 720 } },
+  "objects": [
+    { "id": 610, "name": "bind_layer", "image": "models/_plain.json",
+      "origin": "0 0 0", "scale": "1 1 1", "angles": "0 0 0", "visible": true,
+      "effects": [ { "id": 11, "name": "bindfx", "visible": true,
+                     "file": "effects/bindfx.json" } ] }
+  ]
+}
+)JSON";
+        audio::SoundManager sm;
+        WPUserProperties    props {};
+        WPSceneParser       parser;
+        auto                scene = parser.Parse("scene_bind_index", kSceneJson, *vfs, sm, props);
+        REQUIRE(scene != nullptr);
+
+        REQUIRE(scene->nodeEffectLayerMap.count(610) == 1);
+        auto* layer = scene->nodeEffectLayerMap.at(610);
+        REQUIRE(layer->EffectCount() >= 1u);
+        std::shared_ptr<SceneImageEffect> fx;
+        for (std::size_t i = 0; i < layer->EffectCount(); i++)
+            if (layer->GetEffect(i)->name == "bindfx") fx = layer->GetEffect(i);
+        REQUIRE(fx != nullptr);
+        REQUIRE(fx->nodes.size() == 1u);
+        auto* mat = fx->nodes.front().sceneNode->Mesh()->Material();
+        REQUIRE(mat != nullptr);
+
+        // The three bad entries leave the list alone; the valid one lands in slot 1.
+        REQUIRE(mat->textures.size() == 2u);
+        CHECK(! mat->textures[0].empty());
+        CHECK(mat->textures[1].find("Scratch") != std::string::npos);
+    }
+
+    TEST_CASE("E2E: a shader default texture on a slot past the table is dropped, one inside "
+              "it lands") {
+        ensureGlslangInit();
+        const char*         kFrag      = R"GLSL(
+uniform sampler2D g_Texture0;
+uniform sampler2D g_Texture1; // {"material":"extra","default":"SS"}
+uniform sampler2D g_Texture13; // {"material":"far","default":"SS"}
+void main() {
+    gl_FragColor = vec4(1.0);
+}
+)GLSL";
+        auto                vfs        = makeAssetsVfsWith({
+            { "/materials/SS.tex", makeSolidRgba8Tex(8, 8) },
+            { "/shaders/_deftex.vert", kTrivialVert },
+            { "/shaders/_deftex.frag", kFrag },
+            { "/models/_deftex.json", R"({"material": "materials/_deftex.json"})" },
+            { "/materials/_deftex.json",
+              R"({"passes": [{"shader": "_deftex", "blending": "translucent",
+                              "textures": ["SS"]}]})" },
+        });
+        const char*         kSceneJson = R"JSON(
+{
+  "general": { "clearcolor": "0 0 0",
+               "orthogonalprojection": { "width": 1280, "height": 720 } },
+  "objects": [
+    { "id": 611, "name": "deftex_layer", "image": "models/_deftex.json",
+      "origin": "0 0 0", "scale": "1 1 1", "angles": "0 0 0", "visible": true }
+  ]
+}
+)JSON";
+        audio::SoundManager sm;
+        WPUserProperties    props {};
+        WPSceneParser       parser;
+        auto                scene = parser.Parse("scene_deftex_range", kSceneJson, *vfs, sm, props);
+        REQUIRE(scene != nullptr);
+        auto it = scene->nodeById.find(611);
+        REQUIRE(it != scene->nodeById.end());
+        REQUIRE(it->second->Mesh() != nullptr);
+        auto* mat = it->second->Mesh()->Material();
+        REQUIRE(mat != nullptr);
+
+        REQUIRE(mat->textures.size() == 2u);
+        CHECK(mat->textures[1] == "SS");
+    }
+
+    TEST_CASE("E2E: a material with more textures than Resolution uniforms still loads and "
+              "feeds slots 0-12") {
+        ensureGlslangInit();
+        std::string frag;
+        std::string texList;
+        for (int i = 0; i < 15; i++) {
+            frag += "uniform sampler2D g_Texture" + std::to_string(i) + ";\n";
+            texList += std::string(i ? "," : "") + "\"SS\"";
+        }
+        frag += "void main() { gl_FragColor = vec4(1.0); }\n";
+        auto                vfs        = makeAssetsVfsWith({
+            { "/materials/SS.tex", makeSolidRgba8Tex(8, 4) },
+            { "/shaders/_manytex.vert", kTrivialVert },
+            { "/shaders/_manytex.frag", frag },
+            { "/models/_manytex.json", R"({"material": "materials/_manytex.json"})" },
+            { "/materials/_manytex.json",
+              R"({"passes": [{"shader": "_manytex", "blending": "translucent", "textures": [)" +
+                  texList + "]}]}" },
+        });
+        const char*         kSceneJson = R"JSON(
+{
+  "general": { "clearcolor": "0 0 0",
+               "orthogonalprojection": { "width": 1280, "height": 720 } },
+  "objects": [
+    { "id": 612, "name": "manytex_layer", "image": "models/_manytex.json",
+      "origin": "0 0 0", "scale": "1 1 1", "angles": "0 0 0", "visible": true }
+  ]
+}
+)JSON";
+        audio::SoundManager sm;
+        WPUserProperties    props {};
+        WPSceneParser       parser;
+        auto                scene = parser.Parse("scene_manytex", kSceneJson, *vfs, sm, props);
+        REQUIRE(scene != nullptr);
+        auto it = scene->nodeById.find(612);
+        REQUIRE(it != scene->nodeById.end());
+        REQUIRE(it->second->Mesh() != nullptr);
+        auto* mat = it->second->Mesh()->Material();
+        REQUIRE(mat != nullptr);
+
+        REQUIRE(mat->textures.size() == 15u);
+        const auto& cv = mat->customShader.constValues;
+        CHECK(cv.count("g_Texture0Resolution") == 1u);
+        CHECK(cv.count("g_Texture12Resolution") == 1u);
+        for (const auto& [name, value] : cv) {
+            const auto pos = name.find("Resolution");
+            if (name.rfind("g_Texture", 0) == 0 && pos != std::string::npos) {
+                const int n = std::stoi(name.substr(9, pos - 9));
+                CHECK(n <= 12);
+            }
+        }
     }
 
 } // TEST_SUITE

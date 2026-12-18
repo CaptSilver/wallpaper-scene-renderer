@@ -919,6 +919,11 @@ bool LoadMaterial(fs::VFS& vfs, const wpscene::WPMaterial& wpmat, Scene* pScene,
     if (pWPShaderInfo->defTexs.size() > 0) {
         for (auto& t : pWPShaderInfo->defTexs) {
             if (DefaultTexGuardedOff(*pWPShaderInfo, t.first)) continue;
+            // The slot number comes from the shader text; it sizes `textures`.
+            if (! IsValidBindSlot((int32_t)t.first)) {
+                LOG_ERROR("default texture slot %d out of range", (int)t.first);
+                continue;
+            }
             if (textures.size() > t.first) {
                 if (! textures.at(t.first).empty()) continue;
             } else {
@@ -1046,9 +1051,9 @@ bool LoadMaterial(fs::VFS& vfs, const wpscene::WPMaterial& wpmat, Scene* pScene,
             }
         }
         if (! resolution.empty()) {
-            const std::string gResolution = WE_GLTEX_RESOLUTION_NAMES[i];
-
-            materialShader.constValues[gResolution] = array_cast<float>(resolution);
+            // Slots past g_Texture12 have no resolution uniform to feed.
+            if (const char* gResolution = BoundedName(WE_GLTEX_RESOLUTION_NAMES, i))
+                materialShader.constValues[gResolution] = array_cast<float>(resolution);
         }
     }
     if (exists(pWPShaderInfo->combos, "LIGHTING")) {
@@ -2572,6 +2577,10 @@ void assembleEffects(ParseContext& context, const std::vector<wpscene::WPImageEf
                 for (const auto& el : wppass.bind) {
                     if (fboMap.count(el.name) == 0) {
                         LOG_ERROR("fbo %s not found", el.name.c_str());
+                        continue;
+                    }
+                    if (! IsValidBindSlot(el.index)) {
+                        LOG_ERROR("bind index %d out of range for '%s'", el.index, el.name.c_str());
                         continue;
                     }
                     if (wpmat.textures.size() <= (usize)el.index)

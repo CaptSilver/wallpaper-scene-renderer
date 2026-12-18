@@ -5,6 +5,23 @@
 using namespace wallpaper;
 
 TEST_SUITE("SpecTexs") {
+    TEST_CASE("IsValidBindSlot accepts only the declared texture slots") {
+        CHECK(IsValidBindSlot(0));
+        CHECK(IsValidBindSlot(12));
+        CHECK_FALSE(IsValidBindSlot(13));
+        CHECK_FALSE(IsValidBindSlot(-1));
+        CHECK_FALSE(IsValidBindSlot(INT32_MIN));
+        CHECK_FALSE(IsValidBindSlot(2000000000));
+    }
+
+    TEST_CASE("BoundedName returns null past the end of a name table") {
+        CHECK(std::string_view(BoundedName(WE_GLTEX_NAMES, 0)) == "g_Texture0");
+        CHECK(std::string_view(BoundedName(WE_GLTEX_RESOLUTION_NAMES, 12)) ==
+              "g_Texture12Resolution");
+        CHECK(BoundedName(WE_GLTEX_NAMES, 13) == nullptr);
+        CHECK(BoundedName(WE_GLTEX_RESOLUTION_NAMES, (usize)-1) == nullptr);
+    }
+
     TEST_CASE("IsSpecTex") {
         CHECK(IsSpecTex("_rt_default") == true);
         CHECK(IsSpecTex("_rt_link_42") == true);
