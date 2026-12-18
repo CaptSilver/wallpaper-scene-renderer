@@ -1,6 +1,12 @@
 #include <doctest.h>
 
 #include "WPTexImageParser.hpp"
+#include "WPSceneParser.hpp"
+#include "WPUserProperties.hpp"
+#include "Audio/SoundManager.h"
+#include "Scene/Scene.h"
+#include "SceneParseFixtures.hpp"
+#include "test_scratch.hpp"
 #include "TexVariants.hpp"
 #include "Fs/VFS.h"
 #include "Fs/MemBinaryStream.h"
@@ -11,6 +17,10 @@
 #include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <lz4.h>
 #include <memory>
 #include <mutex>
@@ -197,6 +207,49 @@ void mountTex(VFS& vfs, const std::string& name, std::vector<uint8_t> data) {
     auto mockFs = std::make_unique<MockFs>();
     mockFs->AddFile("/materials/" + name + ".tex", std::move(data));
     vfs.Mount("/assets", std::move(mockFs));
+}
+
+std::vector<uint8_t> mp4Tex() {
+    auto buf = makeTexHeader(1, 1, 2, 0, 0, 4, 4, 4, 4, 1);
+    appendInt32(buf, 1);
+    appendInt32(buf, 4);
+    appendInt32(buf, 4);
+    appendInt32(buf, 0);
+    appendInt32(buf, 0);
+    appendInt32(buf, 12);
+    const uint8_t fake[12] = { 0, 0, 0, 0x20, 'f', 't', 'y', 'p', 'i', 's', 'o', 'm' };
+    for (uint8_t b : fake) buf.push_back(b);
+    return buf;
+}
+// Throwaway cache dir from test_scratch.hpp, so tests never write into the
+// live session's runtime dir.
+std::filesystem::path scratchDir(const char* tag) {
+    auto d = std::filesystem::path(wallpaper::test::ScratchDir(std::string("video_tex_") + tag,
+                                                               (int)::getpid()));
+    std::filesystem::remove_all(d);
+    std::filesystem::create_directories(d);
+    return d;
+}
+// Sets or unsets an environment variable for one scope and restores it after.
+struct EnvGuard {
+    std::string name;
+    std::string old;
+    bool        had;
+    EnvGuard(const char* n, const char* value): name(n) {
+        const char* cur = std::getenv(n);
+        had             = cur != nullptr;
+        if (had) old = cur;
+        if (value) setenv(n, value, 1);
+        else unsetenv(n);
+    }
+    ~EnvGuard() {
+        if (had) setenv(name.c_str(), old.c_str(), 1);
+        else unsetenv(name.c_str());
+    }
+};
+std::string slurp(const std::filesystem::path& p) {
+    std::ifstream f(p, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(f), {});
 }
 
 // Captures the last message the sink saw, so a test can assert Parse()
@@ -800,8 +853,11 @@ TEST_SUITE("WPTexImageParser") {
         mountTex(vfs, "test_oom_mp4_placeholder", std::move(buf));
 
         WPTexImageParser parser(&vfs);
+        auto             scratch = scratchDir("oom");
+        parser.SetCachePath(scratch.string());
         // Must reject — does not allocate ~676 MB and does not crash.
         CHECK(parser.Parse("test_oom_mp4_placeholder") == nullptr);
+        std::filesystem::remove_all(scratch);
     }
 
     TEST_CASE("Decompressed_size at cap is accepted (boundary)") {
@@ -1442,6 +1498,8 @@ TEST_SUITE("WPTexImageParser") {
         VFS vfs;
         mountTex(vfs, "mp4_detect", std::move(buf));
         WPTexImageParser parser(&vfs);
+        auto             scratch = scratchDir("detect");
+        parser.SetCachePath(scratch.string());
         auto             img = parser.Parse("mp4_detect");
         REQUIRE(img != nullptr);
         // MP4 branch fires → isVideoTexture true, size set to RGBA placeholder.
@@ -1449,6 +1507,7 @@ TEST_SUITE("WPTexImageParser") {
         REQUIRE(img->slots[0].mipmaps.size() == 1);
         // RGBA placeholder of 4x4 = 64 bytes.
         CHECK(img->slots[0].mipmaps[0].size == 64);
+        std::filesystem::remove_all(scratch);
     }
 
     // ParseHeader with count==0 in the non-sprite path must read the trailing
@@ -1734,7 +1793,10 @@ TEST_SUITE("WPTexImageParser") {
         mountTex(vfs, "mp4_over_budget", std::move(buf));
 
         WPTexImageParser parser(&vfs, /*maxTotalBytes=*/10); // < 64-byte placeholder
+        auto             scratch = scratchDir("over_budget");
+        parser.SetCachePath(scratch.string());
         CHECK(parser.Parse("mp4_over_budget") == nullptr);
+        std::filesystem::remove_all(scratch);
     }
 
     TEST_CASE("Cumulative budget accepts an MP4-placeholder mip within the budget") {
@@ -1756,11 +1818,14 @@ TEST_SUITE("WPTexImageParser") {
         mountTex(vfs, "mp4_under_budget", std::move(buf));
 
         WPTexImageParser parser(&vfs, /*maxTotalBytes=*/1000); // > 64-byte placeholder
+        auto             scratch = scratchDir("under_budget");
+        parser.SetCachePath(scratch.string());
         auto             img = parser.Parse("mp4_under_budget");
         REQUIRE(img != nullptr);
         CHECK(img->header.isVideoTexture);
         REQUIRE(img->slots[0].mipmaps.size() == 1);
         CHECK(img->slots[0].mipmaps[0].size == 64);
+        std::filesystem::remove_all(scratch);
     }
 
     TEST_CASE("stbi pre-validation rejects embedded TGA with huge declared dims") {
@@ -1913,11 +1978,14 @@ TEST_SUITE("WPTexImageParser") {
         mountTex(vfs, "mp4_exact_budget", std::move(buf));
 
         WPTexImageParser parser(&vfs, /*maxTotalBytes=*/64); // == Rgba8ByteSize(4, 4)
+        auto             scratch = scratchDir("exact_budget");
+        parser.SetCachePath(scratch.string());
         auto             img = parser.Parse("mp4_exact_budget");
         REQUIRE(img != nullptr);
         CHECK(img->header.isVideoTexture);
         REQUIRE(img->slots[0].mipmaps.size() == 1);
         CHECK(img->slots[0].mipmaps[0].size == 64);
+        std::filesystem::remove_all(scratch);
     }
 
     TEST_CASE("The second of two embedded-image mips that together exceed the budget is rejected") {
@@ -2820,5 +2888,170 @@ TEST_SUITE("WPTexImageParser variants") {
         mountTex(vfs, "sprite_frames", std::move(buf));
         WPTexImageParser parser(&vfs);
         CHECK_FALSE(parser.ParseHeader("sprite_frames").isSprite);
+    }
+
+    // Embedded MP4 payload extraction.
+
+    TEST_CASE("Embedded MP4 is written under the configured cache path with private permissions") {
+        auto dir = scratchDir("cache");
+        VFS  vfs;
+        mountTex(vfs, "mp4_cache", mp4Tex());
+        WPTexImageParser parser(&vfs);
+        parser.SetCachePath(dir.string());
+        auto img = parser.Parse("mp4_cache");
+        REQUIRE(img != nullptr);
+        auto expected = dir / "video_tex" / "mp4_cache.mp4";
+        CHECK(img->header.videoFilePath == expected.string());
+        CHECK(slurp(expected) == std::string("\0\0\0\x20" "ftypisom", 12));
+        struct stat st {};
+        REQUIRE(::stat((dir / "video_tex").c_str(), &st) == 0);
+        CHECK((st.st_mode & 0777) == 0700);
+        std::filesystem::remove_all(dir);
+    }
+
+    TEST_CASE("Embedded MP4 extraction replaces a planted symlink instead of following it") {
+        auto dir = scratchDir("symlink");
+        std::filesystem::create_directories(dir / "video_tex");
+        auto sentinel = dir / "sentinel.txt";
+        { std::ofstream(sentinel) << "keep"; }
+        auto link = dir / "video_tex" / "mp4_link.mp4";
+        std::filesystem::create_symlink(sentinel, link);
+
+        VFS vfs;
+        mountTex(vfs, "mp4_link", mp4Tex());
+        WPTexImageParser parser(&vfs);
+        parser.SetCachePath(dir.string());
+        auto img = parser.Parse("mp4_link");
+        REQUIRE(img != nullptr);
+        CHECK(slurp(sentinel) == "keep");
+        CHECK_FALSE(std::filesystem::is_symlink(link));
+        CHECK(std::filesystem::file_size(link) == 12);
+        std::filesystem::remove_all(dir);
+    }
+
+    TEST_CASE("Embedded MP4 extraction into an unwritable cache path does not throw") {
+        auto dir = scratchDir("blocked");
+        auto blocker = dir / "file";
+        { std::ofstream(blocker) << "x"; }
+        VFS vfs;
+        mountTex(vfs, "mp4_blocked", mp4Tex());
+        WPTexImageParser parser(&vfs);
+        parser.SetCachePath(blocker.string());
+        std::shared_ptr<Image> img;
+        g_lastLogMessage.clear();
+        wallpaper_log_test::setSink(&captureLastLogMessage);
+        CHECK_NOTHROW(img = parser.Parse("mp4_blocked"));
+        wallpaper_log_test::setSink(nullptr);
+        REQUIRE(img != nullptr);
+        CHECK(img->header.isVideoTexture);
+        // A black video texture must be diagnosable from the log alone.
+        CHECK(g_lastLogMessage.find("failed to write video payload") != std::string::npos);
+        CHECK(g_lastLogMessage.find(blocker.string()) != std::string::npos);
+        std::filesystem::remove_all(dir);
+    }
+
+    TEST_CASE("Embedded MP4 extraction refuses a video_tex directory that is a symlink") {
+        auto dir    = scratchDir("dirlink");
+        auto target = dir / "elsewhere";
+        std::filesystem::create_directories(target);
+        std::filesystem::create_directory_symlink(target, dir / "video_tex");
+
+        VFS vfs;
+        mountTex(vfs, "mp4_dirlink", mp4Tex());
+        WPTexImageParser parser(&vfs);
+        parser.SetCachePath(dir.string());
+        g_lastLogMessage.clear();
+        wallpaper_log_test::setSink(&captureLastLogMessage);
+        auto img = parser.Parse("mp4_dirlink");
+        wallpaper_log_test::setSink(nullptr);
+        REQUIRE(img != nullptr);
+        CHECK(img->header.videoFilePath.empty());
+        CHECK(g_lastLogMessage.find("symlink") != std::string::npos);
+        CHECK(std::filesystem::is_empty(target));
+        std::filesystem::remove_all(dir);
+    }
+
+    TEST_CASE("Embedded MP4 without a cache path lands under XDG_RUNTIME_DIR") {
+        auto     dir = scratchDir("xdg");
+        EnvGuard run("XDG_RUNTIME_DIR", dir.c_str());
+        VFS      vfs;
+        mountTex(vfs, "mp4_xdg", mp4Tex());
+        WPTexImageParser parser(&vfs);
+        auto             img = parser.Parse("mp4_xdg");
+        REQUIRE(img != nullptr);
+        auto expected = dir / "video_tex" / "mp4_xdg.mp4";
+        CHECK(img->header.videoFilePath == expected.string());
+        CHECK(std::filesystem::file_size(expected) == 12);
+        std::filesystem::remove_all(dir);
+    }
+
+    TEST_CASE("Embedded MP4 without cache path or runtime dir uses a private per-uid temp dir") {
+        auto     dir = scratchDir("tmpfallback");
+        EnvGuard run("XDG_RUNTIME_DIR", nullptr);
+        EnvGuard tmp("TMPDIR", dir.c_str());
+        VFS      vfs;
+        mountTex(vfs, "mp4_tmp", mp4Tex());
+        WPTexImageParser parser(&vfs);
+        auto             img = parser.Parse("mp4_tmp");
+        REQUIRE(img != nullptr);
+        auto uidDir   = dir / ("wek-" + std::to_string(geteuid()));
+        auto expected = uidDir / "video_tex" / "mp4_tmp.mp4";
+        CHECK(img->header.videoFilePath == expected.string());
+        CHECK(std::filesystem::file_size(expected) == 12);
+        struct stat st {};
+        REQUIRE(::stat(uidDir.c_str(), &st) == 0);
+        CHECK((st.st_mode & 0777) == 0700);
+        REQUIRE(::stat((uidDir / "video_tex").c_str(), &st) == 0);
+        CHECK((st.st_mode & 0777) == 0700);
+        std::filesystem::remove_all(dir);
+    }
+
+    TEST_CASE("Embedded MP4 temp-dir fallback refuses a planted per-uid symlink") {
+        auto dir    = scratchDir("tmplink");
+        auto target = dir / "elsewhere";
+        std::filesystem::create_directories(target);
+        auto root = dir / "tmp";
+        std::filesystem::create_directories(root);
+        std::filesystem::create_directory_symlink(target,
+                                                  root / ("wek-" + std::to_string(geteuid())));
+        EnvGuard run("XDG_RUNTIME_DIR", nullptr);
+        EnvGuard tmp("TMPDIR", root.c_str());
+        VFS      vfs;
+        mountTex(vfs, "mp4_tmplink", mp4Tex());
+        WPTexImageParser parser(&vfs);
+        g_lastLogMessage.clear();
+        wallpaper_log_test::setSink(&captureLastLogMessage);
+        auto img = parser.Parse("mp4_tmplink");
+        wallpaper_log_test::setSink(nullptr);
+        REQUIRE(img != nullptr);
+        CHECK(img->header.videoFilePath.empty());
+        CHECK(g_lastLogMessage.find("symlink") != std::string::npos);
+        CHECK(std::filesystem::is_empty(target));
+        std::filesystem::remove_all(dir);
+    }
+
+    TEST_CASE("WPSceneParser hands its cache path to the scene's texture parser") {
+        wek::test::ensureGlslangInit();
+        auto dir = scratchDir("scene_wiring");
+        auto vfs = wek::test::makeAssetsVfsFrom(
+            { { "/materials/mp4_wired.tex",
+                [] { auto b = mp4Tex(); return std::string(b.begin(), b.end()); }() } });
+        audio::SoundManager sm;
+        WPUserProperties    props;
+        WPSceneParser       parser;
+        parser.SetCachePath(dir.string());
+        auto scene = parser.Parse(
+            "mp4_wiring",
+            R"({"general": {"clearcolor": "0 0 0",
+                "orthogonalprojection": {"width": 1280, "height": 720}}, "objects": []})",
+            *vfs, sm, props);
+        REQUIRE(scene != nullptr);
+        REQUIRE(scene->imageParser != nullptr);
+        auto img = scene->imageParser->Parse("mp4_wired");
+        REQUIRE(img != nullptr);
+        auto expected = dir / "video_tex" / "mp4_wired.mp4";
+        CHECK(img->header.videoFilePath == expected.string());
+        CHECK(std::filesystem::exists(expected));
+        std::filesystem::remove_all(dir);
     }
 }

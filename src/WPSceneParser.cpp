@@ -6299,6 +6299,7 @@ std::shared_ptr<Scene> WPSceneParser::Parse(std::string_view scene_id, const std
     // LoadMaterial calls on the same instance hit the cache instead of
     // re-opening .tex files.
     auto imageParser = std::make_unique<WPTexImageParser>(&vfs);
+    imageParser->SetCachePath(m_cache_path);
     // Textures are decoded later on the render thread; keep the selector's
     // own copy of the properties this scene was built with.
     imageParser->SetVariantSelector(

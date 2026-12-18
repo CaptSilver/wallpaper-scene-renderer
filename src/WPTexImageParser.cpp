@@ -18,6 +18,112 @@
 #include "Fs/VFS.h"
 #include "Utils/BitFlags.hpp"
 
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+namespace wallpaper
+{
+namespace
+{
+// Where the extracted video goes: the plugin cache when the host gave one,
+// else the per-user runtime dir, else a per-uid dir under the temp dir. Never a
+// fixed name in a shared directory. `shared` marks the temp-dir fallback, whose
+// parent anyone can write to, so the dir itself must be vetted.
+struct VideoBase {
+    std::filesystem::path path;
+    bool                  shared { false };
+};
+
+VideoBase VideoBaseDir(const std::string& cachePath) {
+    if (! cachePath.empty()) return { cachePath, false };
+    if (const char* run = std::getenv("XDG_RUNTIME_DIR"); run && *run) return { run, false };
+    std::error_code ec;
+    auto            tmp = std::filesystem::temp_directory_path(ec);
+    if (ec) tmp = "/tmp";
+    return { tmp / ("wek-" + std::to_string(geteuid())), true };
+}
+
+std::string ErrnoText(const char* step, const std::filesystem::path& path, int err) {
+    return std::string(step) + " '" + path.string() + "': " + std::strerror(err);
+}
+
+// Create `dir` mode 0700 if missing, and refuse one that is a symlink or
+// belongs to someone else (another user could have pre-created it). On
+// failure `why` names the step and path.
+bool PreparePrivateDir(const std::filesystem::path& dir, std::string& why) {
+    std::error_code ec;
+    std::filesystem::create_directories(dir, ec);
+    if (ec) {
+        why = ErrnoText("cannot create directory", dir, ec.value());
+        return false;
+    }
+    struct stat st {};
+    if (::lstat(dir.c_str(), &st) != 0) {
+        why = ErrnoText("cannot stat directory", dir, errno);
+        return false;
+    }
+    if (! S_ISDIR(st.st_mode)) {
+        why = "'" + dir.string() + "' is a symlink or not a directory";
+        return false;
+    }
+    if (st.st_uid != geteuid()) {
+        why = "directory '" + dir.string() + "' is owned by another user";
+        return false;
+    }
+    if (::chmod(dir.c_str(), 0700) != 0) {
+        why = ErrnoText("cannot chmod directory", dir, errno);
+        return false;
+    }
+    return true;
+}
+
+// Writes the payload to <base>/video_tex/<safeName>.mp4 and returns that path,
+// or an empty string on failure with the reason in `why`. The data goes to a
+// fresh O_EXCL temp file and is renamed into place, so a symlink planted at the
+// final name is replaced rather than followed.
+std::string ExtractVideoPayload(const std::string& cachePath, const std::string& safeName,
+                                const char* data, size_t size, std::string& why) {
+    VideoBase base = VideoBaseDir(cachePath);
+    if (base.shared) {
+        if (! PreparePrivateDir(base.path, why)) return {};
+    } else {
+        std::error_code ec;
+        std::filesystem::create_directories(base.path, ec);
+        if (ec) {
+            why = ErrnoText("cannot create directory", base.path, ec.value());
+            return {};
+        }
+    }
+    std::filesystem::path dir = base.path / "video_tex";
+    if (! PreparePrivateDir(dir, why)) return {};
+
+    std::string finalPath = (dir / (safeName + ".mp4")).string();
+    std::string tmpPath   = finalPath + ".XXXXXX";
+    int         fd        = ::mkstemp(tmpPath.data());
+    if (fd < 0) {
+        why = ErrnoText("cannot create temp file", tmpPath, errno);
+        return {};
+    }
+    size_t off = 0;
+    while (why.empty() && off < size) {
+        ssize_t n = ::write(fd, data + off, size - off);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) why = ErrnoText("cannot write", tmpPath, n < 0 ? errno : EIO);
+        else off += (size_t)n;
+    }
+    if (::close(fd) != 0 && why.empty()) why = ErrnoText("cannot close", tmpPath, errno);
+    if (why.empty() && ::rename(tmpPath.c_str(), finalPath.c_str()) != 0)
+        why = ErrnoText("cannot rename into place", finalPath, errno);
+    if (! why.empty()) {
+        ::unlink(tmpPath.c_str());
+        return {};
+    }
+    return finalPath;
+}
+} // namespace
+} // namespace wallpaper
+
 #define STB_IMAGE_IMPLEMENTATION
 #include <stb_image.h>
 
@@ -517,30 +623,22 @@ std::shared_ptr<Image> WPTexImageParser::Parse(const std::string& name) {
             // MP4 containers start with a size field + "ftyp" signature.
             if (src_size > 8 && result.size() >= 8 &&
                 std::memcmp(result.data() + 4, "ftyp", 4) == 0) {
-                // Extract MP4 to temp file for video decoder
-                std::string cacheDir = m_cachePath.empty()
-                                           ? std::filesystem::temp_directory_path().string()
-                                           : m_cachePath;
-                std::string videoDir = cacheDir + "/video_tex";
-                std::filesystem::create_directories(videoDir);
-                // Sanitize name for filename
+                // Extract MP4 to a private file for the video decoder
                 std::string safeName = name;
                 for (char& c : safeName) c = SanitizePathSeparatorChar(c);
-                std::string videoPath = videoDir + "/" + safeName + ".mp4";
-                {
-                    std::ofstream f(videoPath, std::ios::binary);
-                    if (f) {
-                        f.write(result.data(), src_size);
-                        LOG_INFO("tex '%s' mip[%zu]: extracted MP4 video (%d bytes) to %s",
-                                 name.c_str(),
-                                 i_mipmap,
-                                 src_size,
-                                 videoPath.c_str());
-                    } else {
-                        LOG_ERROR("tex '%s': failed to write video to %s",
-                                  name.c_str(),
-                                  videoPath.c_str());
-                    }
+                std::string why;
+                std::string videoPath = ExtractVideoPayload(
+                    m_cachePath, safeName, result.data(), (size_t)src_size, why);
+                if (videoPath.empty()) {
+                    LOG_ERROR("tex '%s': failed to write video payload: %s",
+                              name.c_str(),
+                              why.c_str());
+                } else {
+                    LOG_INFO("tex '%s' mip[%zu]: extracted MP4 video (%d bytes) to %s",
+                             name.c_str(),
+                             i_mipmap,
+                             src_size,
+                             videoPath.c_str());
                 }
                 if (! variant_patches.empty())
                     LOG_INFO("tex '%s' mip[%zu]: variant patches do not apply to a video",
@@ -690,7 +788,7 @@ std::shared_ptr<Image> WPTexImageParser::Parse(const std::string& name) {
     }
     // Self-cache the parsed image.  Without this every subsequent Parse(name)
     // re-opens the .tex file, re-decompresses all mipmaps, and (worst case
-    // for video textures) re-writes the full MP4 payload to /tmp/video_tex/.
+    // for video textures) re-writes the full MP4 payload to disk.
     // On Nightingale 3276911872 the same 19MB MP4 was being dumped 9+ times
     // during init, blocking the render thread long enough that the compositor
     // gave up and showed a black desktop.

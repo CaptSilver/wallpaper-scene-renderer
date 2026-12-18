@@ -3367,6 +3367,7 @@ void MainHandler::loadScene() {
             }
         }
 
+        m_scene_parser.SetCachePath(m_cache_path);
         scene = m_scene_parser.Parse(scene_id, scene_src, vfs, *m_sound_manager, userProps);
         if (! scene && isAborted()) {
             // abortLoad() stopped the parse on purpose (the SceneObject went

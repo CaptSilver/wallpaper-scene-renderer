@@ -26,6 +26,10 @@ public:
     // 0 = automatic (resolution/pass-count tiering), 1/2/4 = pinned by the user.
     void SetMsaaMode(int mode) { m_msaa_mode = mode; }
 
+    // Directory the texture parser extracts embedded video into (under
+    // video_tex/). Set before Parse(); empty uses a per-user runtime dir.
+    void SetCachePath(const std::string& path) { m_cache_path = path; }
+
     // Plumb a cooperative-cancellation atomic flag set by the host
     // (MainHandler) when the wallpaper's display surface goes away
     // mid-load.  When the flag is non-null AND set, Parse() and the
@@ -41,6 +45,7 @@ public:
 private:
     std::string       m_hide_pattern;
     std::string       m_postprocessing_override;
+    std::string       m_cache_path;
     int               m_msaa_mode { 0 };
     std::atomic_bool* m_abort_flag { nullptr };
 };
