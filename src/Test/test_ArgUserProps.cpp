@@ -3,7 +3,10 @@
 #include "../../standalone_view/arg.hpp"
 #include "../../standalone_view/screenshot_clock.hpp"
 
+#include <chrono>
 #include <limits>
+#include <memory>
+#include <thread>
 
 TEST_SUITE("standalone_view::arg user-props JSON") {
     TEST_CASE("empty base and empty sets produce an empty object") {
@@ -178,6 +181,38 @@ TEST_SUITE("standalone_view::screenshot_clock") {
         CHECK(IntervalNoFrameDeadlineExpired(c));
         c.Start(1000);
         CHECK_FALSE(IntervalNoFrameDeadlineExpired(c));
+    }
+
+    TEST_CASE("waiting on a latch nobody signals times out and reports false") {
+        FirstFrameLatch l;
+        CHECK_FALSE(l.fired());
+        CHECK_FALSE(l.WaitFor(0.02));
+        CHECK_FALSE(l.fired());
+    }
+
+    TEST_CASE("a signalled latch returns at once and stays fired") {
+        FirstFrameLatch l;
+        l.Signal();
+        CHECK(l.fired());
+        CHECK(l.WaitFor(0.0));
+        l.Signal();
+        CHECK(l.WaitFor(0.0));
+    }
+
+    TEST_CASE("a signal from another thread wakes a waiter before its deadline") {
+        auto        l = std::make_shared<FirstFrameLatch>();
+        std::thread t([l]() {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            l->Signal();
+        });
+        auto        t0     = std::chrono::steady_clock::now();
+        bool        woke   = l->WaitFor(30.0);
+        auto        waited = std::chrono::steady_clock::now() - t0;
+        t.join();
+        CHECK(woke);
+        // wait_for re-checks the predicate at the deadline, so a missing
+        // notify still returns true, just after the full 30 s.
+        CHECK(waited < std::chrono::seconds(5));
     }
 
     TEST_CASE("shot suffix is zero-padded to six digits") {

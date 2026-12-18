@@ -6,8 +6,11 @@
 // scene can spend many seconds loading, and a clock that ticks through the
 // load yields captures at scene time ~0 where authored fade-ins still read
 // as black.
+#include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstdio>
+#include <mutex>
 #include <string>
 
 struct IntervalClock {
@@ -56,6 +59,38 @@ inline bool IntervalNoFrameGiveUp(const IntervalClock& clock, int64_t since_setu
 // already measured the wait, so only the clock state matters.  Re-reading
 // elapsed time here breaks when Qt fires a coarse timer early.
 inline bool IntervalNoFrameDeadlineExpired(const IntervalClock& clock) { return ! clock.started(); }
+
+// One-shot flag the render side raises on the first frame and a capture
+// thread waits on.  The first-frame callback fires on another thread, so the
+// latch is shared (shared_ptr) between the callback and the waiter.
+class FirstFrameLatch {
+public:
+    void Signal() {
+        {
+            std::lock_guard<std::mutex> lk(m_mutex);
+            m_fired = true;
+        }
+        m_cv.notify_all();
+    }
+
+    bool fired() const {
+        std::lock_guard<std::mutex> lk(m_mutex);
+        return m_fired;
+    }
+
+    // Blocks until signalled or `seconds` pass; true when signalled.
+    bool WaitFor(double seconds) {
+        std::unique_lock<std::mutex> lk(m_mutex);
+        return m_cv.wait_for(lk, std::chrono::duration<double>(seconds), [this] {
+            return m_fired;
+        });
+    }
+
+private:
+    mutable std::mutex      m_mutex;
+    std::condition_variable m_cv;
+    bool                    m_fired { false };
+};
 
 // `_NNNNNN` ms suffix, zero-padded so `ls` sorts chronologically.
 inline std::string IntervalShotSuffix(int64_t elapsed_ms) {

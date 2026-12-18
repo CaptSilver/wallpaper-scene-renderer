@@ -9,6 +9,7 @@
 #include <GLFW/glfw3.h>
 #include <atomic>
 #include "arg.hpp"
+#include "screenshot_clock.hpp"
 #include "Timer/FramePacing.hpp"
 #include "Vulkan/SwapchainPolicy.hpp"
 #include "SceneWallpaper.hpp"
@@ -179,6 +180,13 @@ int main(int argc, char** argv) {
     // without re-parsing argv.
     g_assets = program.get<std::string>(ARG_ASSETS);
     g_scene  = program.get<std::string>(ARG_SCENE);
+    // Raised on the first rendered frame; the interval screenshot thread
+    // starts its clock from it.
+    auto first_frame = std::make_shared<FirstFrameLatch>();
+    psw->setPropertyObject(wallpaper::PROPERTY_FIRST_FRAME_CALLBACK,
+                           std::make_shared<wallpaper::FirstFrameCallback>([first_frame]() {
+                               first_frame->Signal();
+                           }));
     psw->setPropertyString(wallpaper::PROPERTY_ASSETS, g_assets);
     psw->setPropertyString(wallpaper::PROPERTY_SOURCE, g_scene);
     // Print a one-line discoverability hint so new users find the help
@@ -259,7 +267,7 @@ int main(int argc, char** argv) {
     double      max_time_s      = program.get<double>(OPT_SCREENSHOT_MAX_TIME);
 
     if (! screenshot_path.empty() && interval_s > 0.0) {
-        if (max_time_s <= 0.0) max_time_s = interval_s * 10.0;
+        max_time_s = IntervalMaxTimeS(interval_s, max_time_s);
 
         // Strip any trailing .ppm so suffixed filenames still end with .ppm.
         std::string base = screenshot_path;
@@ -268,18 +276,24 @@ int main(int argc, char** argv) {
             base = base.substr(0, base.size() - 4);
         }
 
-        std::thread([psw, base, ext, interval_s, max_time_s]() {
-            // Give the first frame time to land.
-            std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        std::thread([psw, first_frame, base, ext, interval_s, max_time_s]() {
+            // A slow load or an authored fade-in would otherwise be captured
+            // as black, so the clock starts at the first rendered frame.
+            if (! first_frame->WaitFor(kIntervalFirstFrameDeadlineS)) {
+                std::cerr << "no first frame within " << kIntervalFirstFrameDeadlineS
+                          << "s; giving up on interval screenshots" << std::endl;
+                if (g_window) glfwSetWindowShouldClose(g_window, GLFW_TRUE);
+                glfwPostEmptyEvent();
+                return;
+            }
+            std::cout << "interval screenshot clock started at first frame" << std::endl;
             auto start   = std::chrono::steady_clock::now();
             auto next_at = start;
             while (true) {
-                double elapsed_ms = std::chrono::duration<double, std::milli>(
-                                        std::chrono::steady_clock::now() - start)
-                                        .count();
-                char   name_buf[32];
-                std::snprintf(name_buf, sizeof(name_buf), "_%06d", (int)elapsed_ms);
-                std::string path = base + name_buf + ext;
+                double      elapsed_ms = std::chrono::duration<double, std::milli>(
+                                             std::chrono::steady_clock::now() - start)
+                                             .count();
+                std::string path       = base + IntervalShotSuffix((int64_t)elapsed_ms) + ext;
                 std::cout << "interval screenshot @ " << (elapsed_ms / 1000.0) << "s -> " << path
                           << std::endl;
                 psw->requestScreenshot(path);
@@ -288,7 +302,7 @@ int main(int argc, char** argv) {
                 for (int i = 0; i < 500 && ! psw->screenshotDone(); i++) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(10));
                 }
-                if (elapsed_ms / 1000.0 >= max_time_s) break;
+                if (IntervalWindowDone((int64_t)elapsed_ms, max_time_s)) break;
                 next_at += std::chrono::milliseconds((int64_t)(interval_s * 1000.0));
                 std::this_thread::sleep_until(next_at);
             }
