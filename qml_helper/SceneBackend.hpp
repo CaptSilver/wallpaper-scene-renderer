@@ -578,6 +578,12 @@ private:
     // call's QJSValue (undefined on interrupt/throw).
     QJSValue callJsGuarded(const std::function<QJSValue()>& fn, bool* outInterrupted = nullptr);
 
+    // Evaluate an author script wrapper under the watchdog with the load budget.
+    // The wrapper runs the script's top-level body, so it can hang like a tick.
+    // An interrupted evaluate returns an error value; `*outInterrupted` lets the
+    // caller skip retries that would just run the runaway again.
+    QJSValue compileGuarded(const QString& wrapped, bool* outInterrupted = nullptr);
+
     // A3-T2 back-off shared by the property/text/color tick loops.  On an
     // interrupted tick increments `consecutive`; once the run reaches
     // JsWatchdog::kDisableAfterInterrupts (and not already disabled) it latches

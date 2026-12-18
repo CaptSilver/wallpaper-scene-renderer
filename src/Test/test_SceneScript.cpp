@@ -417,6 +417,38 @@ TEST_SUITE("SceneTimerBridge watchdog containment (A3-T1/T2)") {
         };
     }
 
+    TEST_CASE("evaluateGuarded interrupts a top-level runaway and leaves the engine usable") {
+        QJSEngine  engine;
+        JsWatchdog wd;
+        wd.start();
+        bool interrupted = false;
+        // The author's top-level body runs during evaluate; unguarded this never returns.
+        QJSValue r = scenebackend::evaluateGuarded(
+            engine, wd, 50, "(function(){ while(true){} })()", &interrupted);
+        CHECK(interrupted == true);
+        CHECK(r.isError()); // callers treat it as a failed compile and must not retry
+        CHECK(engine.isInterrupted() == false);
+
+        bool     again = true;
+        QJSValue ok    = scenebackend::evaluateGuarded(engine, wd, 2000, "1+1", &again);
+        CHECK(again == false);
+        CHECK(ok.toInt() == 2);
+        wd.stop();
+    }
+
+    TEST_CASE("evaluateGuarded passes a normal script through untouched") {
+        QJSEngine  engine;
+        JsWatchdog wd;
+        wd.start();
+        bool     interrupted = true;
+        QJSValue r           = scenebackend::evaluateGuarded(
+            engine, wd, JsWatchdog::kLoadBudgetMs, "(function(){ return 7; })()", &interrupted);
+        CHECK(interrupted == false);
+        CHECK(r.toInt() == 7);
+        CHECK(JsWatchdog::kLoadBudgetMs > JsWatchdog::kDefaultBudgetMs);
+        wd.stop();
+    }
+
     TEST_CASE("runaway single-shot is interrupted; GUI thread returns") {
         QJSEngine  engine;
         JsWatchdog wd;
@@ -10999,13 +11031,57 @@ TEST_SUITE("JsSyntaxNormalize") {
         CHECK(r.isError()); // unmatched '}' closes the IIFE early -> parse error
 
         int retries = 0;
-        for (; r.isError() && retries < 3; ++retries) {
-            if (! wek::qml_helper::dropOneTrailingBrace(body)) break;
-            r = engine.evaluate(wrap(body));
-        }
+        r           = wek::qml_helper::compileDroppingTrailingBraces(
+            body,
+            [&](const QString& b, bool&) {
+                return engine.evaluate(wrap(b));
+            },
+            retries);
         CHECK_FALSE(r.isError());
         CHECK(r.toInt() == 7);
         CHECK(retries == 1); // exactly one stray brace removed
+    }
+
+    TEST_CASE("trailing-brace recovery strips at most three braces") {
+        auto wrap = [](const QString& body) {
+            return QStringLiteral("(function(){\n%1\nreturn (typeof f==='function')?f():0; })()")
+                .arg(body);
+        };
+        QJSEngine engine;
+        auto      compile = [&](const QString& b, bool&) {
+            return engine.evaluate(wrap(b));
+        };
+
+        QString  three   = QStringLiteral("function f(){ return 7; }}}}");
+        int      dropped = 0;
+        QJSValue r       = wek::qml_helper::compileDroppingTrailingBraces(three, compile, dropped);
+        CHECK_FALSE(r.isError());
+        CHECK(dropped == 3);
+
+        QString four = QStringLiteral("function f(){ return 7; }}}}}");
+        r            = wek::qml_helper::compileDroppingTrailingBraces(four, compile, dropped);
+        CHECK(r.isError());
+        CHECK(dropped == 3);
+        CHECK(four == QStringLiteral("function f(){ return 7; }}")); // one stray left
+    }
+
+    TEST_CASE("trailing-brace recovery stops when the compile asks it to") {
+        int       calls   = 0;
+        int       dropped = -1;
+        QString   src     = QStringLiteral("x}}");
+        QJSEngine engine;
+        QJSValue  r = wek::qml_helper::compileDroppingTrailingBraces(
+            src,
+            [&](const QString&, bool& stop) {
+                ++calls;
+                stop = true; // as an interrupted runaway reports
+                return engine.evaluate(QStringLiteral("throw new Error('x')"));
+            },
+            dropped);
+        CHECK(r.isError());
+        CHECK(calls == 1);
+        CHECK(dropped == 0);
+        CHECK(src == QStringLiteral("x}}")); // nothing stripped
     }
 
     // ---- ES import declarations ------------------------------------------

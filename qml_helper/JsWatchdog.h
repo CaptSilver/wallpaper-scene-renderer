@@ -51,6 +51,11 @@ public:
     // first-frame scripts (puppet/rig init) are never interrupted — the
     // watchdog is a runaway safety net, not a scheduler.
     static constexpr int64_t kDefaultBudgetMs = 250;
+    // Budget for evaluating an author script's top-level body at load.  Rig and
+    // table setup is legitimately heavier than a tick, and a false interrupt
+    // would silently drop a working script, so this is far looser than the
+    // per-tick budget; it only has to stop a script that never returns.
+    static constexpr int64_t kLoadBudgetMs = 5000;
     // Disable the wallpaper's property timer after this many consecutive
     // interrupts (then log once).  A clean tick resets the run.
     static constexpr int kDisableAfterInterrupts = 5;
@@ -166,5 +171,21 @@ private:
     QJSEngine*                            m_engine { nullptr };
     std::chrono::steady_clock::time_point m_deadline {};
 };
+
+// Evaluate `src` on `engine` under `wd`.  The compile step of an author script
+// runs its whole top-level body, so a `while(true){}` there would freeze the GUI
+// thread just like one in a tick.  On a watchdog fire the engine's interrupt
+// latch is cleared (the engine stays usable) and `*interrupted` is set; the
+// returned value is then an error, which callers must treat as a failed compile
+// and not retry.
+inline QJSValue evaluateGuarded(QJSEngine& engine, JsWatchdog& wd, int64_t budgetMs,
+                                const QString& src, bool* interrupted = nullptr) {
+    wd.arm(&engine, budgetMs);
+    QJSValue   result = engine.evaluate(src);
+    const bool fired  = wd.disarm();
+    if (fired) engine.setInterrupted(false);
+    if (interrupted) *interrupted = fired;
+    return result;
+}
 
 } // namespace scenebackend

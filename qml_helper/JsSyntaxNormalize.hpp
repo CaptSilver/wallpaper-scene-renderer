@@ -74,6 +74,27 @@ inline bool dropOneTrailingBrace(QString& src) {
     return true;
 }
 
+// Most stray trailing braces a script gets stripped before we give up on it.
+inline constexpr int kMaxTrailingBraceRetries = 3;
+
+// Compile `src` through `compile(src, stop)`; while the result is an error,
+// drop one trailing brace and compile again, up to kMaxTrailingBraceRetries
+// times. `compile` sets `stop` when a retry is pointless (the watchdog
+// interrupted a runaway: stripping a brace won't make it terminate).
+// `dropped` receives the number of braces removed. Returns the last result.
+template<class Compile>
+auto compileDroppingTrailingBraces(QString& src, Compile&& compile, int& dropped) {
+    bool stop   = false;
+    auto result = compile(src, stop);
+    dropped     = 0;
+    while (result.isError() && ! stop && dropped < kMaxTrailingBraceRetries) {
+        if (! dropOneTrailingBrace(src)) break;
+        ++dropped;
+        result = compile(src, stop);
+    }
+    return result;
+}
+
 namespace detail
 {
 

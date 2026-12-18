@@ -3035,7 +3035,7 @@ void SceneObject::setupTextScripts() {
         // buildColorScriptWrapperJs for what the wrapper itself does.
         QString wrapped = buildColorScriptWrapperJs(propsInit, scriptSrc);
 
-        QJSValue result = m_jsEngine->evaluate(wrapped);
+        QJSValue result = compileGuarded(wrapped);
         if (result.isError()) {
             logScriptCompileError("Color", csi.id, QString(), result);
             qCWarning(wekdeScene,
@@ -3132,7 +3132,7 @@ void SceneObject::setupTextScripts() {
         // See buildShaderValueScriptWrapperJs for what the wrapper does.
         QString wrapped = buildShaderValueScriptWrapperJs(propsInit, scriptSrc, initArg);
 
-        QJSValue result = m_jsEngine->evaluate(wrapped);
+        QJSValue result = compileGuarded(wrapped);
         if (result.isError() || result.isNull() || result.isUndefined()) {
             logScriptCompileError("Shader-value",
                                   svi.id,
@@ -3228,11 +3228,6 @@ void SceneObject::setupTextScripts() {
         // Wrap in IIFE returning {update, init} -- see buildPropertyScriptWrapperJs
         // for the template itself (shared with the effect-visible-script test seed
         // helper so a test can't compile through a drifted copy).
-        auto buildWrapped = [&](const QString& body) {
-            return buildPropertyScriptWrapperJs(propsInit, body);
-        };
-        QString  wrapped = buildWrapped(scriptSrc);
-        QJSValue result  = m_jsEngine->evaluate(wrapped);
         // Compatibility fallback: WE tolerates a stray trailing '}' that our
         // IIFE wrapper does not (an unmatched '}' closes the wrapper early, so
         // the appended `return {...}` becomes a parse error and the whole
@@ -3240,17 +3235,23 @@ void SceneObject::setupTextScripts() {
         // trailing brace and retry — a well-formed script compiles first try and
         // is never touched, so this cannot regress a valid wallpaper.  Real hit:
         // Gariam parenting system (id=31 in 2992803622) ends with '}}'.
-        for (int retry = 0; result.isError() && retry < 3; ++retry) {
-            if (! wek::qml_helper::dropOneTrailingBrace(scriptSrc)) break;
-            wrapped = buildWrapped(scriptSrc);
-            result  = m_jsEngine->evaluate(wrapped);
-            if (! result.isError()) {
-                LOG_INFO("Property script id=%d prop=%s recovered after stripping "
-                         "%d trailing brace(s)",
-                         psi.id,
-                         psi.property.c_str(),
-                         retry + 1);
-            }
+        int      dropped = 0;
+        QJSValue result  = wek::qml_helper::compileDroppingTrailingBraces(
+            scriptSrc,
+            [&](const QString& body, bool& stop) {
+                bool     interrupted = false;
+                QJSValue r =
+                    compileGuarded(buildPropertyScriptWrapperJs(propsInit, body), &interrupted);
+                stop = interrupted;
+                return r;
+            },
+            dropped);
+        if (dropped > 0 && ! result.isError()) {
+            LOG_INFO("Property script id=%d prop=%s recovered after stripping "
+                     "%d trailing brace(s)",
+                     psi.id,
+                     psi.property.c_str(),
+                     dropped);
         }
         if (result.isError()) {
             static int s_err_log = 0;
@@ -3668,7 +3669,7 @@ void SceneObject::setupTextScripts() {
                 .arg(propsInit, scriptSrc)
                 .arg((double)svsi.initialVolume);
 
-        QJSValue result = m_jsEngine->evaluate(wrapped);
+        QJSValue result = compileGuarded(wrapped);
         if (result.isError()) {
             qCWarning(wekdeScene,
                       "Sound volume script error for index=%d: %s",
@@ -3767,7 +3768,7 @@ void SceneObject::setupTextScripts() {
             "thisLayer",
             m_jsEngine->evaluate(QString("thisScene.getLayerByID(%1) || _nullProxy").arg(tsi.id)));
 
-        QJSValue result = m_jsEngine->evaluate(wrapped);
+        QJSValue result = compileGuarded(wrapped);
         if (result.isError()) {
             logScriptCompileError("Text", tsi.id, QString(), result);
             qCWarning(wekdeScene,
@@ -5286,6 +5287,20 @@ QJSValue SceneObject::callJsGuarded(const std::function<QJSValue()>& fn, bool* o
         // script keeps overrunning, the watchdog re-fires and the caller's
         // back-off (consecutive-interrupt counter) eventually disables it.
         m_jsEngine->setInterrupted(false);
+        if (outInterrupted) *outInterrupted = true;
+    }
+    return result;
+}
+
+QJSValue SceneObject::compileGuarded(const QString& wrapped, bool* outInterrupted) {
+    if (outInterrupted) *outInterrupted = false;
+    if (! m_jsEngine) return QJSValue();
+    bool     fired  = false;
+    QJSValue result = scenebackend::evaluateGuarded(
+        *m_jsEngine, m_jsWatchdog, JsWatchdog::kLoadBudgetMs, wrapped, &fired);
+    if (fired) {
+        LOG_ERROR("author script top-level code exceeded %lld ms at load; skipping it",
+                  (long long)JsWatchdog::kLoadBudgetMs);
         if (outInterrupted) *outInterrupted = true;
     }
     return result;
