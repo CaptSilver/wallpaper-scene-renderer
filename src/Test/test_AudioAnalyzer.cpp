@@ -418,8 +418,8 @@ TEST_SUITE("AudioAnalyzer.ConcurrentProducers") {
     // different frequency → Process.  The second spectrum must reflect the
     // SECOND frequency only (no ghost peak at the first).  This is the
     // post-stall snapshot test: even with the producer racing past the
-    // consumer during the stall, the consumer's wp - FFT_SIZE*2 anchor lands
-    // on the LATEST writes.
+    // consumer during the stall, Process skips readPos forward to the newest
+    // RING_SIZE - FFT_SIZE*2 floats, so only the latest writes are read.
     TEST_CASE("stall recovery picks the latest window, no ghost peak") {
         AudioAnalyzer      a;
         constexpr uint32_t kFrames = 4096;
@@ -462,6 +462,58 @@ TEST_SUITE("AudioAnalyzer.ConcurrentProducers") {
             }
         CHECK(maxA != maxB); // spectra are distinguishably different
         CHECK(maxB < maxA);  // 110Hz peaks lower than 880Hz
+    }
+
+    // A long gap with no Process (no spectrum lease) while producers keep
+    // feeding must not make the next Process replay the whole backlog: the
+    // ring only holds the last RING_SIZE floats, so older windows would read
+    // overwritten slots.  The call is bounded by what the ring still holds
+    // and the result reflects the most recent tone.  Only the left channel
+    // carries the tone: an odd read position would swap the channels.
+    TEST_CASE("long gap between Process calls is clamped to the ring") {
+        AudioAnalyzer      a;
+        constexpr uint32_t kRingFloats  = 32768;
+        constexpr uint32_t kFftSize     = 512;
+        constexpr uint32_t kChunkFrames = 4096;
+        constexpr uint32_t kChunks      = 5 * kRingFloats / (kChunkFrames * 2);
+        std::vector<float> pcm(kChunkFrames * 2, 0.0f);
+        uint32_t           n    = 0;
+        auto               feed = [&](float hz) {
+            for (uint32_t c = 0; c < kChunks; ++c) {
+                for (uint32_t i = 0; i < kChunkFrames; ++i, ++n) {
+                    float s        = std::sin(2.0f * (float)M_PI * hz * (float)n / 48000.0f);
+                    pcm[i * 2 + 0] = s;
+                    pcm[i * 2 + 1] = 0.0f;
+                }
+                a.FeedPcm(pcm.data(), kChunkFrames, 2);
+            }
+        };
+        feed(880.0f);
+        feed(110.0f);
+
+        const uint64_t before = a.WindowsProcessedForTest();
+        a.Process();
+        const uint64_t windows = a.WindowsProcessedForTest() - before;
+        // Clamped backlog is kRingFloats - 2*kFftSize floats; each window
+        // needs 2*kFftSize and the stride is kFftSize.  Dropping the one
+        // window of slack would give one more window.
+        constexpr uint32_t kBacklog = kRingFloats - 2 * kFftSize;
+        CHECK(windows == (kBacklog - 2 * kFftSize) / kFftSize + 1);
+        REQUIRE(a.HasData());
+        float rightMax = 0.0f;
+        for (float v : a.GetRawSpectrum(64, 1)) rightMax = std::max(rightMax, v);
+
+        auto   spec   = a.GetRawSpectrum(64, 0);
+        float  maxVal = 0.0f;
+        size_t maxIdx = 0;
+        for (size_t i = 0; i < spec.size(); ++i)
+            if (spec[i] > maxVal) {
+                maxVal = spec[i];
+                maxIdx = i;
+            }
+        CHECK(maxVal > 0.05f);
+        CHECK(maxIdx < 16); // 110Hz, not the older 880Hz
+        CHECK(rightMax < 0.01f);
     }
 
     // (4) Toggle simulation — capture-mock feeds, then "toggle" (drop one

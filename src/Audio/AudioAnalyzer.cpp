@@ -29,7 +29,10 @@ constexpr uint32_t NUM_BANDS_16     = 16;
 //   8192 floats ≈ 4096 stereo frames ≈ 85ms at 48kHz — too tight for any
 // stall over ~75ms (compositor hiccup, TTY-switch, suspend wake).  Widened to
 // 32768 floats ≈ 16384 stereo frames ≈ 340ms at 48kHz; the consumer can fall
-// up to ~330ms behind before reading torn samples.
+// up to ~330ms behind before reading torn samples.  Process clamps the
+// consumer to the newest RING_SIZE - FFT_SIZE*2 floats, so a longer gap (no
+// spectrum consumer for hours while producers keep feeding) costs at most
+// RING_SIZE/FFT_SIZE windows instead of replaying overwritten slots.
 constexpr uint32_t RING_SIZE        = 32768; // ~340ms at 48kHz stereo
 constexpr float    SMOOTHING_ATTACK = 0.8f;
 constexpr float    SMOOTHING_DECAY  = 0.4f;
@@ -428,6 +431,14 @@ void AudioAnalyzer::Process() {
     // consumer's working span can grow to ~330ms before the producer laps.
     uint32_t wp = d.writePos.load(std::memory_order_acquire);
     uint32_t rp = d.readPos;
+
+    // Producers keep writing while nobody calls Process (no spectrum lease), so
+    // the backlog can exceed the ring.  Everything older than the ring holds
+    // has been overwritten; skip to the oldest data still intact, leaving one
+    // window of slack against the producer lapping us mid-call.  The distance
+    // is even, so rp keeps its overlap alignment.
+    constexpr uint32_t kMaxBacklog = RING_SIZE - FFT_SIZE * 2;
+    if (wp - rp > kMaxBacklog) rp = wp - kMaxBacklog;
 
     uint32_t available = wp - rp; // wraps correctly for unsigned
     if (available < FFT_SIZE * 2) {
