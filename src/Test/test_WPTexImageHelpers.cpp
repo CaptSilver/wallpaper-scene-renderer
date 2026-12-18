@@ -1,5 +1,8 @@
 #include <doctest.h>
 
+#include <string_view>
+
+#include "TexFormatCombo.hpp"
 #include "WPTexImageHelpers.h"
 
 using namespace wallpaper;
@@ -22,9 +25,27 @@ TEST_SUITE("ToTexFormate") {
 
     TEST_CASE("type 9 R8") { CHECK(ToTexFormate(9) == TextureFormat::R8); }
 
-    TEST_CASE("type 10 RGBA16F") { CHECK(ToTexFormate(10) == TextureFormat::RGBA16F); }
+    TEST_CASE("type 10 RG16F") { CHECK(ToTexFormate(10) == TextureFormat::RG16F); }
 
-    TEST_CASE("type 11 RG16F") { CHECK(ToTexFormate(11) == TextureFormat::RG16F); }
+    TEST_CASE("type 11 R16F") { CHECK(ToTexFormate(11) == TextureFormat::R16F); }
+
+    // The parser's type numbers and the shader's TEX<n>FORMAT defines must name the
+    // same format; a drift uploads the image with the wrong channel count.
+    TEST_CASE("parser mapping agrees with the stock FORMAT_ table for every stock type") {
+        struct Stock {
+            int              type;
+            std::string_view name;
+        };
+        const Stock stock[] = {
+            { 0, "FORMAT_RGBA8888" }, { 4, "FORMAT_DXT5" },  { 6, "FORMAT_DXT3" },
+            { 7, "FORMAT_DXT1" },     { 8, "FORMAT_RG88" },  { 9, "FORMAT_R8" },
+            { 10, "FORMAT_RG1616F" }, { 11, "FORMAT_R16F" }, { 12, "FORMAT_BC7" },
+        };
+        for (const auto& e : stock) {
+            CAPTURE(e.type);
+            CHECK(TexFormatDefine(ToTexFormate(e.type)) == e.name);
+        }
+    }
 
     TEST_CASE("type 12 BC7") { CHECK(ToTexFormate(12) == TextureFormat::BC7); }
 

@@ -21,6 +21,12 @@ inline TextureFormat ToTexFormate(int type) {
         DXT1 = 7,
         RG88 = 8,
         R8 = 9,
+        RG1616F = 10,
+        R16F = 11,
+
+        10 and 11 follow FORMAT_RG1616F / FORMAT_R16F in the stock shader
+        headers (common_normal.h). 13-16 have no stock entry and no sample
+        texture, so their mapping is unverified.
     */
     switch (type) {
     case 0: return TextureFormat::RGBA8;
@@ -29,8 +35,8 @@ inline TextureFormat ToTexFormate(int type) {
     case 7: return TextureFormat::BC1;
     case 8: return TextureFormat::RG8;
     case 9: return TextureFormat::R8;
-    case 10: return TextureFormat::RGBA16F;
-    case 11: return TextureFormat::RG16F;
+    case 10: return TextureFormat::RG16F;
+    case 11: return TextureFormat::R16F;
     case 12: return TextureFormat::BC7;
     case 13: return TextureFormat::R16F;
     case 14: return TextureFormat::BC6H;
