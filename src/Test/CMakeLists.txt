@@ -69,6 +69,7 @@ add_executable(backend_scene_tests
     test_TexVariants.cpp
     test_ColorBlendOverride.cpp
     test_EffectUniformAnimation.cpp
+    test_PendingAnimCommands.cpp
     test_WPTextLayer.cpp
     test_TextLayout.cpp
     test_TextBoxLayout.cpp

@@ -78,6 +78,9 @@ public:
         return m_seen.emplace(c.layerId, c.effectIdx, c.uniform).second;
     }
 
+    // A new scene has its own tracks, so a miss it repeats is news again.
+    void clear() { m_seen.clear(); }
+
 private:
     std::set<std::tuple<i32, i32, std::string>> m_seen;
 };

@@ -15,6 +15,7 @@
 #include "UserPropRuntimeUpdate.hpp"
 #include "UserPropUniformBinding.hpp"
 #include "EffectUniformAnimation.hpp"
+#include "Scene/PendingAnimCommands.hpp"
 #include "UserPropScriptReference.hpp"
 #include "WPSceneParser.hpp"
 #include "Scene/Scene.h"
@@ -1784,6 +1785,7 @@ private:
                 m_layer_world_cache.clear();
             }
             m_needs_world_cache.store(false, std::memory_order_relaxed);
+            m_pending_anim_cmds.reset();
             if (m_rg) m_render->clearLastRenderGraph(scene.get());
             m_drawDiagReset = true;        // force DRAW diagnostic on next frame
             m_last_draw_wall_time.reset(); // first DRAW uses ideatime, not the
@@ -2047,9 +2049,11 @@ public:
         // Before the tick and before the early return below: a scene whose only
         // animations are effect constants has no node animations at all.
         applyPendingEffectAnimCommands(*scene);
+        // Drained even with no node animations: commands a script keeps sending
+        // would otherwise pile up (and replay onto a later scene).
+        m_pending_anim_cmds.applyProperty(scene->nodePropertyAnimations);
         TickEffectUniformAnimations(scene->effectUniformAnimations, dt);
         if (scene->nodePropertyAnimations.empty()) return;
-        applyPendingPropertyAnimCommands();
         std::unordered_set<i32> animMoved;
         for (auto& [nodeId, anims] : scene->nodePropertyAnimations) {
             auto       nit        = scene->nodeById.find(nodeId);
@@ -2159,8 +2163,7 @@ public:
     }
 
     void propertyAnimCommand(int32_t nodeId, const std::string& name, const std::string& cmd) {
-        std::lock_guard<std::mutex> lock(m_prop_anim_cmds_mutex);
-        m_prop_anim_cmds.push_back({ nodeId, name, cmd });
+        m_pending_anim_cmds.pushProperty(nodeId, name, cmd);
     }
 
     bool propertyAnimIsPlaying(int32_t nodeId, const std::string& name) const {
@@ -2178,48 +2181,18 @@ public:
 
     void effectAnimCommand(int32_t nodeId, int32_t effectIdx, const std::string& uniform,
                            const std::string& cmd) {
-        std::lock_guard<std::mutex> lock(m_effect_anim_cmds_mutex);
-        m_effect_anim_cmds.push_back({ nodeId, effectIdx, uniform, cmd });
+        m_pending_anim_cmds.pushEffect(nodeId, effectIdx, uniform, cmd);
     }
 
     void applyPendingEffectAnimCommands(Scene& scene) {
-        std::vector<EffectAnimCommand> cmds;
-        {
-            std::lock_guard<std::mutex> lock(m_effect_anim_cmds_mutex);
-            cmds.swap(m_effect_anim_cmds);
-        }
-        if (cmds.empty()) return;
-        std::vector<EffectAnimCommand> misses;
-        ApplyEffectAnimCommands(scene.effectUniformAnimations, cmds, &misses);
         // Error level: the script's command is dropped, and INFO is off by default.
-        for (const auto& m : misses) {
-            if (! m_effect_anim_miss_log.firstMiss(m)) continue;
+        for (const auto& m : m_pending_anim_cmds.applyEffect(scene.effectUniformAnimations)) {
             LOG_ERROR("effect animation '%s' matched no keyframed constant: layer id=%d "
                       "effect index=%d uniform '%s' (differs from the parsed tracks)",
                       m.cmd.c_str(),
                       m.layerId,
                       m.effectIdx,
                       m.uniform.c_str());
-        }
-    }
-
-    void applyPendingPropertyAnimCommands() {
-        std::vector<PropertyAnimCmd> cmds;
-        {
-            std::lock_guard<std::mutex> lock(m_prop_anim_cmds_mutex);
-            cmds.swap(m_prop_anim_cmds);
-        }
-        if (cmds.empty()) return;
-        auto scene = m_scene.load();
-        if (! scene) return;
-        for (auto& c : cmds) {
-            auto it = scene->nodePropertyAnimations.find(c.nodeId);
-            if (it == scene->nodePropertyAnimations.end()) continue;
-            for (auto& a : it->second) {
-                if (a.name != c.name) continue;
-                ApplyPropertyAnimCommand(a, c.cmd);
-                break;
-            }
         }
     }
 
@@ -2399,20 +2372,9 @@ public:
     }
 
 private:
-    // Queue of script-driven play/stop/pause commands for property animations
-    // (layer.getAnimation(name).play() etc.).  Drained at the start of every
-    // tickPropertyAnimations() so script intent lands before evaluation.
-    struct PropertyAnimCmd {
-        int32_t     nodeId;
-        std::string name;
-        std::string cmd;
-    };
-    mutable std::mutex           m_prop_anim_cmds_mutex;
-    std::vector<PropertyAnimCmd> m_prop_anim_cmds;
-    // Same idea for keyframed effect constants, drained ahead of their tick.
-    mutable std::mutex             m_effect_anim_cmds_mutex;
-    std::vector<EffectAnimCommand> m_effect_anim_cmds;
-    EffectAnimMissLog              m_effect_anim_miss_log;
+    // Script-driven play/pause/stop requests for node property animations and
+    // keyframed effect constants, drained at the start of every tick.
+    PendingAnimCommands m_pending_anim_cmds;
 };
 } // namespace wallpaper
 
