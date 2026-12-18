@@ -3,6 +3,7 @@
 #include "WPPkgFs.hpp"
 #include "Fs/MemBinaryStream.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstring>
@@ -84,6 +85,17 @@ std::vector<uint8_t> buildPkgHeader(const std::string&               ver,
     return buf;
 }
 
+// Header plus zero-filled payload covering every declared span, so the
+// entries are in range of the stream the way a real pkg's are.
+std::vector<uint8_t> buildPkg(const std::string& ver, const std::vector<PkgEntrySpec>& entries) {
+    auto    buf = buildPkgHeader(ver, entries);
+    int64_t end = 0;
+    for (const auto& e : entries)
+        end = std::max<int64_t>(end, static_cast<int64_t>(e.offset) + e.length);
+    buf.resize(buf.size() + static_cast<size_t>(end), 0);
+    return buf;
+}
+
 std::unique_ptr<WPPkgFs> parse(std::vector<uint8_t> bytes) {
     MemBinaryStream stream(std::move(bytes));
     return WPPkgFs::CreateFromStream(stream, "test.pkg");
@@ -133,10 +145,10 @@ TEST_SUITE("WPPkgFs - well-formed") {
     }
 
     TEST_CASE("single entry → Contains finds the leading-slash path") {
-        auto buf = buildPkgHeader("PKGV0001",
-                                  {
-                                      { "scene.json", /*offset*/ 0, /*length*/ 64 },
-                                  });
+        auto buf = buildPkg("PKGV0001",
+                            {
+                                { "scene.json", /*offset*/ 0, /*length*/ 64 },
+                            });
         auto fs  = parse(std::move(buf));
         REQUIRE(fs != nullptr);
         CHECK(fs->Contains("/scene.json"));
@@ -145,12 +157,12 @@ TEST_SUITE("WPPkgFs - well-formed") {
     }
 
     TEST_CASE("multi-entry pkg: every declared path is Contained") {
-        auto buf = buildPkgHeader("PKGV0001",
-                                  {
-                                      { "scene.json", /*off*/ 0, /*len*/ 100 },
-                                      { "shaders/genericimage2.frag", /*off*/ 100, /*len*/ 250 },
-                                      { "materials/foo.json", /*off*/ 350, /*len*/ 50 },
-                                  });
+        auto buf = buildPkg("PKGV0001",
+                            {
+                                { "scene.json", /*off*/ 0, /*len*/ 100 },
+                                { "shaders/genericimage2.frag", /*off*/ 100, /*len*/ 250 },
+                                { "materials/foo.json", /*off*/ 350, /*len*/ 50 },
+                            });
         auto fs  = parse(std::move(buf));
         REQUIRE(fs != nullptr);
         CHECK(fs->Contains("/scene.json"));
@@ -160,11 +172,11 @@ TEST_SUITE("WPPkgFs - well-formed") {
     }
 
     TEST_CASE("Contains is case-insensitive (paths are lowercased on store)") {
-        auto buf = buildPkgHeader("PKGV0001",
-                                  {
-                                      { "Scene.JSON", 0, 10 },
-                                      { "SHADERS/Foo.Frag", 10, 20 },
-                                  });
+        auto buf = buildPkg("PKGV0001",
+                            {
+                                { "Scene.JSON", 0, 10 },
+                                { "SHADERS/Foo.Frag", 10, 20 },
+                            });
         auto fs  = parse(std::move(buf));
         REQUIRE(fs != nullptr);
         // Query in any case — all lookups go through ToLower
@@ -184,10 +196,10 @@ TEST_SUITE("WPPkgFs - well-formed") {
     }
 
     TEST_CASE("entry with zero-length payload still registered in file table") {
-        auto buf = buildPkgHeader("PKGV0001",
-                                  {
-                                      { "empty.dat", 0, 0 },
-                                  });
+        auto buf = buildPkg("PKGV0001",
+                            {
+                                { "empty.dat", 0, 0 },
+                            });
         auto fs  = parse(std::move(buf));
         REQUIRE(fs != nullptr);
         CHECK(fs->Contains("/empty.dat"));
@@ -196,10 +208,10 @@ TEST_SUITE("WPPkgFs - well-formed") {
     TEST_CASE("entry with empty name produces a '/' path") {
         // Pathological but legal: name_len == 0 → path is "/" after the
         // "/" + name prepend.
-        auto buf = buildPkgHeader("PKGV0001",
-                                  {
-                                      { "", 0, 0 },
-                                  });
+        auto buf = buildPkg("PKGV0001",
+                            {
+                                { "", 0, 0 },
+                            });
         auto fs  = parse(std::move(buf));
         REQUIRE(fs != nullptr);
         CHECK(fs->Contains("/"));
@@ -211,10 +223,10 @@ TEST_SUITE("WPPkgFs - well-formed") {
         // at "test.pkg".  Verify that contract — we still get a non-null
         // WPPkgFs, but Open() yields nullptr for both present and absent
         // paths.
-        auto buf = buildPkgHeader("PKGV0001",
-                                  {
-                                      { "scene.json", 0, 16 },
-                                  });
+        auto buf = buildPkg("PKGV0001",
+                            {
+                                { "scene.json", 0, 16 },
+                            });
         auto fs  = parse(std::move(buf));
         REQUIRE(fs != nullptr);
         CHECK(fs->Open("/scene.json") == nullptr);
@@ -513,17 +525,60 @@ TEST_SUITE("WPPkgFs - fuzz regressions") {
         // unordered_map insert keeps the FIRST inserted value (insert
         // is a no-op on existing key).  Verify both names match
         // Contains, but only the first survives in m_files semantics.
-        auto buf = buildPkgHeader("PKGV0001",
-                                  {
-                                      { "FOO.txt", 0, 10 },
-                                      { "foo.txt", 50, 20 }, // same lowercase key
-                                  });
+        auto buf = buildPkg("PKGV0001",
+                            {
+                                { "FOO.txt", 0, 10 },
+                                { "foo.txt", 50, 20 }, // same lowercase key
+                            });
         auto fs  = parse(std::move(buf));
         REQUIRE(fs != nullptr);
         CHECK(fs->Contains("/foo.txt"));
         CHECK(fs->Contains("/FOO.txt"));
         // Both queries should hit; no crash regardless of which entry
         // won the map insert.
+    }
+}
+
+TEST_SUITE("WPPkgFs - entry span vs stream size") {
+    TEST_CASE("entry ending exactly at end of stream is accepted") {
+        auto fs = parse(buildPkg("PKGV0001", { { "a.bin", 0, 32 }, { "b.bin", 32, 16 } }));
+        REQUIRE(fs != nullptr);
+        CHECK(fs->Contains("/b.bin"));
+    }
+
+    TEST_CASE("zero-length entry at the very end of the payload is accepted") {
+        auto fs = parse(buildPkg("PKGV0001", { { "a.bin", 0, 8 }, { "end.bin", 8, 0 } }));
+        REQUIRE(fs != nullptr);
+        CHECK(fs->Contains("/end.bin"));
+    }
+
+    TEST_CASE("entry running one byte past end of stream is rejected") {
+        auto bytes = buildPkg("PKGV0001", { { "a.bin", 0, 32 } });
+        bytes.pop_back();
+        CHECK(parse(std::move(bytes)) == nullptr);
+    }
+
+    TEST_CASE("offset beyond the payload is rejected even with zero length") {
+        CHECK(parse(buildPkgHeader("PKGV0001", { { "a.bin", 1, 0 } })) == nullptr);
+    }
+
+    TEST_CASE("forged near-2GiB length is rejected, not left to size an allocation") {
+        auto bytes = buildPkgHeader("PKGV0001", { { "materials/x.tex", 0, 0x7FFFFFFF } });
+        bytes.resize(bytes.size() + 64, 0);
+        CHECK(parse(std::move(bytes)) == nullptr);
+    }
+
+    // Guard in case PkgFile's idx fields are ever narrowed to i32.
+    TEST_CASE("offset + length that overflows i32 is rejected") {
+        auto bytes = buildPkgHeader("PKGV0001", { { "a.bin", 0x7FFFFFF0, 0x40 } });
+        bytes.resize(bytes.size() + 256, 0);
+        CHECK(parse(std::move(bytes)) == nullptr);
+    }
+
+    TEST_CASE("one bad entry among good ones rejects the pkg") {
+        auto bytes = buildPkgHeader("PKGV0001", { { "ok.bin", 0, 8 }, { "bad.bin", 8, 1000 } });
+        bytes.resize(bytes.size() + 16, 0);
+        CHECK(parse(std::move(bytes)) == nullptr);
     }
 }
 

@@ -73,6 +73,21 @@ std::unique_ptr<WPPkgFs> WPPkgFs::CreateFromStream(IBinaryStream&  pkg,
     pkgfs->m_pool          = std::make_shared<StreamPool>();
     pkgfs->m_pool->pkgPath = std::string(pkgpath);
     idx headerSize         = pkg.Tell();
+    // Entry offsets are relative to the end of the header. A span that leaves
+    // the file would make LimitedBinaryStream::Size() report the forged length,
+    // and callers size allocations from that. Offset and length come from i32
+    // fields, so their sum can pass INT32_MAX; PkgFile stores them as idx, so the
+    // compare is done in 64 bits.
+    const i64 pkgSize = (i64)pkg.Size();
+    for (const auto& el : pkgfiles) {
+        if ((i64)headerSize + el.offset + el.length > pkgSize) {
+            LOG_ERROR("pkg: entry %s (offset %d, length %d) runs past the end of the file",
+                      el.path.c_str(),
+                      (int)el.offset,
+                      (int)el.length);
+            return nullptr;
+        }
+    }
     for (auto& el : pkgfiles) {
         el.offset += headerSize;
         pkgfs->m_files.insert({ ToLower(el.path), el });
