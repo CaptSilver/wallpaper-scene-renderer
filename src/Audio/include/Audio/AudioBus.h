@@ -1,4 +1,5 @@
 #pragma once
+#include <functional>
 #include <memory>
 
 namespace wallpaper
@@ -49,7 +50,11 @@ public:
     // stand-in) is currently feeding the shared analyzer.  Subscribers
     // use this after Acquire(true) to decide whether to fall back to the
     // SoundManager playback tap.  Returns false when no subscriber has
-    // yet requested system capture, or when capture-init failed.
+    // yet requested system capture, or when capture-init failed.  The
+    // capture opens without holding the bus lock, but an Acquire(true)
+    // arriving during another thread's open waits for it to finish, so the
+    // answer right after Acquire(true) is final.  Other callers may read
+    // false while an open is in flight.
     static bool HasSystemCapture();
 
     // Test-only inspectors.  Implementation detail — never call from
@@ -62,6 +67,18 @@ public:
     // sync point a subsequent TEST_isExpired() can race against an
     // in-flight teardown.
     static void TEST_resetForNextCase();
+    // Under WEK_TEST_AUDIO_NULL_CAPTURE, replaces the capture open: the hook
+    // runs where Init would, outside the bus lock, and its result is the
+    // outcome.  It may block.  Cleared by TEST_resetForNextCase.
+    static void TEST_setCaptureInitHook(std::function<bool()> hook);
+    // Runs with the bus unlocked between the two halves of a teardown, where
+    // an Acquire from another thread can land.  Cleared by
+    // TEST_resetForNextCase.
+    static void TEST_setTeardownGapHook(std::function<void()> hook);
+    // Runs with the bus unlocked after the last subscriber's deleter has
+    // dropped the count and before the teardown takes its first lock.
+    // Cleared by TEST_resetForNextCase.
+    static void TEST_setTeardownEntryHook(std::function<void()> hook);
 };
 
 } // namespace audio

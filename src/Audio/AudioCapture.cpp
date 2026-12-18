@@ -8,6 +8,8 @@
 #include <miniaudio/miniaudio.h>
 
 #ifdef WEK_HAVE_LIBPULSE
+#    include "Audio/PulseContextWait.hpp"
+#    include "Audio/PulseQueryWait.hpp"
 #    include "Audio/PulseSubscribe.hpp"
 #    include <pulse/pulseaudio.h>
 #    include <pulse/thread-mainloop.h>
@@ -248,14 +250,20 @@ struct AudioCapture::Impl {
                     paContext = nullptr;
                     failed    = true;
                 } else {
-                    while (true) {
-                        pa_context_state_t st = pa_context_get_state(paContext);
-                        if (st == PA_CONTEXT_READY) {
-                            paReady = true;
-                            break;
-                        }
-                        if (st == PA_CONTEXT_FAILED || st == PA_CONTEXT_TERMINATED) break;
-                        pa_threaded_mainloop_wait(paLoop);
+                    paReady = WaitForContextReady(
+                        [this] {
+                            return pa_context_get_state(paContext);
+                        },
+                        [this] {
+                            pa_threaded_mainloop_wait(paLoop);
+                        });
+                    if (! paReady) {
+                        // Drop the dead context here: DisconnectPulse only runs
+                        // while paLoop is set, and the cleanup below frees it.
+                        pa_context_set_state_callback(paContext, nullptr, nullptr);
+                        pa_context_unref(paContext);
+                        paContext = nullptr;
+                        failed    = true;
                     }
                     if (paReady) {
                         pa_context_set_subscribe_callback(paContext, paSubscribeCb, this);
@@ -280,14 +288,23 @@ struct AudioCapture::Impl {
     }
 
     bool QueryDefaultSinkBlocking(std::string& out) {
-        if (! paReady) return false;
+        if (! paReady || ! paContext) return false;
         ServerInfoQuery q;
         q.loop = paLoop;
         {
             PALock        lk(paLoop);
             pa_operation* op = pa_context_get_server_info(paContext, paQueryServerInfoCb, &q);
             if (! op) return false;
-            while (! q.done) pa_threaded_mainloop_wait(paLoop);
+            // The context going FAILED cancels the operation without calling the
+            // callback; the state callback wakes us and the op state tells us to leave.
+            WaitForQueryDone(
+                q.done,
+                [op] {
+                    return pa_operation_get_state(op);
+                },
+                [this] {
+                    pa_threaded_mainloop_wait(paLoop);
+                });
             pa_operation_unref(op);
         }
         if (! q.ok) return false;

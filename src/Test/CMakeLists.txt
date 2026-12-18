@@ -131,6 +131,7 @@ add_executable(backend_scene_tests
     test_AudioBus.cpp
     test_BinaryStream.cpp
     test_VFS.cpp
+    test_PulseQueryWait.cpp
     test_WPPkgFs.cpp
     ${SRC_DIR}/WPPkgFs.cpp
     test_SoundStreamSeek.cpp
