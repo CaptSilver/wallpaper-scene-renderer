@@ -2161,6 +2161,13 @@ ParticleEmittOp WPParticleParser::genParticleEmittOp(const wpscene::Emitter& wpe
     // Wrap with periodic emission if configured
     bool hasPeriodic = wpe.maxperiodicduration > 0 || wpe.maxperiodicdelay > 0;
     if (hasPeriodic) {
+        // A phase must have positive length: a range reaching below zero (negative minimum, or
+        // NaN) can draw zero or less, and the phase loop below would then never catch up.
+        auto drawPhase = [](float mn, float mx) -> double {
+            if (! (mx > 0)) return 0.1;
+            const double d = Random::get((double)mn, (double)mx);
+            return d > 0 ? d : 0.1;
+        };
         float minDelay = wpe.minperiodicdelay;
         float maxDelay = wpe.maxperiodicdelay;
         float minDur   = wpe.minperiodicduration;
@@ -2185,8 +2192,8 @@ ParticleEmittOp WPParticleParser::genParticleEmittOp(const wpscene::Emitter& wpe
                                                  double                       timepass) mutable {
             if (! periodicPhaseInited) {
                 // Random initial phase offset so different instances don't fire simultaneously
-                phaseDur = maxDur > 0 ? Random::get((double)minDur, (double)maxDur) : 0.1;
-                timer    = totalCycle > 0 ? Random::get(0.0, totalCycle) : 0.0;
+                phaseDur            = drawPhase(minDur, maxDur);
+                timer               = totalCycle > 0 ? Random::get(0.0, totalCycle) : 0.0;
                 periodicPhaseInited = true;
             }
             bool justActivated = false;
@@ -2195,11 +2202,11 @@ ParticleEmittOp WPParticleParser::genParticleEmittOp(const wpscene::Emitter& wpe
                 timer -= phaseDur;
                 active = ! active;
                 if (active) {
-                    phaseDur      = maxDur > 0 ? Random::get((double)minDur, (double)maxDur) : 0.1;
+                    phaseDur      = drawPhase(minDur, maxDur);
                     emittedCount  = 0;
                     justActivated = true;
                 } else {
-                    phaseDur = maxDelay > 0 ? Random::get((double)minDelay, (double)maxDelay) : 0.1;
+                    phaseDur = drawPhase(minDelay, maxDelay);
                 }
             }
             if (active && (maxPer == 0 || emittedCount < maxPer)) {

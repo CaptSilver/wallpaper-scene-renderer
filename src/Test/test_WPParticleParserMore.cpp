@@ -8,7 +8,12 @@
 
 #include <Eigen/Core>
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <future>
+#include <memory>
+#include <optional>
+#include <thread>
 #include <nlohmann/json.hpp>
 #include <vector>
 
@@ -1082,5 +1087,67 @@ TEST_SUITE("genParticleEmittOp periodic emission") {
 
         CHECK(gated > 0u);
         CHECK(gated < steady * 7 / 10);
+    }
+
+    // The drive runs on a detached thread so a regression shows up as a timeout instead of
+    // hanging the whole suite. Returns the emitted count, or nullopt on timeout.
+    std::optional<size_t> emittedWithin(const wpscene::Emitter& e, std::chrono::seconds limit) {
+        auto done = std::make_shared<std::promise<size_t>>();
+        auto fut  = done->get_future();
+        std::thread([e, done] {
+            done->set_value(emittedOver(e, 20.0, 0.01));
+        }).detach();
+        if (fut.wait_for(limit) != std::future_status::ready) return std::nullopt;
+        return fut.get();
+    }
+
+    TEST_CASE("a negative minimum periodic duration cannot stall the phase loop") {
+        auto e                = steadyEmitter();
+        e.minperiodicduration = -1.0f;
+        e.maxperiodicduration = 0.5f;
+        const auto n          = emittedWithin(e, std::chrono::seconds(10));
+        REQUIRE(n.has_value());
+        CHECK(*n > 0u);
+    }
+
+    TEST_CASE("a negative minimum periodic delay cannot stall the phase loop") {
+        auto e                = steadyEmitter();
+        e.minperiodicduration = e.maxperiodicduration = 0.1f;
+        e.minperiodicdelay                            = -1.0f;
+        e.maxperiodicdelay                            = 0.5f;
+        const auto n                                  = emittedWithin(e, std::chrono::seconds(10));
+        REQUIRE(n.has_value());
+        CHECK(*n > 0u);
+    }
+
+    TEST_CASE("periodic phase lengths follow the authored ranges") {
+        // 0.3 s emitting, 0.1 s quiet: about 75% of steady emission. A fallback of 0.1 s for
+        // every phase would give 50%.
+        const auto steady = emittedOver(steadyEmitter(), 40.0, 0.01);
+        REQUIRE(steady > 1000u);
+
+        auto periodic                = steadyEmitter();
+        periodic.minperiodicduration = periodic.maxperiodicduration = 0.3f;
+        periodic.minperiodicdelay = periodic.maxperiodicdelay = 0.1f;
+        const double ratio = (double)emittedOver(periodic, 40.0, 0.01) / (double)steady;
+
+        CHECK(ratio > 0.65);
+        CHECK(ratio < 0.85);
+    }
+
+    TEST_CASE("a non-positive maximum delay falls back to the short default quiet phase") {
+        // Delay bounds 0.5 / 0 are reversed. Redrawing them would swap the bounds and average a
+        // 0.25 s quiet phase (about 29% of steady emission); the 0.1 s fallback gives 50%.
+        const auto steady = emittedOver(steadyEmitter(), 40.0, 0.01);
+        REQUIRE(steady > 1000u);
+
+        auto periodic                = steadyEmitter();
+        periodic.minperiodicduration = periodic.maxperiodicduration = 0.1f;
+        periodic.minperiodicdelay                                   = 0.5f;
+        periodic.maxperiodicdelay                                   = 0.0f;
+        const double ratio = (double)emittedOver(periodic, 40.0, 0.01) / (double)steady;
+
+        CHECK(ratio > 0.42);
+        CHECK(ratio < 0.58);
     }
 }
