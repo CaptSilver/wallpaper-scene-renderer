@@ -89,7 +89,7 @@ struct FakeRender {
 };
 } // namespace
 
-TEST_SUITE("TextLayerGrowth") {
+TEST_SUITE("TextLayerGrowth" * doctest::skip(! wallpaper::test::font_fixtures_present())) {
     TEST_CASE("text that fits rasters into the current plan without growing") {
         Fixture f;
         auto    out = RasterizeTextLayerGrowing(f.tl, "hello");

@@ -451,6 +451,29 @@ add_test(NAME backend_scene_tests COMMAND backend_scene_tests)
 # BARE, so the env gate in the audio test cases is the load-bearing fix.
 set_tests_properties(backend_scene_tests PROPERTIES TIMEOUT 120)
 
+# The TextLayerGrowth suite draws with the font fixtures that live in the parent
+# repo.  Without them it has to skip and exit 0, not fail on a font load.  The
+# second check runs the same suite with the fixtures present and requires
+# cases to actually pass: doctest exits 0 for skipped cases too, so an inverted
+# or over-broad skip gate would otherwise go unnoticed.
+file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/no_fixtures")
+add_test(NAME backend_scene_text_growth_skips_without_fonts
+         COMMAND backend_scene_tests -ts=TextLayerGrowth)
+set_tests_properties(backend_scene_text_growth_skips_without_fonts PROPERTIES
+    ENVIRONMENT "WEK_TEST_DATA_ROOT=${CMAKE_CURRENT_BINARY_DIR}/no_fixtures"
+    PASS_REGULAR_EXPRESSION "test cases: +0 \\| +0 passed \\| 0 failed"
+    TIMEOUT 60)
+# Parent repo fixtures; the submodule's own tests/fixtures holds only shaders.
+get_filename_component(WEK_PARENT_FIXTURES "${CMAKE_CURRENT_SOURCE_DIR}/../../../../tests/fixtures" ABSOLUTE)
+if(EXISTS "${WEK_PARENT_FIXTURES}/fonts/RobotoMono-Regular.ttf")
+    add_test(NAME backend_scene_text_growth_runs_with_fonts
+             COMMAND backend_scene_tests -ts=TextLayerGrowth)
+    set_tests_properties(backend_scene_text_growth_runs_with_fonts PROPERTIES
+        ENVIRONMENT "WEK_TEST_DATA_ROOT=${WEK_PARENT_FIXTURES}"
+        PASS_REGULAR_EXPRESSION "test cases: +[1-9][0-9]* \\| +[1-9][0-9]* passed \\| 0 failed"
+        TIMEOUT 60)
+endif()
+
 # Expose wp-pkg binary path to tests when BUILD_TOOLS is on.  The wp-pkg pack
 # format suite shells out to the real binary; when the tool isn't built (the
 # default, including CI) the suite skips at runtime instead of hardcoding a
