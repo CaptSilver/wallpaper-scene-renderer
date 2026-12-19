@@ -8,6 +8,8 @@
 #include <Eigen/src/Core/Matrix.h>
 #include <random>
 #include <array>
+#include <cmath>
+#include <limits>
 #include <tuple>
 
 using namespace wallpaper;
@@ -27,19 +29,31 @@ inline std::tuple<u32, bool> FindLastParticle(std::span<const Particle> ps, u32 
 
 inline u32 GetEmitNum(double& timer, float speed) {
     // Rate comes from workshop JSON ("rate"), and instanceoverride.count can flip its
-    // sign on the way in, so it is untrusted.  A negative rate makes emitDur negative:
-    // the `emitDur > timer` early-out can never fire, and `timer -= emitDur` raises the
-    // timer every pass, so the loop below never terminates -- on the render thread, which
-    // then deadlocks the GUI thread at Looper::stop()'s join.  Reject anything that is not
-    // positive; the comparison also swallows NaN.  A rate of exactly 0 already returned 0
-    // here via emitDur == +inf, and still does.
-    if (! (speed > 0.0f)) return 0;
-    double emitDur = 1.0f / speed;
+    // sign on the way in, so it is untrusted; a property script can also feed it
+    // Infinity or NaN.  A negative rate makes emitDur negative, so the `emitDur > timer`
+    // early-out never fires and the drain below would run forever -- on the render
+    // thread, which then deadlocks the GUI thread at Looper::stop()'s join.  An infinite
+    // rate gives emitDur == 0 with the same result.  Reject anything that is not finite
+    // and positive; the comparison also swallows NaN.  A rate of exactly 0 returns 0.
+    if (! (speed > 0.0f) || ! std::isfinite(speed)) return 0;
+    // A non-finite timer would stay non-finite for good (inf + x == inf, NaN + x == NaN),
+    // killing the emitter, so drop it rather than carry it into the next tick.
+    if (! std::isfinite(timer)) {
+        timer = 0;
+        return 0;
+    }
+    double emitDur = 1.0 / (double)speed;
+    if (! (emitDur > 0.0)) return 0;
     if (emitDur > timer) return 0;
-    u32 num = timer / emitDur;
-    while (emitDur <= timer) timer -= emitDur;
+    // Drain with fmod rather than repeated subtraction: above ~2^53 emitDurs the
+    // subtraction no longer changes the timer and never terminates, and below that it
+    // costs one iteration per emitDur.
+    double n = std::floor(timer / emitDur);
+    timer    = std::fmod(timer, emitDur);
     if (timer < 0) timer = 0;
-    return num;
+    // The caller bounds spawns by maxcount, so saturating here only keeps the cast defined.
+    constexpr double kMaxNum = (double)std::numeric_limits<u32>::max();
+    return n >= kMaxNum ? std::numeric_limits<u32>::max() : (u32)n;
 }
 
 inline void Emitt(std::vector<Particle>& particles, u32 num, u32 maxcount, bool sort,
@@ -109,6 +123,10 @@ inline void ApplySign(Eigen::Vector3d& p, int32_t x, int32_t y, int32_t z) noexc
 
 u32 EmitScheduler::Next(const EmitScheduleParams& p, double timepass) {
     u32 emit_num = 0;
+    // A non-finite step would poison the accumulators for good: inf leaves burstTimer at inf
+    // (inf - burstRate == inf, so the batch re-arms every tick) and NaN makes the re-arm
+    // comparison false forever (the emitter dies after its first batch).  Drop the step.
+    if (! std::isfinite(timepass)) timepass = 0;
     if (p.burstRate > 0) {
         if (! burstTimerInited) {
             // Random initial phase so multiple emitters don't fire in sync
@@ -117,6 +135,8 @@ u32 EmitScheduler::Next(const EmitScheduleParams& p, double timepass) {
         }
         // Burst mode: bolt grows at base rate, pauses between bursts
         burstTimer += timepass;
+        // Two huge finite steps can still overflow the sum.
+        if (! std::isfinite(burstTimer)) burstTimer = 0;
         if (burstTimer >= p.burstRate) {
             burstTimer -= p.burstRate;
             timer        = 0;

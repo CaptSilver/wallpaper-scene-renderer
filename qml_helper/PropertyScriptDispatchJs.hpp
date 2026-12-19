@@ -44,6 +44,39 @@ inline constexpr const char* kPropertyScriptDispatchJs =
     "function _scriptValueMoved(nv, ov) {\n"
     "  return Math.fround(nv) !== Math.fround(ov);\n"
     "}\n"
+    // Returned by _callPropertyScript when the script threw; the error is
+    // already recorded and the caller just moves on to the next script.
+    "var _SCRIPT_FAILED = {};\n"
+    // Binds the per-script globals, calls the script and records a throw.
+    //
+    // thisObject rebinds per attachment site.  For Object-attached scripts
+    // it equals thisLayer; for AnimationLayer-attached scripts it resolves
+    // to the specific animation-layer proxy (Lucy puppet init scripts rely
+    // on thisObject.setFrame / frameCount reaching the rig layer, not the
+    // parent image).  `s.obj` is always set when `hasLayer` is true.
+    //
+    // The `var fn = s.fn; fn(arg)` dance is deliberate: calling `s.fn(arg)`
+    // directly would bind `this = s` inside the fn, but the original C++
+    // `updateFn.call({arg})` path bound `this = undefined`.  Extracting
+    // the function into a local first matches that semantics, and avoids
+    // polluting our entry objects if scripts do `this.foo = bar` on the
+    // side.
+    "function _callPropertyScript(i, s, arg) {\n"
+    "  if (s.hasLayer) thisLayer = s.proxy;\n"
+    "  if (s.obj) thisObject = s.obj;\n"
+    "  var fn = s.fn;\n"
+    "  try { return fn(arg); }\n"
+    "  catch (e) {\n"
+    "    _scriptErrors.push(i, String((e && e.message) || e),\n"
+    "      (e && e.lineNumber) || 0, String((e && e.stack) || ''));\n"
+    "    return _SCRIPT_FAILED;\n"
+    "  }\n"
+    "}\n"
+    // A script can return NaN or +-Infinity (`1 / audioLevel` on silence).
+    // None of it may reach the renderer: an infinite particle rate used to
+    // spin the emitter loop forever, and NaN compares unequal to everything,
+    // so it would be re-sent every tick.  A rejected return leaves the
+    // stored value alone, so the last good one stays in effect.
     "function _runAllPropertyScripts() {\n"
     "  var out = _scriptOut;\n"
     "  out.length = 0;\n"
@@ -53,30 +86,11 @@ inline constexpr const char* kPropertyScriptDispatchJs =
     "  var ve = _scriptPartVisEnd;\n"
     "  var xe = _scriptPartVec3End;\n"
     "  var i, s, r;\n"
-    // The `var fn = s.fn; fn(arg)` dance is deliberate: calling `s.fn(arg)`
-    // directly would bind `this = s` inside the fn, but the original C++
-    // `updateFn.call({arg})` path bound `this = undefined`.  Extracting
-    // the function into a local first matches that semantics, and avoids
-    // polluting our entry objects if scripts do `this.foo = bar` on the
-    // side.
-    "  var fn;\n"
     "  for (i = 0; i < ve; i++) {\n"
     "    s = scripts[i];\n"
     "    if (!s.valid) continue;\n"
-    "    if (s.hasLayer) thisLayer = s.proxy;\n"
-    // thisObject rebinds per attachment site.  For Object-attached scripts
-    // it equals thisLayer; for AnimationLayer-attached scripts it resolves
-    // to the specific animation-layer proxy (Lucy puppet init scripts rely
-    // on thisObject.setFrame / frameCount reaching the rig layer, not the
-    // parent image).  `s.obj` is always set when `hasLayer` is true.
-    "    if (s.obj) thisObject = s.obj;\n"
-    "    fn = s.fn;\n"
-    "    try { r = fn(s.cb); }\n"
-    "    catch (e) {\n"
-    "      _scriptErrors.push(i, String((e && e.message) || e),\n"
-    "        (e && e.lineNumber) || 0, String((e && e.stack) || ''));\n"
-    "      continue;\n"
-    "    }\n"
+    "    r = _callPropertyScript(i, s, s.cb);\n"
+    "    if (r === _SCRIPT_FAILED) continue;\n"
     "    if (r === undefined || r === null || typeof r !== 'boolean') continue;\n"
     "    if (r === s.cb) continue;\n"
     "    s.cb = r;\n"
@@ -85,24 +99,13 @@ inline constexpr const char* kPropertyScriptDispatchJs =
     "  for (i = ve; i < xe; i++) {\n"
     "    s = scripts[i];\n"
     "    if (!s.valid) continue;\n"
-    "    if (s.hasLayer) thisLayer = s.proxy;\n"
-    // thisObject rebinds per attachment site.  For Object-attached scripts
-    // it equals thisLayer; for AnimationLayer-attached scripts it resolves
-    // to the specific animation-layer proxy (Lucy puppet init scripts rely
-    // on thisObject.setFrame / frameCount reaching the rig layer, not the
-    // parent image).  `s.obj` is always set when `hasLayer` is true.
-    "    if (s.obj) thisObject = s.obj;\n"
-    "    fn = s.fn;\n"
-    "    try { r = fn(Vec3(s.cx, s.cy, s.cz)); }\n"
-    "    catch (e) {\n"
-    "      _scriptErrors.push(i, String((e && e.message) || e),\n"
-    "        (e && e.lineNumber) || 0, String((e && e.stack) || ''));\n"
-    "      continue;\n"
-    "    }\n"
+    "    r = _callPropertyScript(i, s, Vec3(s.cx, s.cy, s.cz));\n"
+    "    if (r === _SCRIPT_FAILED) continue;\n"
     "    if (r === undefined || r === null) continue;\n"
     // WE semantic: returning a scalar broadcasts to all three components
     // (used by hover-zoom style scripts that do `return value.x + k`).
     "    if (typeof r === 'number') {\n"
+    "      if (!isFinite(r)) continue;\n"
     "      if (!_scriptValueMoved(r, s.cx) && !_scriptValueMoved(r, s.cy) &&\n"
     "          !_scriptValueMoved(r, s.cz)) continue;\n"
     "      s.cx = r; s.cy = r; s.cz = r;\n"
@@ -118,6 +121,9 @@ inline constexpr const char* kPropertyScriptDispatchJs =
     // world origin.
     "    var rx = r.x, ry = (typeof r.y === 'number') ? r.y : 0,\n"
     "        rz = (typeof r.z === 'number') ? r.z : 0;\n"
+    // Reject the whole write if any component is bad: dropping just the bad
+    // one would send a half-updated transform.
+    "    if (!isFinite(rx) || !isFinite(ry) || !isFinite(rz)) continue;\n"
     "    if (!_scriptValueMoved(rx, s.cx) && !_scriptValueMoved(ry, s.cy) &&\n"
     "        !_scriptValueMoved(rz, s.cz)) continue;\n"
     "    s.cx = rx; s.cy = ry; s.cz = rz;\n"
@@ -126,21 +132,10 @@ inline constexpr const char* kPropertyScriptDispatchJs =
     "  for (i = xe; i < N; i++) {\n"
     "    s = scripts[i];\n"
     "    if (!s.valid) continue;\n"
-    "    if (s.hasLayer) thisLayer = s.proxy;\n"
-    // thisObject rebinds per attachment site.  For Object-attached scripts
-    // it equals thisLayer; for AnimationLayer-attached scripts it resolves
-    // to the specific animation-layer proxy (Lucy puppet init scripts rely
-    // on thisObject.setFrame / frameCount reaching the rig layer, not the
-    // parent image).  `s.obj` is always set when `hasLayer` is true.
-    "    if (s.obj) thisObject = s.obj;\n"
-    "    fn = s.fn;\n"
-    "    try { r = fn(s.cf); }\n"
-    "    catch (e) {\n"
-    "      _scriptErrors.push(i, String((e && e.message) || e),\n"
-    "        (e && e.lineNumber) || 0, String((e && e.stack) || ''));\n"
-    "      continue;\n"
-    "    }\n"
+    "    r = _callPropertyScript(i, s, s.cf);\n"
+    "    if (r === _SCRIPT_FAILED) continue;\n"
     "    if (r === undefined || r === null || typeof r !== 'number') continue;\n"
+    "    if (!isFinite(r)) continue;\n"
     "    if (!_scriptValueMoved(r, s.cf)) continue;\n"
     "    s.cf = r;\n"
     "    out.push(i, r, 0, 0);\n"

@@ -463,6 +463,7 @@ TEST_SUITE("ParticleSphereEmitter") {
 // ============================================================================
 
 #include <chrono>
+#include <limits>
 #include <future>
 #include <memory>
 #include <thread>
@@ -529,6 +530,99 @@ TEST_SUITE("ParticleEmitter hostile emit rates") {
         auto [returned, spawned] = emitTick(ParticleBoxEmitterArgs::MakeEmittOp(args), 0.5);
         REQUIRE(returned);
         CHECK(spawned == 1u);
+    }
+
+    TEST_CASE("box emitter: infinite rate emits nothing instead of spinning forever") {
+        auto args                = MakeBox();
+        args.emitSpeed           = std::numeric_limits<float>::infinity();
+        auto [returned, spawned] = emitTick(ParticleBoxEmitterArgs::MakeEmittOp(args), 0.5);
+        REQUIRE(returned);
+        CHECK(spawned == 0u);
+    }
+
+    TEST_CASE("box emitter: infinite elapsed time emits nothing") {
+        auto args                = MakeBox(); // emitSpeed = 2.0 -> emitDur 0.5
+        auto op                  = ParticleBoxEmitterArgs::MakeEmittOp(args);
+        auto [returned, spawned] = emitTick(op, std::numeric_limits<double>::infinity());
+        REQUIRE(returned);
+        CHECK(spawned == 0u);
+    }
+
+    TEST_CASE("box emitter: absurdly large elapsed time returns and fills exactly maxcount") {
+        auto args                = MakeBox();
+        args.emitSpeed           = 1.0f;
+        auto [returned, spawned] = emitTick(ParticleBoxEmitterArgs::MakeEmittOp(args), 1e300);
+        REQUIRE(returned);
+        CHECK(spawned == 100u);
+    }
+
+    TEST_CASE("box emitter: absurdly large rate returns and fills exactly maxcount") {
+        auto args                = MakeBox();
+        args.emitSpeed           = 1e30f;
+        auto [returned, spawned] = emitTick(ParticleBoxEmitterArgs::MakeEmittOp(args), 0.032);
+        REQUIRE(returned);
+        CHECK(spawned == 100u);
+    }
+}
+
+TEST_SUITE("EmitScheduler non-finite input") {
+    TEST_CASE("infinite elapsed time emits nothing and does not latch the emitter dead") {
+        EmitScheduleParams p {
+            .emitSpeed = 2.0f, .one_per_frame = false, .batchSize = 1u, .burstRate = 0.0f
+        };
+        EmitScheduler sched(p);
+        CHECK(sched.Next(p, std::numeric_limits<double>::infinity()) == 0u);
+        CHECK(sched.Next(p, 0.5) == 1u);
+    }
+
+    TEST_CASE("NaN elapsed time emits nothing and does not latch the emitter dead") {
+        EmitScheduleParams p {
+            .emitSpeed = 2.0f, .one_per_frame = false, .batchSize = 1u, .burstRate = 0.0f
+        };
+        EmitScheduler sched(p);
+        CHECK(sched.Next(p, std::numeric_limits<double>::quiet_NaN()) == 0u);
+        CHECK(sched.Next(p, 0.5) == 1u);
+    }
+
+    // The burst phase starts random in [0, burstRate); a rate far above the small ticks keeps
+    // them from re-arming a batch by accident.
+    TEST_CASE("burst mode: infinite elapsed time does not make the batch re-arm every tick") {
+        EmitScheduleParams p {
+            .emitSpeed = 2.0f, .one_per_frame = false, .batchSize = 1u, .burstRate = 1e6f
+        };
+        EmitScheduler sched(p);
+        // Arm the first batch (a fresh scheduler starts exhausted) and use it up.
+        CHECK(sched.Next(p, 1e6) == 1u);
+        CHECK(sched.Next(p, std::numeric_limits<double>::infinity()) == 0u);
+        // Batch is spent: a poisoned timer must not re-arm it early...
+        CHECK(sched.Next(p, 0.5) == 0u);
+        // ...and a real burst interval later it must still re-arm.
+        CHECK(sched.Next(p, 2e6) == 1u);
+    }
+
+    // Two finite steps near DBL_MAX overflow the burst accumulator to infinity; left alone it
+    // would re-arm the spent batch on every later tick.
+    TEST_CASE("burst mode: overflowing the burst accumulator does not re-arm a spent batch") {
+        EmitScheduleParams p {
+            .emitSpeed = 2.0f, .one_per_frame = false, .batchSize = 1u, .burstRate = 1e6f
+        };
+        EmitScheduler sched(p);
+        CHECK(sched.Next(p, 1.5e308) == 1u);
+        CHECK(sched.Next(p, 1.5e308) == 0u);
+    }
+
+    TEST_CASE("burst mode: NaN elapsed time does not stop the batch from re-arming") {
+        EmitScheduleParams p {
+            .emitSpeed = 2.0f, .one_per_frame = false, .batchSize = 1u, .burstRate = 1e6f
+        };
+        EmitScheduler sched(p);
+        // Arm the first batch (a fresh scheduler starts exhausted) and use it up.
+        CHECK(sched.Next(p, 1e6) == 1u);
+        CHECK(sched.Next(p, std::numeric_limits<double>::quiet_NaN()) == 0u);
+        // Batch is spent: a poisoned timer must not re-arm it early...
+        CHECK(sched.Next(p, 0.5) == 0u);
+        // ...and a real burst interval later it must still re-arm.
+        CHECK(sched.Next(p, 2e6) == 1u);
     }
 }
 

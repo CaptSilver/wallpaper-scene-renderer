@@ -9493,6 +9493,154 @@ static QJSValue pushVec3Script(QJSEngine& engine, const char* fnBody, double cx 
 }
 } // namespace
 
+namespace
+{
+// Pushes one script of the given partition (0 visible, 1 vec3, 2 alpha) at
+// index 0 and sets the partition bounds to match.  `obj` and `hasLayer` are
+// wired so the per-script global rebinding is observable.
+static QJSValue pushKindScript(QJSEngine& engine, int kind, const char* fnBody, double cx = 0,
+                               double cf = 0, bool withLayer = false, int idx = 0) {
+    QJSValue entry = engine.newObject();
+    entry.setProperty("kind", kind);
+    entry.setProperty("fn", engine.evaluate(QString("(function(v) { %1 })").arg(fnBody)));
+    if (withLayer) {
+        entry.setProperty("proxy", engine.evaluate("({ tag: 'proxy' })"));
+        entry.setProperty("obj", engine.evaluate("({ tag: 'obj' })"));
+    } else {
+        entry.setProperty("proxy", QJSValue(QJSValue::NullValue));
+    }
+    entry.setProperty("hasLayer", withLayer);
+    entry.setProperty("valid", true);
+    entry.setProperty("cb", false);
+    entry.setProperty("cf", cf);
+    entry.setProperty("cx", cx);
+    entry.setProperty("cy", cx);
+    entry.setProperty("cz", cx);
+    engine.globalObject().property("_allPropertyScripts").setProperty((quint32)idx, entry);
+    engine.globalObject().setProperty("_scriptPartVisEnd", kind == 0 ? idx + 1 : 0);
+    engine.globalObject().setProperty("_scriptPartVec3End", kind <= 1 ? idx + 1 : 0);
+    return entry;
+}
+} // namespace
+
+TEST_SUITE("PropertyScriptDispatch — shared per-script call") {
+    TEST_CASE("binding and error recording live in one place") {
+        const std::string js    = wek::qml_helper::kPropertyScriptDispatchJs;
+        auto              count = [&](const std::string& needle) {
+            size_t n = 0;
+            for (size_t p = js.find(needle); p != std::string::npos; p = js.find(needle, p + 1))
+                ++n;
+            return n;
+        };
+        CHECK(count("_scriptErrors.push") == 1);
+        CHECK(count("thisObject = s.obj") == 1);
+    }
+
+    TEST_CASE("a throwing script records a 4-tuple and the next script still runs") {
+        for (int kind = 0; kind <= 2; ++kind) {
+            CAPTURE(kind);
+            QJSEngine engine;
+            setupDispatchEngine(engine);
+            pushKindScript(engine, kind, "throw new Error('boom');");
+            const char* ok = kind == 0 ? "return true;" : kind == 1 ? "return 5;" : "return 0.5;";
+            pushKindScript(engine, kind, ok, 0, 0, false, 1);
+            engine.evaluate("_runAllPropertyScripts();");
+            // The valid script after the thrower still ran and reached the output.
+            CHECK(engine.evaluate("_scriptOut.length").toInt() == 4);
+            CHECK(engine.evaluate("_scriptOut[0]").toInt() == 1);
+            CHECK(engine.evaluate("_scriptErrors.length").toInt() == 4);
+            CHECK(engine.evaluate("_scriptErrors[0]").toInt() == 0);
+            CHECK(engine.evaluate("_scriptErrors[1]").toString() == "boom");
+            CHECK(engine.evaluate("typeof _scriptErrors[2]").toString() == "number");
+            CHECK(engine.evaluate("typeof _scriptErrors[3]").toString() == "string");
+        }
+    }
+
+    TEST_CASE("every kind rebinds thisLayer and thisObject for its script") {
+        for (int kind = 0; kind <= 2; ++kind) {
+            CAPTURE(kind);
+            QJSEngine engine;
+            setupDispatchEngine(engine);
+            engine.evaluate("var thisObject = null, _seen = null;");
+            pushKindScript(engine,
+                           kind,
+                           "_seen = [thisLayer.tag, thisObject.tag].join(','); return v;",
+                           0,
+                           0,
+                           /*withLayer=*/true);
+            engine.evaluate("_runAllPropertyScripts();");
+            CHECK(engine.evaluate("_seen").toString() == "proxy,obj");
+        }
+    }
+
+    TEST_CASE("the script is called detached so it cannot write onto its entry") {
+        for (int kind = 0; kind <= 2; ++kind) {
+            CAPTURE(kind);
+            QJSEngine engine;
+            setupDispatchEngine(engine);
+            QJSValue entry = pushKindScript(engine, kind, "this.polluted = 1; return v;");
+            engine.evaluate("_runAllPropertyScripts();");
+            CHECK(entry.property("polluted").isUndefined());
+        }
+    }
+}
+
+TEST_SUITE("PropertyScriptDispatch — non-finite returns") {
+    TEST_CASE("vec3 scalar Infinity and NaN are rejected and the stored value stays") {
+        for (const char* body : { "return Infinity;", "return -Infinity;", "return NaN;" }) {
+            CAPTURE(body);
+            QJSEngine engine;
+            setupDispatchEngine(engine);
+            QJSValue entry = pushKindScript(engine, 1, body, 0.5);
+            QJSValue out   = engine.evaluate("_runAllPropertyScripts()");
+            CHECK(out.property("length").toInt() == 0);
+            CHECK(entry.property("cx").toNumber() == doctest::Approx(0.5));
+            CHECK(entry.property("cy").toNumber() == doctest::Approx(0.5));
+            CHECK(entry.property("cz").toNumber() == doctest::Approx(0.5));
+        }
+    }
+
+    TEST_CASE("vec3 object with one non-finite component is rejected whole") {
+        for (const char* body : { "return { x: 1, y: Infinity, z: 1 };",
+                                  "return { x: NaN, y: 1, z: 1 };",
+                                  "return { x: 1, y: 1, z: -Infinity };" }) {
+            CAPTURE(body);
+            QJSEngine engine;
+            setupDispatchEngine(engine);
+            QJSValue entry = pushKindScript(engine, 1, body, 0.5);
+            QJSValue out   = engine.evaluate("_runAllPropertyScripts()");
+            CHECK(out.property("length").toInt() == 0);
+            CHECK(entry.property("cx").toNumber() == doctest::Approx(0.5));
+            CHECK(entry.property("cy").toNumber() == doctest::Approx(0.5));
+            CHECK(entry.property("cz").toNumber() == doctest::Approx(0.5));
+        }
+    }
+
+    TEST_CASE("alpha and particle-rate Infinity and NaN are rejected and cf stays") {
+        for (const char* body : { "return Infinity;", "return -Infinity;", "return NaN;" }) {
+            CAPTURE(body);
+            QJSEngine engine;
+            setupDispatchEngine(engine);
+            QJSValue entry = pushKindScript(engine, 2, body, 0, 0.25);
+            QJSValue out   = engine.evaluate("_runAllPropertyScripts()");
+            CHECK(out.property("length").toInt() == 0);
+            CHECK(entry.property("cf").toNumber() == doctest::Approx(0.25));
+        }
+    }
+
+    TEST_CASE("a finite value after a rejected one is still delivered") {
+        QJSEngine engine;
+        setupDispatchEngine(engine);
+        pushKindScript(engine, 2, "return _next;", 0, 0.25);
+        engine.evaluate("var _next = Infinity;");
+        CHECK(engine.evaluate("_runAllPropertyScripts()").property("length").toInt() == 0);
+        engine.evaluate("_next = 0.75;");
+        QJSValue out = engine.evaluate("_runAllPropertyScripts()");
+        CHECK(out.property("length").toInt() == 4);
+        CHECK(out.property(1).toNumber() == doctest::Approx(0.75));
+    }
+}
+
 TEST_SUITE("PropertyScriptDispatch — Vec3 scalar broadcast") {
     TEST_CASE("scalar return broadcasts to x,y,z") {
         QJSEngine engine;
