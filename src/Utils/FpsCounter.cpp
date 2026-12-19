@@ -99,8 +99,13 @@ FpsCounter::HistogramSnapshot FpsCounter::CollectHistogram() {
     // bucket's upper edge (kBucketEdgesMs), i.e. "no more than N ms for this
     // fraction of frames" — the catch-all bucket 15 has no edge, so it
     // reports the tracked exact max instead.
-    u32 p95Target = (u32)((double)total * 0.95);
-    u32 p99Target = (u32)((double)total * 0.99);
+    //
+    // Targets are nearest-rank (ceil, at least 1), in integer math so float
+    // rounding can't bump a ceil by one. A floored target lets a 1-sample
+    // window match empty bucket 0 and drops the slowest frame from p99
+    // whenever the window holds fewer than 100 samples.
+    u32 p95Target = std::max<u32>(1, (u32)(((u64)total * 95 + 99) / 100));
+    u32 p99Target = std::max<u32>(1, (u32)(((u64)total * 99 + 99) / 100));
     u32 acc       = 0;
     for (u32 i = 0; i < 16; ++i) {
         acc += snap.buckets[i];

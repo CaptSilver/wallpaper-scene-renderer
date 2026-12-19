@@ -87,6 +87,39 @@ TEST_SUITE("FpsCounter") {
         ::unsetenv("WEKDE_DEBUG_FRAMETIME");
     }
 
+    TEST_CASE("a single-sample window reports that frame's bucket, not bucket 0") {
+        // One 30 ms frame: nearest-rank targets are both 1, so the walk must
+        // skip the empty 0-2 ms bucket and land on the 30 ms bucket.
+        ::setenv("WEKDE_DEBUG_FRAMETIME", "1", 1);
+        FpsCounter c;
+        c.RegisterFrame(); // consumes the construction-time discard
+        std::this_thread::sleep_for(30ms);
+        c.RegisterFrame();
+        auto snap = c.CollectHistogram();
+        CHECK(snap.sampleCount == 1u);
+        CHECK(snap.p95_ms >= 30u);
+        CHECK(snap.p99_ms >= 30u);
+        ::unsetenv("WEKDE_DEBUG_FRAMETIME");
+    }
+
+    TEST_CASE("p99 of a sparse window includes the slowest frame") {
+        // 10 samples: rank ceil(10 * 0.99) = 10, so the one 100 ms hitch is
+        // the p99 sample. A floored target of 9 would stop at the fast bucket.
+        ::setenv("WEKDE_DEBUG_FRAMETIME", "1", 1);
+        FpsCounter c;
+        c.RegisterFrame(); // consumes the construction-time discard
+        for (int i = 0; i < 9; ++i) {
+            std::this_thread::sleep_for(1ms);
+            c.RegisterFrame();
+        }
+        std::this_thread::sleep_for(100ms);
+        c.RegisterFrame();
+        auto snap = c.CollectHistogram();
+        CHECK(snap.sampleCount == 10u);
+        CHECK(snap.p99_ms >= 100u);
+        ::unsetenv("WEKDE_DEBUG_FRAMETIME");
+    }
+
     TEST_CASE("widened buckets report p95/p99 above the old 30 ms cap for 54 ms frames") {
         // Old scheme: bucket = min(ms/2, 15), reported as bucket*2 -> max 30ms.
         // A 54ms frame and a 2000ms frame were indistinguishable under that
