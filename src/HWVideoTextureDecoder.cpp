@@ -354,7 +354,16 @@ bool HWVideoTextureDecoder::open(const std::string& path, std::string* outError)
     // decoder: VA-API, or nvdec where the node belongs to the NVIDIA driver.
     mpv_set_property_string(m_mpv, "hwdec", hwDecodeHwdecFor(m_nodeDriver));
 
-    loadFile(path);
+    if (! loadFile(path)) {
+        if (outError) *outError = "HWVideoTextureDecoder: " + failureMessage();
+        mpv_render_context_free(m_renderCtx);
+        m_renderCtx = nullptr;
+        mpv_terminate_destroy(m_mpv);
+        m_mpv = nullptr;
+        cleanupGL();
+        cleanupEGL();
+        return false;
+    }
 
     LOG_INFO("HWVideoTextureDecoder(GL): opened '%s' (%dx%d)", path.c_str(), m_width, m_height);
     return true;

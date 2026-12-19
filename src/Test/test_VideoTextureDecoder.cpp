@@ -1,6 +1,9 @@
 #include <doctest.h>
 
 #include "VideoTextureDecoder.hpp"
+#include "Utils/Logging.h"
+
+#include <mpv/client.h>
 
 #include <atomic>
 #include <cstdint>
@@ -31,8 +34,13 @@ public:
 
     // Expose protected lifecycle hooks for assertions.
     using VideoTextureDecoder::fillAlpha;
+    using VideoTextureDecoder::initMpv;
+    using VideoTextureDecoder::loadFile;
+    using VideoTextureDecoder::processMpvEvent;
     using VideoTextureDecoder::publishFrame;
 
+    mpv_handle* mpvHandle() const { return m_mpv; }
+    void        adoptUninitializedMpv() { m_mpv = mpv_create(); }
     int  decodeIdx() const { return m_decodeIdx.load(); }
     int  readyIdx() const { return m_readyIdx.load(); }
     int  readIdx() const { return m_readIdx.load(); }
@@ -380,25 +388,253 @@ TEST_SUITE("VideoTextureDecoder::fillAlpha") {
 // "skip remaining assertions", not "test failure".
 // ──────────────────────────────────────────────────────────────────────────────
 
-TEST_SUITE("VideoTextureDecoder::open (gated on WEKDE_HAS_VIDEO)") {
-    TEST_CASE("open(nonexistent path) leaves opened/playing in a tolerated state") {
-        // libmpv accepts an unresolvable URL into the playlist asynchronously
-        // and only emits an MPV_EVENT_END_FILE.  loadFile() therefore returns
-        // true and sets m_opened/m_playing unconditionally — by design, since
-        // open() is fire-and-forget.  Document the contract here.
-        const char* gate = std::getenv("WEKDE_HAS_VIDEO");
-        if (! gate || gate[0] == '\0') {
-            MESSAGE("skipped: set WEKDE_HAS_VIDEO=1 with libmpv-capable runtime");
-            return;
+TEST_SUITE("videoEndFileFailure") {
+    TEST_CASE("an error end-of-file is a failure carrying mpv's description") {
+        std::string msg;
+        CHECK(videoEndFileFailure(MPV_END_FILE_REASON_ERROR, MPV_ERROR_LOADING_FAILED, &msg));
+        CHECK(msg == mpv_error_string(MPV_ERROR_LOADING_FAILED));
+        CHECK_FALSE(msg.empty());
+    }
+
+    TEST_CASE("a failure without an output string is still reported") {
+        CHECK(videoEndFileFailure(MPV_END_FILE_REASON_ERROR, MPV_ERROR_UNKNOWN_FORMAT, nullptr));
+    }
+
+    TEST_CASE("normal endings are not failures and leave the message alone") {
+        for (int reason : { MPV_END_FILE_REASON_EOF,
+                            MPV_END_FILE_REASON_STOP,
+                            MPV_END_FILE_REASON_QUIT,
+                            MPV_END_FILE_REASON_REDIRECT }) {
+            std::string msg = "untouched";
+            CHECK_FALSE(videoEndFileFailure(reason, 0, &msg));
+            CHECK(msg == "untouched");
         }
+    }
+}
+
+TEST_SUITE("mpv event handling") {
+    TEST_CASE("loadfile return codes: only negative is a rejection") {
+        std::string msg;
+        CHECK(videoCommandFailure(MPV_ERROR_INVALID_PARAMETER, &msg));
+        CHECK(msg == mpv_error_string(MPV_ERROR_INVALID_PARAMETER));
+        CHECK(videoCommandFailure(-1, nullptr));
+        msg = "untouched";
+        CHECK_FALSE(videoCommandFailure(0, &msg));
+        CHECK_FALSE(videoCommandFailure(1, &msg));
+        CHECK(msg == "untouched");
+    }
+
+    TEST_CASE("only error and fatal mpv log levels count as errors") {
+        CHECK(videoLogIsError(MPV_LOG_LEVEL_FATAL));
+        CHECK(videoLogIsError(MPV_LOG_LEVEL_ERROR));
+        CHECK_FALSE(videoLogIsError(MPV_LOG_LEVEL_WARN));
+        CHECK_FALSE(videoLogIsError(MPV_LOG_LEVEL_INFO));
+        CHECK_FALSE(videoLogIsError(MPV_LOG_LEVEL_DEBUG));
+        CHECK_FALSE(videoLogIsError(MPV_LOG_LEVEL_NONE));
+    }
+
+    TEST_CASE("log line trimming strips trailing CR and LF only") {
+        CHECK(videoTrimLineEnd("boom\n") == "boom");
+        CHECK(videoTrimLineEnd("boom\r\n") == "boom");
+        CHECK(videoTrimLineEnd("boom\n\r") == "boom");
+        CHECK(videoTrimLineEnd("a\nb") == "a\nb");
+        CHECK(videoTrimLineEnd("a\rb") == "a\rb");
+        CHECK(videoTrimLineEnd("\r\n").empty());
+        CHECK(videoTrimLineEnd("").empty());
+    }
+
+    TEST_CASE("the empty event ends a drain and records nothing") {
+        TestableDecoder d(8, 8);
+        mpv_event       ev {};
+        ev.event_id = MPV_EVENT_NONE;
+        CHECK_FALSE(d.processMpvEvent(ev));
+        CHECK_FALSE(d.hasFailed());
+    }
+
+    // Level-aware log capture: the routing of error vs info lines is the
+    // user-visible part of the decoder's diagnostics.
+    struct VideoLogCapture {
+        struct Line {
+            int         level;
+            std::string text;
+        };
+        VideoLogCapture() {
+            lines().clear();
+            wallpaper_log_test::setSink(&append);
+        }
+        ~VideoLogCapture() { wallpaper_log_test::setSink(nullptr); }
+        VideoLogCapture(const VideoLogCapture&)            = delete;
+        VideoLogCapture& operator=(const VideoLogCapture&) = delete;
+
+        static std::vector<Line>& lines() {
+            static std::vector<Line> v;
+            return v;
+        }
+        static void append(int level, const char* msg) { lines().push_back({ level, msg }); }
+        static int  count(int level, const char* needle) {
+            int n = 0;
+            for (const auto& l : lines())
+                if (l.level == level && l.text.find(needle) != std::string::npos) ++n;
+            return n;
+        }
+    };
+
+    TEST_CASE("an error END_FILE records the failure once and keeps the first message") {
+        VideoLogCapture    log;
+        TestableDecoder    d(8, 8);
+        mpv_event_end_file first {};
+        first.reason = MPV_END_FILE_REASON_ERROR;
+        first.error  = MPV_ERROR_LOADING_FAILED;
+        mpv_event ev {};
+        ev.event_id = MPV_EVENT_END_FILE;
+        ev.data     = &first;
+        CHECK(d.processMpvEvent(ev));
+        CHECK(d.hasFailed());
+        const std::string msg = d.failureMessage();
+        CHECK(msg.find(mpv_error_string(MPV_ERROR_LOADING_FAILED)) != std::string::npos);
+
+        mpv_event_end_file second {};
+        second.reason = MPV_END_FILE_REASON_ERROR;
+        second.error  = MPV_ERROR_UNKNOWN_FORMAT;
+        ev.data       = &second;
+        CHECK(d.processMpvEvent(ev));
+        CHECK(d.failureMessage() == msg);
+        CHECK(VideoLogCapture::count(LOGLEVEL_ERROR, "could not play video") == 1);
+    }
+
+    TEST_CASE("an end-of-file that is not an error leaves the decoder healthy") {
+        TestableDecoder    d(8, 8);
+        mpv_event_end_file eof {};
+        eof.reason = MPV_END_FILE_REASON_EOF;
+        mpv_event ev {};
+        ev.event_id = MPV_EVENT_END_FILE;
+        ev.data     = &eof;
+        CHECK(d.processMpvEvent(ev));
+        CHECK_FALSE(d.hasFailed());
+    }
+
+    TEST_CASE("an mpv error message is logged at error level without its line ending") {
+        VideoLogCapture       log;
+        TestableDecoder       d(8, 8);
+        mpv_event_log_message lm {};
+        lm.prefix    = "ffmpeg";
+        lm.level     = "error";
+        lm.text      = "bad stream\n";
+        lm.log_level = MPV_LOG_LEVEL_ERROR;
+        mpv_event ev {};
+        ev.event_id = MPV_EVENT_LOG_MESSAGE;
+        ev.data     = &lm;
+        CHECK(d.processMpvEvent(ev));
+        CHECK_FALSE(d.hasFailed());
+        REQUIRE(VideoLogCapture::lines().size() >= 1);
+        CHECK(VideoLogCapture::count(LOGLEVEL_ERROR, "bad stream") == 1);
+        for (const auto& l : VideoLogCapture::lines())
+            if (l.text.find("bad stream") != std::string::npos) CHECK(l.text.back() != '\n');
+    }
+
+    TEST_CASE("an mpv warning message is logged at info level, not error") {
+        struct InfoGuard {
+            bool prev = wallpaper::LogInfoEnabled();
+            InfoGuard() { wallpaper::SetLogInfoEnabled(true); }
+            ~InfoGuard() { wallpaper::SetLogInfoEnabled(prev); }
+        } infoGuard;
+        VideoLogCapture       log;
+        TestableDecoder       d(8, 8);
+        mpv_event_log_message lm {};
+        lm.prefix    = "ffmpeg";
+        lm.level     = "warn";
+        lm.text      = "odd stream\n";
+        lm.log_level = MPV_LOG_LEVEL_WARN;
+        mpv_event ev {};
+        ev.event_id = MPV_EVENT_LOG_MESSAGE;
+        ev.data     = &lm;
+        CHECK(d.processMpvEvent(ev));
+        CHECK_FALSE(d.hasFailed());
+        for (const auto& l : VideoLogCapture::lines()) CHECK(l.level != LOGLEVEL_ERROR);
+        CHECK(VideoLogCapture::count(LOGLEVEL_INFO, "odd stream") == 1);
+        for (const auto& l : VideoLogCapture::lines())
+            if (l.text.find("odd stream") != std::string::npos) CHECK(l.text.back() != '\n');
+    }
+
+    TEST_CASE("events with null data are consumed without failing or crashing") {
+        TestableDecoder d(8, 8);
+        mpv_event       ev {};
+        ev.event_id = MPV_EVENT_LOG_MESSAGE;
+        ev.data     = nullptr;
+        CHECK(d.processMpvEvent(ev));
+        ev.event_id = MPV_EVENT_END_FILE;
+        CHECK(d.processMpvEvent(ev));
+        CHECK_FALSE(d.hasFailed());
+
+        mpv_event_log_message lm {}; // text left null
+        ev.event_id = MPV_EVENT_LOG_MESSAGE;
+        ev.data     = &lm;
+        CHECK(d.processMpvEvent(ev));
+        CHECK_FALSE(d.hasFailed());
+    }
+
+    // These drive a real mpv handle but no render context, so they need no GPU,
+    // display or media file: mpv fails a nonexistent path before it opens a VO.
+    TEST_CASE("a nonexistent file fails through hasNewFrame and logs mpv's messages") {
+        VideoLogCapture log;
+        TestableDecoder d(8, 8);
+        std::string     err;
+        REQUIRE(d.initMpv(&err));
+        REQUIRE(d.loadFile("/this/path/does/not/exist.mp4"));
+
+        // Loading is asynchronous: poll the drain under a bounded wait.
+        for (int i = 0; i < 200 && ! d.hasFailed(); ++i) {
+            d.hasNewFrame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        }
+        CHECK(d.hasFailed());
+        CHECK(VideoLogCapture::count(LOGLEVEL_ERROR, "could not play video") == 1);
+
+        // mpv logs the open failure itself; seeing a line proves the warn-level
+        // subscription is active and the drain forwards the lines.
+        bool sawMpvLine = false;
+        for (const auto& l : VideoLogCapture::lines())
+            if (l.text.find("mpv [") != std::string::npos) sawMpvLine = true;
+        CHECK(sawMpvLine);
+    }
+
+    TEST_CASE("loadFile reports a rejected command with its reason") {
+        VideoLogCapture log;
+        TestableDecoder d(8, 8);
+        // A created-but-uninitialized handle rejects commands.
+        d.adoptUninitializedMpv();
+        REQUIRE(d.mpvHandle() != nullptr);
+        CHECK_FALSE(d.loadFile("/this/path/does/not/exist.mp4"));
+        CHECK(d.hasFailed());
+        CHECK(d.failureMessage().find("loadfile failed:") != std::string::npos);
+        CHECK_FALSE(d.isPlaying());
+    }
+}
+
+TEST_SUITE("VideoTextureDecoder::open") {
+    // The software render context needs no GPU or display, so this runs in
+    // the default suite and covers open()'s loadFile() result handling.
+    TEST_CASE("open(nonexistent path) succeeds, then reports the failure through hasFailed") {
+        // libmpv accepts an unresolvable URL into the playlist asynchronously
+        // and only emits an MPV_EVENT_END_FILE, so open() succeeds and the
+        // failure must surface through hasFailed() once hasNewFrame() has
+        // drained the event queue.
         VideoTextureDecoder d(64, 64);
         const bool          ok = d.open("/this/path/does/not/exist.mp4");
-        CHECK(ok == true); // open() only fails on mpv_create/initialize/render_ctx
+        CHECK(ok == true); // the load error arrives later as END_FILE, not from open()
         CHECK(d.isPlaying() == true);
+        for (int i = 0; i < 100 && ! d.hasFailed(); ++i) {
+            d.hasNewFrame();
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+        CHECK(d.hasFailed());
+        CHECK_FALSE(d.failureMessage().empty());
         // Time queries are 0 until mpv reports any progress.
         CHECK(d.getCurrentTimeSec() >= 0.0);
     }
+}
 
+TEST_SUITE("VideoTextureDecoder::open (gated on WEKDE_HAS_VIDEO)") {
     TEST_CASE("open() with a real file: play→pause toggles m_playing") {
         const char* gate = std::getenv("WEKDE_HAS_VIDEO");
         const char* file = std::getenv("WEKDE_VIDEO_FIXTURE");

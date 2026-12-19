@@ -19,6 +19,27 @@ void setError(std::string* outError, const char* msg) {
 }
 } // namespace
 
+bool videoEndFileFailure(int reason, int error, std::string* outMsg) {
+    if (reason != MPV_END_FILE_REASON_ERROR) return false;
+    if (outMsg) *outMsg = mpv_error_string(error);
+    return true;
+}
+
+bool videoCommandFailure(int rc, std::string* outMsg) {
+    if (rc >= 0) return false;
+    if (outMsg) *outMsg = mpv_error_string(rc);
+    return true;
+}
+
+bool videoLogIsError(int mpvLogLevel) {
+    return mpvLogLevel > 0 && mpvLogLevel <= MPV_LOG_LEVEL_ERROR;
+}
+
+std::string videoTrimLineEnd(std::string text) {
+    while (! text.empty() && (text.back() == '\n' || text.back() == '\r')) text.pop_back();
+    return text;
+}
+
 VideoTextureDecoder::VideoTextureDecoder(int width, int height)
     : m_width(width), m_height(height), m_stride(width * 4) {
     for (int i = 0; i < NUM_BUFFERS; i++) {
@@ -63,12 +84,20 @@ bool VideoTextureDecoder::initMpv(std::string* outError) {
         m_mpv = nullptr;
         return false;
     }
+    // terminal=no silences mpv's own output, so ask for its warnings through
+    // the event queue instead; drainMpvEvents() logs them.
+    mpv_request_log_messages(m_mpv, "warn");
     return true;
 }
 
 bool VideoTextureDecoder::loadFile(const std::string& path) {
     const char* cmd[] = { "loadfile", path.c_str(), nullptr };
-    mpv_command(m_mpv, cmd);
+    const int   rc    = mpv_command(m_mpv, cmd);
+    std::string why;
+    if (videoCommandFailure(rc, &why)) {
+        recordFailure("loadfile failed: " + why);
+        return false;
+    }
     m_opened.store(true);
     m_playing.store(true);
     return true;
@@ -90,7 +119,14 @@ bool VideoTextureDecoder::open(const std::string& path, std::string* outError) {
     }
 
     mpv_render_context_set_update_callback(m_renderCtx, onMpvRenderUpdate, this);
-    loadFile(path);
+    if (! loadFile(path)) {
+        if (outError) *outError = "VideoTextureDecoder: " + failureMessage();
+        mpv_render_context_free(m_renderCtx);
+        m_renderCtx = nullptr;
+        mpv_terminate_destroy(m_mpv);
+        m_mpv = nullptr;
+        return false;
+    }
 
     LOG_INFO("VideoTextureDecoder(SW): opened '%s' (%dx%d)", path.c_str(), m_width, m_height);
     return true;
@@ -192,7 +228,52 @@ void VideoTextureDecoder::renderFrame() {
     }
 }
 
+std::string VideoTextureDecoder::failureMessage() const {
+    std::lock_guard<std::mutex> lock(m_failureMutex);
+    return m_failureMessage;
+}
+
+void VideoTextureDecoder::recordFailure(const std::string& msg) {
+    {
+        std::lock_guard<std::mutex> lock(m_failureMutex);
+        m_failureMessage = msg;
+    }
+    m_failed.store(true);
+    LOG_ERROR("VideoTextureDecoder: %s", msg.c_str());
+}
+
+bool VideoTextureDecoder::processMpvEvent(const mpv_event& ev) {
+    if (ev.event_id == MPV_EVENT_NONE) return false;
+    if (ev.event_id == MPV_EVENT_LOG_MESSAGE) {
+        auto* msg = static_cast<mpv_event_log_message*>(ev.data);
+        if (msg && msg->text) {
+            const std::string text = videoTrimLineEnd(msg->text);
+            const char*       lvl  = msg->level ? msg->level : "";
+            const char*       pfx  = msg->prefix ? msg->prefix : "";
+            if (videoLogIsError(msg->log_level))
+                LOG_ERROR("mpv [%s] %s: %s", lvl, pfx, text.c_str());
+            else
+                LOG_INFO("mpv [%s] %s: %s", lvl, pfx, text.c_str());
+        }
+    } else if (ev.event_id == MPV_EVENT_END_FILE) {
+        auto*       end = static_cast<mpv_event_end_file*>(ev.data);
+        std::string why;
+        if (end && videoEndFileFailure(end->reason, end->error, &why) && ! m_failed.load())
+            recordFailure("could not play video: " + why);
+    }
+    return true;
+}
+
+void VideoTextureDecoder::drainMpvEvents() {
+    if (! m_mpv) return;
+    for (;;) {
+        mpv_event* ev = mpv_wait_event(m_mpv, 0);
+        if (! ev || ! processMpvEvent(*ev)) return;
+    }
+}
+
 bool VideoTextureDecoder::hasNewFrame() {
+    drainMpvEvents();
     if (m_needsRender.load()) renderFrame();
     return m_frameNum.load() > m_lastReadFrame;
 }

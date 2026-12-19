@@ -7,6 +7,7 @@
 #include <string>
 
 struct mpv_handle;
+struct mpv_event;
 struct mpv_render_context;
 
 namespace wallpaper
@@ -48,6 +49,12 @@ public:
     const uint8_t* acquireFrame();
     void           releaseFrame();
 
+    /// True once mpv has reported that the file could not be loaded or
+    /// decoded.  Set from the mpv event queue, which hasNewFrame() drains, so
+    /// it only turns true while the owner keeps polling.
+    bool        hasFailed() const { return m_failed.load(); }
+    std::string failureMessage() const;
+
     int width() const { return m_width; }
     int height() const { return m_height; }
 
@@ -76,6 +83,18 @@ protected:
     std::atomic<bool> m_needsRender { false };
     std::mutex        m_renderMutex;
 
+    std::atomic<bool>  m_failed { false };
+    mutable std::mutex m_failureMutex;
+    std::string        m_failureMessage;
+
+    /// Reads every queued mpv event without blocking.  Single consumer: only
+    /// the thread that calls hasNewFrame() may reach it.
+    void drainMpvEvents();
+    /// Handles one mpv event.  Returns false for the empty event that ends a
+    /// drain, true otherwise.
+    bool processMpvEvent(const mpv_event& ev);
+    void recordFailure(const std::string& msg);
+
     /// Publish a newly decoded frame (called after writing to m_buffers[m_decodeIdx])
     void publishFrame();
     /// Set alpha channel to 255 for the given buffer
@@ -88,6 +107,24 @@ protected:
     /// Load video file into an already-initialized mpv instance.
     bool loadFile(const std::string& path);
 };
+
+/// Decides whether an mpv end-of-file event means the file failed to load or
+/// decode.  `reason` and `error` are the mpv_event_end_file fields.  On a
+/// failure, writes mpv's own description of `error` to `*outMsg` (when
+/// non-null) and returns true; EOF, stop, quit and redirect return false.
+bool videoEndFileFailure(int reason, int error, std::string* outMsg);
+
+/// True when an mpv_command return code means the command was rejected
+/// (negative).  On a rejection, writes mpv's description of `rc` to `*outMsg`
+/// when non-null.
+bool videoCommandFailure(int rc, std::string* outMsg);
+
+/// True for mpv log levels worth an error line (error and fatal); warnings
+/// and below go to the info log.
+bool videoLogIsError(int mpvLogLevel);
+
+/// Strips trailing CR and LF from an mpv log line, which ends in a newline.
+std::string videoTrimLineEnd(std::string text);
 
 /// Plays or pauses `decoder` for this frame and returns whether to read its
 /// frames.  A video plays only while the wallpaper runs and one of its layers
