@@ -60,6 +60,8 @@ public:
     VkBuffer gpuBuf() const;
 
 private:
+    friend struct StagingBufferTestAccess;
+
     struct VirtualBlock {
         VmaVirtualBlock handle {};
         bool            enabled { false };

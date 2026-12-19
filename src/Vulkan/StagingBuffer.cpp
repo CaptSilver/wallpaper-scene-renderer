@@ -23,7 +23,9 @@ StagingBuffer::StagingBuffer(const Device& d, VkDeviceSize size, VkBufferUsageFl
       m_slot_count(slot_count == 0 ? 1 : slot_count),
       m_stage_raws(slot_count == 0 ? 1 : slot_count, nullptr),
       m_stage_bufs(slot_count == 0 ? 1 : slot_count) {}
-StagingBuffer::~StagingBuffer() {}
+// destroy() is idempotent. Running it here releases the virtual blocks when an
+// owner is dropped without an explicit destroy() (a failed init skips it).
+StagingBuffer::~StagingBuffer() { destroy(); }
 
 void StagingBuffer::setCurrentSlot(size_t slot) {
     if (slot < m_slot_count) m_current_slot = slot;

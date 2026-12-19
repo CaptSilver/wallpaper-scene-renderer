@@ -5,6 +5,11 @@
 #include <random>
 #include <atomic>
 
+#include <malloc.h>
+#include <memory>
+
+#include "Vulkan/StagingBuffer.hpp"
+#include "Vulkan/Device.hpp"
 #include "Vulkan/StagingBufferDetail.hpp"
 
 using wallpaper::vulkan::detail::copyStagingPayload;
@@ -236,5 +241,38 @@ TEST_SUITE("StagingBuffer per-FIF slot targeting") {
         auto r1 = stagingWriteSlotRange(4, 2, false);
         CHECK(r1.first == 2);
         CHECK(r1.last == 3);
+    }
+}
+
+namespace wallpaper::vulkan
+{
+// Befriended by StagingBuffer: creates a virtual block without a GPU allocator.
+struct StagingBufferTestAccess {
+    static bool addBlock(StagingBuffer& sb, VkDeviceSize size) {
+        return sb.newVirtualBlock(size) != nullptr;
+    }
+};
+} // namespace wallpaper::vulkan
+
+TEST_SUITE("StagingBuffer teardown") {
+    TEST_CASE("destructor releases virtual blocks without an explicit destroy()") {
+        // A failed init skips destroy(); the destructor alone must free the
+        // blocks. Virtual blocks are CPU-only, so heap growth shows a leak.
+        // mallinfo2 reads glibc's main arena. Under ASAN the sanitizer's own
+        // allocator serves these allocations, so the CHECK passes whether or
+        // not the leak is fixed; only LSan (detect_leaks=1) catches it there.
+        using namespace wallpaper::vulkan;
+        auto churn = [](int n) {
+            for (int i = 0; i < n; ++i) {
+                Device        dev;
+                StagingBuffer sb(dev, 4096, 0);
+                REQUIRE(StagingBufferTestAccess::addBlock(sb, 4096));
+            }
+        };
+        churn(8); // warm the allocator
+        const auto before = mallinfo2().uordblks;
+        churn(2000);
+        const auto after = mallinfo2().uordblks;
+        CHECK(after < before + 64 * 1024);
     }
 }
