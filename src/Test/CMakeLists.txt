@@ -44,6 +44,7 @@ add_executable(backend_scene_tests
     test_helpers.cpp
     test_WPShaderTransforms.cpp
     test_WPShaderInclude.cpp
+    test_SpvCacheRecovery.cpp
     test_ShaderCacheKey.cpp
     test_PreprocessCache.cpp
     test_WPShaderTexCombos.cpp

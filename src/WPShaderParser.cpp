@@ -1205,14 +1205,15 @@ bool WPShaderParser::CompileToSpv(std::string_view scene_id, std::span<WPShaderU
         std::string sha1            = ShaderCacheKey(units);
         std::string cache_file_path = GetCachePath(scene_id, sha1);
 
+        // An entry that exists but does not load (truncated by a crash or a full
+        // disk, or left by an older format) must not fail the material on every
+        // later load: fall through, recompile and overwrite it.
         if (vfs.Contains(cache_file_path)) {
             // Disk cache hit — load synchronously
             auto cache_file = vfs.Open(cache_file_path);
-            if (! cache_file || ! ::LoadShaderFromFile(codes, *cache_file)) {
-                LOG_ERROR("load shader from \'%s\' failed", cache_file_path.c_str());
-                return false;
-            }
-            return true;
+            if (cache_file && ::LoadShaderFromFile(codes, *cache_file)) return true;
+            LOG_ERROR("load shader from \'%s\' failed, recompiling", cache_file_path.c_str());
+            codes.clear();
         }
 
         // Cache miss — compile now, memoise the RESULT, publish it into `codes`
@@ -1241,12 +1242,19 @@ bool WPShaderParser::CompileToSpv(std::string_view scene_id, std::span<WPShaderU
                 // Memoise the empty result so a shader that will never compile
                 // is not retried once per material that references it.
                 LOG_ERROR("shader compilation failed for %s", sha1.c_str());
-            } else if (auto cache_file = vfs.OpenW(cache_file_path); cache_file) {
-                ::SaveShaderToFile(result, *cache_file);
             }
             s_memoCompileTime += std::chrono::steady_clock::now() - t0;
             s_memoCompiles++;
             memo = s_spvMemo.emplace(std::move(sha1), std::move(result)).first;
+        }
+
+        // Reaching here means the entry is missing or was unreadable.  Write it
+        // even when the result came from the memo: the memo can outlive a bad
+        // file on disk.
+        if (! memo->second.empty()) {
+            if (auto cache_file = vfs.OpenW(cache_file_path); cache_file) {
+                ::SaveShaderToFile(memo->second, *cache_file);
+            }
         }
 
         // A failed compile publishes an empty `codes` and still reports success,

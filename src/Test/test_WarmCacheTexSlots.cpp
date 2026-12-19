@@ -309,7 +309,7 @@ TEST_CASE("a hostile TRAILSUBDIVISION does not overflow the geometry max_vertice
     }
 }
 
-TEST_CASE("a truncated SPV cache entry is rejected rather than handed to the driver") {
+TEST_CASE("a truncated SPV cache entry is recompiled rather than handed to the driver") {
     EnsureGlslang();
     ScratchCache cache("shader_truncated");
     fs::VFS      vfs;
@@ -347,8 +347,9 @@ TEST_CASE("a truncated SPV cache entry is rejected rather than handed to the dri
     auto                    units = MakeTaggedUnits(66);
     WPShaderInfo            info;
     std::vector<ShaderCode> codes;
-    CHECK_FALSE(WPShaderParser::CompileToSpv("shader_pub", units, codes, vfs, &info, texs));
-    CHECK(codes.empty());
+    CHECK(WPShaderParser::CompileToSpv("shader_pub", units, codes, vfs, &info, texs));
+    CHECK_FALSE(codes.empty());
+    CHECK(std::filesystem::file_size(entry) > 21); // rewritten, not the 21-byte stub
 }
 
 // `#require <name>` is a Wallpaper Engine directive, not GLSL: Preprocessor
