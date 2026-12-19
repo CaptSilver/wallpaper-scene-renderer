@@ -56,9 +56,6 @@ bool Looper::loop() {
     // the catch idioms in SceneWallpaper.cpp.
     try {
         msg.msg->deliver();
-        if (msg.msg->cleanAfterDeliver()) {
-            msg.msg->cleanContent();
-        }
     } catch (const std::exception& e) {
         LOG_ERROR("looper '%s' deliver threw: %s", m_name.c_str(), e.what());
     } catch (...) {
@@ -169,23 +166,8 @@ void Looper::post(const std::shared_ptr<Message>& msg) {
 
 handler_id Looper::registerHandler(const std::shared_ptr<Handler>& handler) {
     static std::atomic<handler_id> next_handle_id { 1 };
-    if (handler->setID(next_handle_id++, shared_from_this())) {
-        Lock lock(m_mutex);
-        m_reg_handler[handler->id()] = handler;
-        return handler->id();
-    }
+    if (handler->setID(next_handle_id++, shared_from_this())) return handler->id();
     return Handler::INVALID_HANDLER_ID;
-}
-
-void Looper::unregisterHandler(handler_id id) {
-    Lock lock(m_mutex);
-    if (m_reg_handler.count(id) > 0) {
-        auto handle = m_reg_handler[id].lock();
-        if (handle != nullptr) {
-            handle->setID(id, {});
-        }
-        m_reg_handler.erase(id);
-    }
 }
 
 Handler::Handler(): m_id(INVALID_HANDLER_ID) {}
@@ -195,7 +177,9 @@ std::weak_ptr<Looper> Handler::getLooper() const { return m_looper; };
 
 bool Handler::setID(handler_id id, std::weak_ptr<Looper> looper) {
     handler_id iv = INVALID_HANDLER_ID;
-    if (m_id.compare_exchange_weak(iv, id)) {
+    // Strong: there is no retry loop, so a spurious failure would report a
+    // fresh handler as already registered.
+    if (m_id.compare_exchange_strong(iv, id)) {
         m_looper = looper;
         return true;
     }
@@ -250,13 +234,6 @@ void Message::deliver() {
 }
 
 void Message::Item::setName(std::string_view name) { this->name.assign(name); }
-
-int32_t Message::countEntries() const { return m_num_items; }
-
-const Message::Item* Message::getEntryAt(int32_t index) const {
-    if (index < 0 || index >= m_num_items || index >= MaxNumItems) return nullptr;
-    return &m_items[(size_t)index];
-}
 
 template<typename T>
 const Message::Item* Message::findItem(std::string_view name) const {
@@ -317,7 +294,3 @@ bool Message::setObject(std::string_view name, const std::shared_ptr<void>& valu
 }
 
 template const Message::Item* Message::findItem<std::shared_ptr<void>>(std::string_view) const;
-
-bool Message::cleanAfterDeliver() const { return m_clean_after_dliver; }
-void Message::setCleanAfterDeliver(bool v) { m_clean_after_dliver = v; };
-void Message::cleanContent() { m_items.fill({}); }

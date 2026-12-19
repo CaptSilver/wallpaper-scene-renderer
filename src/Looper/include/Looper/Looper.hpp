@@ -8,7 +8,6 @@
 #include <string>
 #include <thread>
 #include <list>
-#include <map>
 #include <string_view>
 #include <variant>
 #include <array>
@@ -49,7 +48,6 @@ public:
     ~Looper();
 
     handler_id             registerHandler(const std::shared_ptr<Handler>&);
-    void                   unregisterHandler(handler_id id);
     status_t               start();
     void                   stop();
     void                   post(const std::shared_ptr<Message>&);
@@ -107,9 +105,8 @@ private:
     std::mutex              m_mutex;
     std::condition_variable m_condition;
 
-    std::thread                                  m_thread;
-    std::list<MessageWrapper>                    m_msg_queue;
-    std::map<handler_id, std::weak_ptr<Handler>> m_reg_handler;
+    std::thread               m_thread;
+    std::list<MessageWrapper> m_msg_queue;
 };
 
 class Handler : NoCopy, public std::enable_shared_from_this<Handler> {
@@ -171,9 +168,6 @@ public:
         void        setName(std::string_view name);
     };
 
-    int32_t     countEntries() const;
-    const Item* getEntryAt(int32_t index) const;
-
     bool setBool(std::string_view, bool);
     bool setInt32(std::string_view, int32_t);
     bool setFloat(std::string_view, float);
@@ -198,10 +192,6 @@ public:
         return false;
     }
 
-    bool cleanAfterDeliver() const;
-    void setCleanAfterDeliver(bool v);
-    void cleanContent();
-
 private:
     template<typename T>
     const Item* findItem(std::string_view name) const;
@@ -210,7 +200,6 @@ private:
     constexpr static int32_t      MaxNumItems = 64;
     std::array<Item, MaxNumItems> m_items;
     int32_t                       m_num_items { 0 };
-    bool                          m_clean_after_dliver { false };
 };
 
 } // namespace looper
