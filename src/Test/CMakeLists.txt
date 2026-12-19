@@ -184,6 +184,7 @@ add_executable(backend_scene_tests
     test_ExImageParametersFd.cpp
     test_ExFd.cpp
     test_VulkanExSwapchainFd.cpp
+    test_VvkToString.cpp
     test_ExportedSemaphore.cpp
     ${SRC_DIR}/VulkanRender/FrameFenceCycle.cpp
     test_VulkanDebugCallbackGate.cpp

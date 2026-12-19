@@ -682,7 +682,7 @@ const char* ToString(VkResult result) noexcept {
 }
 
 const char* ToString(VkFormat format) noexcept {
-    #define X(str) case VkFormat::VK_FORMAT_##str: return "VK_FORMAT_##str";
+    #define X(str) case VkFormat::VK_FORMAT_##str: return "VK_FORMAT_" #str;
     switch (format) {
         X(UNDEFINED);
         X(R4G4_UNORM_PACK8);
@@ -839,7 +839,7 @@ const char* ToString(VkFormat format) noexcept {
     #undef X
 }
 const char* ToString(VkColorSpaceKHR o) noexcept {
-    #define X(str) case VkColorSpaceKHR::VK_##str: return "VK_##str";
+    #define X(str) case VkColorSpaceKHR::VK_##str: return "VK_" #str;
     switch (o) {
         X(COLOR_SPACE_SRGB_NONLINEAR_KHR);
         X(COLOR_SPACE_DISPLAY_P3_NONLINEAR_EXT);
