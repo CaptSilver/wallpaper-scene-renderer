@@ -43,18 +43,12 @@ struct DeviceDesc {
     static const ma_format format { ma_format_f32 };
 };
 
+// miniaudio keeps `this` as callback userdata, so instances must not move.
 template<typename TStream>
-class Decoder : NoCopy {
+class Decoder : NoCopy, NoMove {
 public:
     Decoder(TStream&& s): m_stream(std::move(s)) {}
     ~Decoder() { ma_decoder_uninit(&m_decoder); }
-    Decoder(Decoder&& o) noexcept
-        : m_decoder(std::exchange(o.m_decoder, ma_decoder()), m_stream(std::move(m_stream))) {}
-    Decoder& operator=(Decoder&& o) noexcept {
-        m_decoder = std::exchange(o.m_decoder, ma_decoder());
-        m_stream  = std::move(m_stream);
-        return *this;
-    }
 
     bool Init(const DeviceDesc& d) {
         ma_decoder_config config =
@@ -110,15 +104,11 @@ public:
     virtual void      PassDeviceDesc(const DeviceDesc&)              = 0;
 };
 
-class Device : NoCopy {
+// miniaudio keeps `this` as callback userdata, so instances must not move.
+class Device : NoCopy, NoMove {
 public:
     Device() {}
     ~Device() { UnInit(); }
-    Device(Device&& o) noexcept: m_device(std::exchange(o.m_device, ma_device())) {}
-    Device& operator=(Device&& o) noexcept {
-        m_device = std::exchange(o.m_device, ma_device());
-        return *this;
-    }
 
 public:
     bool Init(const DeviceDesc& d) {

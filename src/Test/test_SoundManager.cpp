@@ -11,6 +11,7 @@
 #include <cstring>
 #include <memory>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 using namespace wallpaper::audio;
@@ -493,5 +494,32 @@ TEST_SUITE("miniaudio::Device teardown") {
         audio.join();
 
         CHECK(reads.load() == readsAtUnmount);
+    }
+}
+
+// Decoder and Device hand `this` to miniaudio as callback userdata, so
+// relocating either one leaves the audio thread calling into a dead object.
+namespace
+{
+struct NullStream {
+    size_t Read(void*, size_t) { return 0; }
+    bool   Seek(ma_int64, ma_seek_origin) { return false; }
+};
+using NullDecoder = miniaudio::Decoder<NullStream>;
+} // namespace
+
+TEST_SUITE("miniaudio wrapper object identity") {
+    TEST_CASE("Device cannot be moved") {
+        static_assert(! std::is_move_constructible_v<miniaudio::Device>);
+        static_assert(! std::is_move_assignable_v<miniaudio::Device>);
+        CHECK_FALSE(std::is_move_constructible_v<miniaudio::Device>);
+        CHECK_FALSE(std::is_move_assignable_v<miniaudio::Device>);
+    }
+
+    TEST_CASE("Decoder cannot be moved") {
+        static_assert(! std::is_move_constructible_v<NullDecoder>);
+        static_assert(! std::is_move_assignable_v<NullDecoder>);
+        CHECK_FALSE(std::is_move_constructible_v<NullDecoder>);
+        CHECK_FALSE(std::is_move_assignable_v<NullDecoder>);
     }
 }
