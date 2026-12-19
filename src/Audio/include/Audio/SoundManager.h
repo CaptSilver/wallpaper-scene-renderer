@@ -53,7 +53,6 @@ public:
     // streams they mounted, so this is how they (and the tests) can tell
     // whether an alias still names a live object.
     std::size_t MountedChannelCount() const;
-    void        Test(std::shared_ptr<fs::IBinaryStream>);
     bool        Init();
     bool        IsInited() const;
     void        Play();
