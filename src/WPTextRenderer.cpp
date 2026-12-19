@@ -1078,16 +1078,17 @@ FT_UInt facePixelSize(double emUnits, double pxPerUnit) {
 }
 
 // The layout's width for one codepoint, in layer units.  A codepoint the
-// primary face lacks but the CJK fallback face has is as wide as the glyph
-// the raster will draw; anything else is the unhinted advance of the primary
-// face (a .notdef box when it has none).  MUST be called under s_ftLibMutex.
+// primary face lacks but the CJK fallback face has is measured on the
+// fallback face; anything else on the primary face (a .notdef box when it has
+// none).  Both use the unhinted advance at the fractional em; RenderTextBox
+// steps its pen by this width too, so the measure and the raster stay in
+// step.  MUST be called under s_ftLibMutex.
 i32 layoutAdvanceLocked(FT_Face face, FT_UInt pixelSize, uint32_t cp, double emUnits,
-                        double pxPerUnit, bool cjkFallbackOn) {
+                        bool cjkFallbackOn) {
     if (cjkFallbackOn && FT_Get_Char_Index(face, cp) == 0) {
         FT_UInt        prev = 0;
         const PenGlyph g    = advanceGlyphLocked(face, pixelSize, cp, false, true, prev);
-        if (g.fellBack && g.glyph)
-            return static_cast<i32>(std::floor(g.glyph->advance_x_pixels / pxPerUnit + 1e-6));
+        if (g.fellBack && g.glyph) return TextGlyphAdvance(g.face, cp, emUnits);
     }
     return TextGlyphAdvance(face, cp, emUnits);
 }
@@ -1095,17 +1096,13 @@ i32 layoutAdvanceLocked(FT_Face face, FT_UInt pixelSize, uint32_t cp, double emU
 // A row's width in layer units, advances cached per codepoint for the call.
 class RowMeasure {
 public:
-    RowMeasure(FT_Face face, FT_UInt pixelSize, double emUnits, double pxPerUnit, bool cjkOn)
-        : m_face(face),
-          m_pixelSize(pixelSize),
-          m_em(emUnits),
-          m_pxPerUnit(pxPerUnit),
-          m_cjk(cjkOn) {}
+    RowMeasure(FT_Face face, FT_UInt pixelSize, double emUnits, bool cjkOn)
+        : m_face(face), m_pixelSize(pixelSize), m_em(emUnits), m_cjk(cjkOn) {}
 
     i32 advance(uint32_t cp) {
         auto it = m_cache.find(cp);
         if (it != m_cache.end()) return it->second;
-        const i32 a = layoutAdvanceLocked(m_face, m_pixelSize, cp, m_em, m_pxPerUnit, m_cjk);
+        const i32 a = layoutAdvanceLocked(m_face, m_pixelSize, cp, m_em, m_cjk);
         m_cache.emplace(cp, a);
         return a;
     }
@@ -1122,7 +1119,6 @@ private:
     FT_Face                           m_face;
     FT_UInt                           m_pixelSize;
     double                            m_em;
-    double                            m_pxPerUnit;
     bool                              m_cjk;
     std::unordered_map<uint32_t, i32> m_cache;
 };
@@ -1147,7 +1143,7 @@ TextBoxExtent WPTextRenderer::MeasureTextBox(const std::string& fontData, float 
     if (! face) return {};
 
     const bool cjkOn = cjkFallbackEnabled();
-    RowMeasure measure(face, pixelSize, em, 1.0, cjkOn);
+    RowMeasure measure(face, pixelSize, em, cjkOn);
     const auto layout = layoutBoxLocked(measure, face, em, text, limits);
     return { layout.contentWidth, layout.contentHeight, layout.rowPitch };
 }
@@ -1182,7 +1178,7 @@ std::shared_ptr<Image> WPTextRenderer::RenderTextBox(const std::string& fontData
     if (text.empty()) return makeRgbaImage(plan.texW, plan.texH, bufHolder);
 
     const bool cjkOn = cjkFallbackEnabled();
-    RowMeasure measure(face, pixelSize, em, r, cjkOn);
+    RowMeasure measure(face, pixelSize, em, cjkOn);
     const auto layout = layoutBoxLocked(measure, face, em, text, limits);
     if (fit) {
         fit->neededW  = layout.contentWidth;

@@ -1,10 +1,14 @@
 #include <doctest.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
 #include <string>
+
+#include <ft2build.h>
+#include FT_FREETYPE_H
 
 #include "Scene/TextCanvasPlan.h"
 #include "WPTextRenderer.hpp"
@@ -467,5 +471,73 @@ TEST_SUITE("WPTextRenderer CJK fallback for full-width forms" *
         WPTextRenderer::TEST_setCJKFallbackResolver(nullptr);
         WPTextRenderer::Shutdown();
         WPTextRenderer::Init();
+    }
+    // The primary face has no Han glyphs, so the width must be the fallback
+    // face's unhinted advance at the fractional em, like a primary glyph, not
+    // the hinted integer advance at the rounded pixel size.
+    TEST_CASE("a fallback Han glyph measures at its unhinted advance") {
+        const std::string cjkPath = hostCjk();
+        if (cjkPath.empty()) {
+            MESSAGE("no CJK font on this host; skipping");
+            return;
+        }
+        ::unsetenv("WEKDE_TEXT_CJK_FALLBACK");
+        WPTextRenderer::Shutdown();
+        WPTextRenderer::Init();
+        WPTextRenderer::TEST_setCJKFallbackResolver(&hostCjk);
+
+        // Releases FreeType and the resolver even when a REQUIRE bails out.
+        struct Cleanup {
+            FT_Library lib  = nullptr;
+            FT_Face    face = nullptr;
+            ~Cleanup() {
+                if (face) FT_Done_Face(face);
+                if (lib) FT_Done_FreeType(lib);
+                WPTextRenderer::TEST_setCJKFallbackResolver(nullptr);
+                WPTextRenderer::Shutdown();
+                WPTextRenderer::Init();
+            }
+        } c;
+        REQUIRE(FT_Init_FreeType(&c.lib) == 0);
+        REQUIRE(FT_New_Face(c.lib, cjkPath.c_str(), 0, &c.face) == 0);
+
+        const std::string jura = fixtureFont("Jura-Medium.ttf");
+        const double      upp  = 300.0 / 72.0;
+        const uint32_t    cp   = 0x4E2D;
+        const std::string han  = "\xE4\xB8\xAD";
+        const FT_UInt     gi   = FT_Get_Char_Index(c.face, cp);
+        REQUIRE(gi != 0);
+        REQUIRE(FT_Load_Glyph(c.face, gi, FT_LOAD_NO_SCALE | FT_LOAD_NO_BITMAP) == 0);
+        const double units = static_cast<double>(c.face->glyph->metrics.horiAdvance);
+        const double upem  = static_cast<double>(c.face->units_per_EM);
+
+        // The unhinted width at this point size, and the hinted integer
+        // advance the old measure used, so the loop proves it reaches sizes
+        // where the two differ.
+        auto unhinted = [&](float pt) {
+            return static_cast<int>(std::floor(units * pt * upp / upem + 1e-6));
+        };
+        auto hinted = [&](float pt) {
+            return static_cast<int>(std::lround(pt * upp));
+        };
+
+        int differing = 0;
+        for (float pt = 20.0f; pt < 40.0f; pt += 0.37f) {
+            const int expected = unhinted(pt);
+            if (hinted(pt) != expected) ++differing;
+            const auto m = WPTextRenderer::MeasureTextBox(jura, pt, upp, han, {});
+            CHECK_MESSAGE(m.width == expected, "pointsize ", pt);
+        }
+        CHECK(differing > 0);
+
+        // RenderTextBox measures through the same row measure, with the
+        // layout scaled by a render ratio below one once the canvas cap bites.
+        const float pt   = 30.0f;
+        const auto  plan = PlanTextCanvas(20000, 40, 40, pt * upp, {});
+        REQUIRE(plan.pxPerUnit < 1.0f);
+        TextBoxFit fit;
+        auto img = WPTextRenderer::RenderTextBox(jura, pt, upp, han, plan, "left", "top", {}, &fit);
+        REQUIRE(img != nullptr);
+        CHECK(fit.neededW == unhinted(pt));
     }
 }
