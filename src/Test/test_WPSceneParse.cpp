@@ -1434,6 +1434,8 @@ TEST_SUITE("WPSceneParser::Parse (end-to-end)") {
             const Box base = extentOf(*scene->nodeById.at(301)->Mesh());
             CHECK(base.minX == doctest::Approx(-254.0f));
             CHECK(base.maxX == doctest::Approx(254.0f));
+            CHECK(base.minY == doctest::Approx(-177.0f));
+            CHECK(base.maxY == doctest::Approx(177.0f));
 
             const SceneNode& fn = layer->FinalNode();
             CHECK(fn.Translate().x() == doctest::Approx(1864.0f));
@@ -1739,6 +1741,57 @@ TEST_SUITE("WPSceneParser::Parse (end-to-end)") {
         // render output is doing.
         CHECK(fbo.width != 3840);
         CHECK(fbo.height != 2160);
+    }
+
+    TEST_CASE("E2E: a project layer's scratch FBO declared at scale 2 binds at the inverse "
+              "scale") {
+        ensureGlslangInit();
+        // At scale 1 dividing and multiplying by the scale agree, so only a
+        // non-unit scale shows which way the bound FBO is sized.
+        constexpr const char* kHalfScaleFboEffectJson = R"({
+            "name": "trail",
+            "fbos": [{ "name": "HalfCompoBuffer", "scale": 2 }],
+            "passes": [
+                { "command": "copy", "target": "HalfCompoBuffer", "source": "previous" },
+                { "material": "materials/_plain.json" }
+            ]
+        })";
+        auto                  vfs                     = makeAssetsVfsWith({
+            { "/models/util/projectlayer.json",
+              R"({"material":"materials/_plain.json","passthrough":true,)"
+              R"("autosize":true,"projectlayer":true})" },
+            { "/effects/trail.json", kHalfScaleFboEffectJson },
+        });
+
+        const char*         kSceneJson = R"JSON(
+{
+  "general": { "clearcolor": "0 0 0",
+               "orthogonalprojection": { "width": 1280, "height": 720 } },
+  "objects": [
+    { "id": 505, "name": "full_composition",
+      "image": "models/util/projectlayer.json",
+      "origin": "0 0 0", "scale": "1 1 1", "angles": "0 0 0",
+      "size": "1280 720",
+      "visible": true,
+      "effects": [ { "id": 10, "name": "trail", "visible": true,
+                     "file": "effects/trail.json" } ] }
+  ]
+}
+)JSON";
+        audio::SoundManager sm;
+        WPUserProperties    props {};
+        WPSceneParser       parser;
+        auto scene = parser.Parse("scene_project_layer_half_fbo", kSceneJson, *vfs, sm, props);
+        REQUIRE(scene != nullptr);
+
+        const SceneRenderTarget* fbo = nullptr;
+        for (const auto& [name, rt] : scene->renderTargets) {
+            if (name.find("HalfCompoBuffer") != std::string::npos) fbo = &rt;
+        }
+        REQUIRE(fbo != nullptr);
+        CHECK(fbo->bind.enable == true);
+        CHECK(fbo->bind.screen == true);
+        CHECK(fbo->bind.scale == doctest::Approx(0.5));
     }
 
     TEST_CASE("E2E: no-effect compose layer with no dependent stays visible, not offscreen "
