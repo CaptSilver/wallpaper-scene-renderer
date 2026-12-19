@@ -40,6 +40,8 @@ add_executable(backend_scene_tests
     test_main.cpp
     test_WPTexImageParser.cpp
     test_SpecTexs.cpp
+    test_SwapGuard.cpp
+    test_VideoDecoderOwners.cpp
     test_SpriteAnimation.cpp
     test_helpers.cpp
     test_WPShaderTransforms.cpp

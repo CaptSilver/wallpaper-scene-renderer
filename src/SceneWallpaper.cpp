@@ -4,6 +4,8 @@
 
 #include "Utils/Logging.h"
 #include "Utils/SceneProfiler.h"
+#include "Utils/SwapGuard.hpp"
+#include "VideoDecoderOwners.hpp"
 #include "Utils/DiagDumpEnv.h"
 #include "Looper/Looper.hpp"
 
@@ -477,14 +479,35 @@ public:
         }
     }
 
-    ExSwapchain* exSwapchain() const { return m_render->exSwapchain(); }
+    // Runs f on the live ex-swapchain with the renderer pinned, so a HDR
+    // toggle or device-lost rebuild on the render thread cannot destroy it
+    // mid-call. f is skipped while there is no swapchain yet.
+    void withExSwapchain(const std::function<void(ExSwapchain&)>& f) const {
+        m_render.with([&](vulkan::VulkanRender& r) {
+            if (ExSwapchain* ex = r.exSwapchain()) f(*ex);
+        });
+    }
 
-    bool renderInited() const { return m_render->inited(); }
+    bool renderInited() const {
+        bool inited = false;
+        m_render.with([&](vulkan::VulkanRender& r) {
+            inited = r.inited();
+        });
+        return inited;
+    }
 
     void requestScreenshot(const std::string& path) {
-        if (m_render) m_render->setScreenshotPath(path);
+        m_render.with([&](vulkan::VulkanRender& r) {
+            r.setScreenshotPath(path);
+        });
     }
-    bool screenshotDone() const { return m_render && m_render->screenshotDone(); }
+    bool screenshotDone() const {
+        bool done = false;
+        m_render.with([&](vulkan::VulkanRender& r) {
+            done = r.screenshotDone();
+        });
+        return done;
+    }
 
     // Arm a screenshot to fire on the render thread exactly when the monotonic
     // frame counter reaches `frame`.  Unlike requestScreenshot() (which captures
@@ -499,9 +522,17 @@ public:
     }
 
     void requestPassDump(const std::string& dir) {
-        if (m_render) m_render->setPassDumpDir(dir);
+        m_render.with([&](vulkan::VulkanRender& r) {
+            r.setPassDumpDir(dir);
+        });
     }
-    bool passDumpDone() const { return m_render && m_render->passDumpDone(); }
+    bool passDumpDone() const {
+        bool done = false;
+        m_render.with([&](vulkan::VulkanRender& r) {
+            done = r.passDumpDone();
+        });
+        return done;
+    }
 
     void setMousePos(double x, double y) { m_mouse_pos.store(std::array { (float)x, (float)y }); }
 
@@ -1770,6 +1801,7 @@ private:
             // clearLastRenderGraph are idempotent, so the synchronous ~Scene() the
             // store still triggers finds them already released.  First scene load
             // is safe: m_scene.load() is null, guard skipped.
+            clearVideoDecoders();
             if (auto prev = m_scene.load()) {
                 if (m_rg) m_render->clearLastRenderGraph(prev.get());
             }
@@ -1880,8 +1912,12 @@ private:
                 }
                 if (decoder) {
                     std::lock_guard<std::mutex> lock(m_video_decoders_mutex);
+                    VideoDecoderOwners          owners;
+                    if (vt.ownerNode) owners.ownerId = vt.ownerNode->ID();
+                    for (auto* n : vt.ownerNodes)
+                        if (n) owners.ownerIds.push_back(n->ID());
                     m_video_decoders.push_back(
-                        { vt.textureKey, decoder, vt.ownerNode, vt.ownerNodes });
+                        { vt.textureKey, decoder, vt.ownerNode, vt.ownerNodes, std::move(owners) });
                 } else {
                     // Both HW+SW failed; capture the basename + both error strings.
                     std::filesystem::path p(vt.videoFilePath);
@@ -1934,11 +1970,10 @@ private:
             if (auto scene = m_scene.load()) {
                 m_render->clearLastRenderGraph(scene.get());
             }
+            clearVideoDecoders();
             m_scene.store(nullptr);
             m_rg.reset();
-            m_render->destroy();
-            m_render = std::make_unique<vulkan::VulkanRender>();
-            if (! m_render->init(m_init_info)) {
+            if (! rebuildRender()) {
                 LOG_ERROR("Failed to reinitialize Vulkan for HDR toggle, retrying after backoff");
                 // Hand the retry to the device-recovery path, with its first
                 // attempt already counted so it is throttled too.
@@ -1952,6 +1987,26 @@ private:
             main_handler.sendCmdLoadScene();
         }
     }
+    // Builds a renderer, init()s it outside the guard, then installs it. The
+    // swapchain init() creates is therefore never visible to other threads
+    // half-built, and init()'s write to the renderer's ex-swapchain never
+    // races a borrower. It is installed whether or not init() succeeded, as
+    // the old code left it. Returns init()'s result.
+    bool installFreshRender() {
+        auto fresh = std::make_unique<vulkan::VulkanRender>();
+        bool ok    = fresh->init(m_init_info);
+        m_render.replace(std::move(fresh));
+        return ok;
+    }
+    // Destroys the current renderer under the guard, then installs a
+    // freshly initialised one.
+    bool rebuildRender() {
+        m_render.replace(nullptr, [](vulkan::VulkanRender& old) {
+            old.destroy();
+        });
+        return installFreshRender();
+    }
+
     MHANDLER_CMD(INIT_VULKAN) {
         std::shared_ptr<RenderInitInfo> info;
         if (msg->findObject("info", &info)) {
@@ -1967,7 +2022,12 @@ private:
                          m_init_info.fixed_dt,
                          m_init_info.rng_seed);
             }
-            if (! m_render->init(m_init_info)) {
+            // A second INIT_VULKAN (the Qt side rebuilt its texture node) must
+            // keep a working renderer: replacing it would drop a device that
+            // the current scene and render graph still hold resources on.
+            // Only the first init, or a retry after a failed one, builds a
+            // renderer.
+            if (needsFreshInit(m_render) && ! installFreshRender()) {
                 LOG_ERROR("Failed to initialize Vulkan");
                 return;
             }
@@ -2240,14 +2300,12 @@ private:
         }
 
         // Clear scene state
+        clearVideoDecoders();
         m_scene.store(nullptr);
         m_rg.reset();
 
         // Destroy and recreate the Vulkan renderer
-        m_render->destroy();
-        m_render = std::make_unique<vulkan::VulkanRender>();
-
-        if (! m_render->init(m_init_info)) {
+        if (! rebuildRender()) {
             LOG_ERROR("Failed to reinitialize Vulkan after device lost, retrying after backoff");
             // The next tick lands back here and waits out the backoff; the
             // configured fps stays as the user set it.
@@ -2278,8 +2336,11 @@ private:
     std::atomic<std::shared_ptr<Scene>> m_scene { nullptr };
     float                               m_speed { 1.0f };
 
-    std::unique_ptr<vulkan::VulkanRender> m_render;
-    std::unique_ptr<rg::RenderGraph>      m_rg { nullptr };
+    // Replaced on the render thread (HDR toggle, device-lost rebuild) while the
+    // Qt render and GUI threads borrow it through with(). Render-thread code
+    // uses it directly; it is the only thread that ever swaps it.
+    SwapGuard<vulkan::VulkanRender>  m_render;
+    std::unique_ptr<rg::RenderGraph> m_rg { nullptr };
 
     FillMode m_fillmode { FillMode::ASPECTCROP };
 
@@ -2346,10 +2407,19 @@ private:
     struct VideoDecoderEntry {
         std::string                          textureKey;
         std::shared_ptr<VideoTextureDecoder> decoder;
-        SceneNode*                           ownerNode { nullptr };
-        std::vector<SceneNode*>              ownerNodes;
+        // Raw nodes are for the render thread only (visibility gating); other
+        // threads match on `owners`, which stays valid after the scene is gone.
+        SceneNode*              ownerNode { nullptr };
+        std::vector<SceneNode*> ownerNodes;
+        VideoDecoderOwners      owners;
     };
     std::vector<VideoDecoderEntry> m_video_decoders;
+    // Drop the entries before the scene they point into is released, so their
+    // raw node pointers never outlive it. Render thread only.
+    void clearVideoDecoders() {
+        std::lock_guard<std::mutex> lock(m_video_decoders_mutex);
+        m_video_decoders.clear();
+    }
     // Set by STOP.  DRAW keeps video textures paused while it is set.
     bool m_stopped { false };
     // Spaces out device rebuilds; render-thread only.
@@ -2365,10 +2435,8 @@ public:
     // it after releasing the lock.
     std::shared_ptr<VideoTextureDecoder> findVideoDecoder(int32_t nodeId) const {
         std::lock_guard<std::mutex> lock(m_video_decoders_mutex);
-        for (auto& vd : m_video_decoders) {
-            if (vd.ownerNode && vd.ownerNode->ID() == nodeId) return vd.decoder;
-        }
-        return nullptr;
+        auto*                       entry = findDecoderEntryByOwnerId(m_video_decoders, nodeId);
+        return entry ? entry->decoder : nullptr;
     }
 
 private:
@@ -2721,8 +2789,8 @@ BASIC_TYPE(Float, float);
 BASIC_TYPE(String, std::string);
 BASIC_TYPE(Object, std::shared_ptr<void>);
 
-ExSwapchain* SceneWallpaper::exSwapchain() const {
-    return m_main_handler->renderHandler()->exSwapchain();
+void SceneWallpaper::withExSwapchain(const std::function<void(ExSwapchain&)>& f) const {
+    if (auto rh = m_main_handler->renderHandler()) rh->withExSwapchain(f);
 }
 
 std::shared_ptr<audio::AudioAnalyzer> SceneWallpaper::audioAnalyzer() const {

@@ -310,17 +310,24 @@ signals:
 
 public slots:
     void newTexture() {
-        if (! m_scene->inited() || m_scene->exSwapchain() == nullptr) return;
+        if (! m_scene->inited()) return;
 
-        // The image leaving the screen goes back to the renderer, which waits on
-        // its release before drawing into it again.
-        wallpaper::ExHandle* exh =
-            m_scene->exSwapchain()->eatFrame([this](wallpaper::ExHandle* outgoing) {
+        // Everything that touches the swapchain or the handle it returns runs
+        // inside this callback: an HDR toggle or device-lost rebuild replaces
+        // the renderer, and with it the swapchain, on the render thread, and
+        // waits for the callback to return before destroying the old one.
+        // Signals are emitted after it, so a slot cannot re-enter the lock.
+        bool gotFrame = false;
+        m_scene->withExSwapchain([&](wallpaper::ExSwapchain& swapchain) {
+            // The image leaving the screen goes back to the renderer, which waits on
+            // its release before drawing into it again.
+            wallpaper::ExHandle* exh = swapchain.eatFrame([this](wallpaper::ExHandle* outgoing) {
                 if (uint release = exSyncFor(*outgoing).release)
                     m_glex.signalSemaphore(release, glTextureOf(*outgoing));
             });
-        if (exh != nullptr) {
-            int id = exh->id();
+            if (exh == nullptr) return;
+            gotFrame = true;
+            int id   = exh->id();
             // The mapped texture of a rebuilt swapchain's id is the old image,
             // which nothing renders into any more.
             QSGTexture* replaced = nullptr;
@@ -361,12 +368,14 @@ public slots:
             // Only once the node points at the new texture.
             delete replaced;
             markDirty(DirtyMaterial);
-            Q_EMIT textureInUse();
+        });
+        if (! gotFrame) return;
 
-            bool expected = true;
-            if (m_first_frame.compare_exchange_strong(expected, false)) {
-                Q_EMIT sceneFirstFrame();
-            }
+        Q_EMIT textureInUse();
+
+        bool expected = true;
+        if (m_first_frame.compare_exchange_strong(expected, false)) {
+            Q_EMIT sceneFirstFrame();
         }
     }
 

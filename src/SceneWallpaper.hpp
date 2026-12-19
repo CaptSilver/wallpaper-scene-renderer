@@ -377,7 +377,9 @@ public:
     void setPropertyString(std::string_view, std::string);
     void setPropertyObject(std::string_view, std::shared_ptr<void>);
 
-    ExSwapchain*                          exSwapchain() const;
+    // Runs f on the current ex-swapchain while the renderer is pinned against
+    // an HDR-toggle or device-lost rebuild. f is skipped with no swapchain.
+    void withExSwapchain(const std::function<void(ExSwapchain&)>& f) const;
     std::shared_ptr<audio::AudioAnalyzer> audioAnalyzer() const;
 
     // Screenshot capture: request a PPM dump of the next presented swapchain
