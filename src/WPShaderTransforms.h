@@ -238,9 +238,7 @@ inline std::string TranslateGeometryShader(const std::string& src) {
     // Target only mul() expressions which return vec4 in our dialect.
     {
         // Handle v_WorldPos, v_WorldRight, v_ScreenCoord (all vec3)
-        // Ensure we don't match if it already has .xyz
-        std::regex re(
-            R"(\b(v_WorldPos|v_WorldRight|v_ScreenCoord)\s*=\s*(mul\s*\([^;]+?\))\s*;(?!\s*\.xyz))");
+        std::regex re(R"(\b(v_WorldPos|v_WorldRight|v_ScreenCoord)\s*=\s*(mul\s*\([^;]+?\))\s*;)");
         result = std::regex_replace(result, re, "$1 = ($2).xyz;");
     }
 
@@ -3192,6 +3190,43 @@ inline std::string FixEffectAlpha(const std::string& src) {
 }
 
 // ---------------------------------------------------------------------------
+// ClampAudioReactiveShift
+// ---------------------------------------------------------------------------
+// WE's `chromatic_aberration` effect (and similar shake/displace shaders)
+// multiplies a per-channel UV offset by `v_AudioShift`, a varying computed in
+// the vertex shader from `g_AudioSpectrum16Left/Right`.  The varying is
+// `smoothstep(bounds) * g_AudioMultiply`, nominally [0, 1+].
+//
+// Wrap every `<u_Offset_uniform> * v_AudioShift` term into
+// `<u_Offset_uniform> * min(v_AudioShift, 1.0)`.  The cap is not meant to
+// tame normal audio (the analyzer's soft saturation peaks well below 1.0);
+// it bounds the shift when g_AudioMultiply is above 1 or the audio pipeline
+// produces a runaway value.  A tighter cap also mutes authored stacked
+// chromatic aberration.  Logged once per process so repeat hits don't spam.
+inline std::string ClampAudioReactiveShift(const std::string& src) {
+    // Pattern: (u_<WORD>Offset * v_AudioShift) — also tolerate whitespace
+    // and optional parentheses.  Capture the offset uniform so we emit the
+    // minimum rewrite.
+    thread_local const std::regex re(R"(\b(u_\w*[Oo]ffset)\s*\*\s*v_AudioShift\b)");
+    if (! std::regex_search(src, re)) return src;
+
+    // Cap at 1.0: not a real clamp (softSat in AudioAnalyzer already peaks
+    // well below 1.0), just a guard against runaway values.  A 0.25 cap
+    // muted authored stacked chromatic aberration.
+    std::string result = std::regex_replace(src, re, "$1 * min(v_AudioShift, 1.0)");
+
+    // Log only the first time in the process — diagnostic so we can see
+    // this fire on new wallpapers without flooding the journal.
+    static bool s_logged = false;
+    if (! s_logged) {
+        s_logged = true;
+        LOG_INFO("ClampAudioReactiveShift: applied (v_AudioShift capped at 1.0 "
+                 "where multiplied by u_*Offset).");
+    }
+    return result;
+}
+
+// ---------------------------------------------------------------------------
 // FixCombineAlpha
 // ---------------------------------------------------------------------------
 // Fix combine shaders (shine_combine, godrays_combine) that add effect alpha
@@ -3208,55 +3243,6 @@ inline std::string FixEffectAlpha(const std::string& src) {
 // Only matches `VAR.a = saturate(VAR.a + OTHER.a);` where the SAME variable
 // appears on both sides — this avoids touching fluidsimulation_combine which
 // uses `albedo.a = saturate(prev.a + albedo.a)` (different LHS/first operand).
-// ClampAudioReactiveShift
-//
-// WE's `chromatic_aberration` effect (and similar shake/displace shaders)
-// multiplies a per-channel UV offset by `v_AudioShift`, a varying computed in
-// the vertex shader from `g_AudioSpectrum16Left/Right`.  The varying is
-// `smoothstep(bounds) * g_AudioMultiply`, nominally [0, 1+].  When the
-// effect is STACKED (id=210 on wallpaper 2866203962 applies two CA passes
-// back-to-back on a ping-pong pair), each pass's sampling offset reads from
-// the previous pass's already-shifted output.  With loud sustained audio the
-// cumulative R–B separation reaches 5-10% of the texture and shreds text
-// layers into illegible RGB fragments a few seconds after scene load.
-//
-// Cap the effective shift to a modest fraction by wrapping every
-// `<u_Offset_uniform> * v_AudioShift` term into
-// `<u_Offset_uniform> * min(v_AudioShift, 0.25)`.  0.25 keeps the effect
-// visible on isolated passes but prevents pathological compounding across
-// stacked passes.  Logged once per process so repeat hits don't spam.
-//
-// Future direction — see [pass-dump.md] "Not" note: the architecturally
-// purer fix is to rebind the ORIGINAL base texture to the second+ CA pass
-// (extra texture slot + graph change) so channels sample from a pristine
-// source each pass.  That's a render-graph refactor, not a shader tweak.
-inline std::string ClampAudioReactiveShift(const std::string& src) {
-    // Pattern: (u_<WORD>Offset * v_AudioShift) — also tolerate whitespace
-    // and optional parentheses.  Capture the offset uniform so we emit the
-    // minimum rewrite.
-    thread_local const std::regex re(R"(\b(u_\w*[Oo]ffset)\s*\*\s*v_AudioShift\b)");
-    if (! std::regex_search(src, re)) return src;
-
-    // Cap at 1.0 — not a real clamp (softSat in AudioAnalyzer already peaks
-    // well below 1.0), but prevents unbounded values from bugs in our audio
-    // pipeline.  Previously we used 0.25 but that muted authored CA stacking
-    // on wallpaper 2866203962 so the signature yellow/cyan split barely
-    // appeared.  The AUDIOPROCESSING=0 text-shift bug it was originally
-    // guarding against is now addressed upstream in WPSceneParser (combo
-    // override for chromatic_aberration).
-    std::string result = std::regex_replace(src, re, "$1 * min(v_AudioShift, 1.0)");
-
-    // Log only the first time in the process — diagnostic so we can see
-    // this fire on new wallpapers without flooding the journal.
-    static bool s_logged = false;
-    if (! s_logged) {
-        s_logged = true;
-        LOG_INFO("ClampAudioReactiveShift: applied (v_AudioShift capped at 1.0 "
-                 "where multiplied by u_*Offset).  See pass-dump.md.");
-    }
-    return result;
-}
-
 inline std::string FixCombineAlpha(const std::string& src) {
     // After macro expansion, `saturate(x)` becomes `(clamp(x, 0.0, 1.0))`.
     // Match: VAR.a = (clamp(VAR.a + OTHER.a, 0.0, 1.0));
