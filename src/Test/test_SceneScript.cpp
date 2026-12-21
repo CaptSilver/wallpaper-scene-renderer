@@ -5407,6 +5407,52 @@ TEST_SUITE("Layer Proxy") {
         CHECK(updates2.property("length").toInt() == 0);
     }
 
+    TEST_CASE("a host-side effect visibility change reaches an already-read effect proxy") {
+        ScriptEnv env;
+        env.engine.evaluate("var e = thisScene.getLayer('bg').getEffect('Blur');\n");
+        REQUIRE(env.engine.evaluate("e.visible").toBool());
+        CHECK(env.engine.evaluate("_applyHostEffectVisible(7, 0, false)").toBool());
+        CHECK_FALSE(env.engine.evaluate("e.visible").toBool());
+        // A script toggling after a settings change flips from the new value.
+        env.engine.evaluate("e.visible = !e.visible;\n");
+        CHECK(env.engine.evaluate("e.visible").toBool());
+        QJSValue updates = env.engine.evaluate("_collectDirtyLayers()");
+        REQUIRE(updates.property("length").toInt() == 17);
+        QJSValue efx = updates.property(16);
+        REQUIRE(efx.property("length").toInt() == 2);
+        CHECK(efx.property(0).toInt() == 0);
+        CHECK(efx.property(1).toInt() == 1);
+    }
+
+    TEST_CASE("a host-side effect visibility change is not echoed back to the renderer") {
+        ScriptEnv env;
+        env.engine.evaluate("var e = thisScene.getLayer('bg').getEffect('Blur');\n"
+                            "_applyHostEffectVisible(7, 0, false);\n");
+        QJSValue updates = env.engine.evaluate("_collectDirtyLayers()");
+        CHECK(updates.property("length").toInt() == 0);
+    }
+
+    TEST_CASE("a host-side effect visibility change before the proxy exists is picked up later") {
+        ScriptEnv env;
+        CHECK(env.engine.evaluate("_applyHostEffectVisible(7, 1, false)").toBool());
+        CHECK_FALSE(
+            env.engine.evaluate("thisScene.getLayer('bg').getEffect('Shake_Glitch_3').visible")
+                .toBool());
+        // The neighbours keep their built-in visibility.
+        CHECK(env.engine.evaluate("thisScene.getLayer('bg').getEffect('Blur').visible").toBool());
+        CHECK(
+            env.engine.evaluate("thisScene.getLayer('bg').getEffect('ChromAb').visible").toBool());
+    }
+
+    TEST_CASE("a host-side effect visibility change for an unknown layer or effect is rejected") {
+        ScriptEnv env;
+        CHECK_FALSE(env.engine.evaluate("_applyHostEffectVisible(999, 0, false)").toBool());
+        CHECK_FALSE(env.engine.evaluate("_applyHostEffectVisible(7, 9, false)").toBool());
+        CHECK_FALSE(env.engine.evaluate("_applyHostEffectVisible(7, 3, false)").toBool());
+        CHECK_FALSE(env.engine.evaluate("_applyHostEffectVisible(7, -1, false)").toBool());
+        CHECK_FALSE(env.engine.evaluate("_applyHostEffectVisible(11, 0, false)").toBool());
+    }
+
     TEST_CASE("getEffectCount returns correct count") {
         ScriptEnv env;
         CHECK(env.engine.evaluate("thisScene.getLayer('bg').getEffectCount()").toInt() == 3);
@@ -7837,6 +7883,32 @@ TEST_SUITE("Effect-attached visible.script dispatch (Album Cover Current/Previou
 
         CHECK(sinkPtr->effectVisibleCalls.empty());
         CHECK(sinkPtr->visibleCalls.empty());
+    }
+
+    TEST_CASE("an effect visible script's returned value is what getEffect().visible reads "
+              "afterwards, with nothing queued back") {
+        scenebackend::SceneObject obj;
+        auto                      sink    = std::make_unique<MediaDispatchTestSink>();
+        auto*                     sinkPtr = sink.get();
+        obj.setDispatchSinkForTesting(std::move(sink));
+        obj.seedEffectVisibleScriptFromSourceForTesting(174,
+                                                        "Album Cover",
+                                                        { "Defualt", "Current" },
+                                                        1,
+                                                        "function update(v) { return false; }");
+        QJSValue layer = obj.layerProxyForTesting(174, "Album Cover", { "Defualt", "Current" });
+        QJSValue eff   = layer.property("getEffect").callWithInstance(layer, { "Current" });
+        REQUIRE(eff.property("visible").toBool());
+
+        obj.evaluatePropertyScriptsForTesting();
+        REQUIRE(sinkPtr->effectVisibleCalls.size() == 1);
+        CHECK_FALSE(sinkPtr->effectVisibleCalls[0].visible);
+        CHECK_FALSE(eff.property("visible").toBool());
+
+        // The proxy already holds the value, so the next tick has no write to
+        // send for it.
+        obj.evaluatePropertyScriptsForTesting();
+        CHECK(sinkPtr->effectVisibleCalls.size() == 1);
     }
 
     TEST_CASE("a Kind::Visible script with both update() and an effectIndex routes through "
@@ -12677,6 +12749,18 @@ TEST_SUITE("Shader-value script thisObject.getAnimation() drives its own constan
         QJSValue cmds = layer.property("_state").property("_cmds");
         REQUIRE(cmds.property("length").toInt() == 1);
         CHECK(cmds.property(0).toString() == "panim_play:walk");
+    }
+
+    TEST_CASE("SceneObject applies a renderer-side effect visibility change to the script proxy") {
+        scenebackend::SceneObject obj;
+        QJSValue                  layer     = obj.layerProxyForTesting(40, "Fx", { "A", "B" });
+        QJSValue                  getEffect = layer.property("getEffect");
+        QJSValue                  effB      = getEffect.callWithInstance(layer, { "B" });
+        REQUIRE(effB.property("visible").toBool());
+        obj.applyHostEffectVisibility(40, 1, false);
+        CHECK_FALSE(effB.property("visible").toBool());
+        obj.applyHostEffectVisibility(40, 1, true);
+        CHECK(effB.property("visible").toBool());
     }
 
     TEST_CASE("the layer proxy's named getAnimation still queues a panim_ command") {

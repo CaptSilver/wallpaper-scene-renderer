@@ -116,6 +116,14 @@ struct AnimationEventInfo {
     std::string name;
 };
 
+// An effect's visibility the main handler changed on its own (a bound user
+// property flipped), reported so the script-side effect proxy can follow.
+struct EffectVisibilityChange {
+    int32_t nodeId { -1 };
+    int32_t effectIndex { 0 };
+    bool    visible { true };
+};
+
 constexpr std::string_view PROPERTY_SOURCE                       = "source";
 constexpr std::string_view PROPERTY_ASSETS                       = "assets";
 constexpr std::string_view PROPERTY_FPS                          = "fps";
@@ -344,6 +352,10 @@ public:
     // Drain puppet-animation keyframe events that fired since the last call.
     // Polled by SceneBackend each script evaluation tick.
     std::vector<AnimationEventInfo> drainAnimationEvents();
+
+    // Effect visibility changes applied by user-property updates since the last
+    // call.  Polled by SceneBackend each script evaluation tick.
+    std::vector<EffectVisibilityChange> drainEffectVisibilityChanges();
 
     // Named property-animation control (layer.getAnimation(name).play()/etc).
     void propertyAnimPlay(int32_t nodeId, const std::string& name);

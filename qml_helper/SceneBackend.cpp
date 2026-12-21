@@ -5003,6 +5003,7 @@ void SceneObject::evaluateTextScripts() {
     // A3-T2 — once the watchdog has disabled this wallpaper's text scripts (K
     // consecutive interrupts), stay idle (the text timer is also stopped).
     if (m_textScriptsDisabled) return;
+    drainHostEffectVisibility();
 
     // Render-frame gate: only fire when the render thread has produced a new
     // frame since the previous eval.  The timer ticks at 125Hz but actual
@@ -5132,6 +5133,7 @@ void SceneObject::evaluateColorScripts() {
     const bool hasStates =
         colorLoopHasWork(! m_colorScriptStates.empty(), ! m_shaderValueScriptStates.empty());
     if (! scriptLoopShouldRun(hasStates, m_paused)) return;
+    drainHostEffectVisibility();
 
     // A3-T2 — OR'd across the color + shader-value guarded calls; drives the
     // shared back-off latch at the tail.
@@ -5517,6 +5519,11 @@ void SceneObject::evaluatePropertyScripts() {
     // m_vec3Fn cached in setupTextScripts — same handle the local re-fetch returned
     QJSValue& vec3Fn = m_vec3Fn;
 
+    // Effect visibility the renderer changed on its own lands in the JS
+    // proxies first, so a script toggling `e.visible = !e.visible` this tick
+    // flips from the current value.
+    drainHostEffectVisibility();
+
     // Drain puppet-animation keyframe events fired by the render thread
     // since the last tick, and dispatch each to the matching script's
     // animationEvent(event, value) handler.  Fired BEFORE update() so the
@@ -5625,9 +5632,11 @@ void SceneObject::evaluatePropertyScripts() {
                 // has one -- means "this effect", not "the whole object";
                 // route accordingly rather than hiding more than the script
                 // asked for.
-                if (state.effectIndex >= 0)
+                if (state.effectIndex >= 0) {
                     m_dispatch->updateEffectVisible(state.id, state.effectIndex, v);
-                else
+                    // The renderer now holds v; keep getEffect(i).visible in step.
+                    applyHostEffectVisibility(state.id, state.effectIndex, v);
+                } else
                     m_dispatch->updateNodeVisible(state.id, v);
                 if (s_scriptDiag) s_updatesVisible++;
                 break;
@@ -6486,6 +6495,10 @@ void SceneObject::seedPropertyScriptForTesting(int32_t id, TestScriptKind kind,
     state.currentVec3    = { 0, 0, 0 };
     m_propertyScriptStates.push_back(std::move(state));
 
+    rebuildAllPropertyScriptsForTesting();
+}
+
+void SceneObject::rebuildAllPropertyScriptsForTesting() {
     // Re-partition + rebuild the JS-side `_allPropertyScripts` array so
     // _runAllPropertyScripts dispatches in (Visible, Vec3, Alpha) order — same
     // shape production builds in setupTextScripts.
@@ -6672,6 +6685,7 @@ QJSValue SceneObject::bootstrapLayerProxyForTesting(int32_t id, const std::strin
     if (! m_collectDirtyLayersFn.isCallable()) {
         m_jsEngine->evaluate(QStringLiteral("var _layerInitStates = {};\n"
                                             "var _layerNameToId = {};\n"
+                                            "var _layerIdToName = {};\n"
                                             "var _sceneOrtho = [1920,1080];\n"));
         // _makeLayerProxy calls _installHierarchyMethods on every proxy it
         // creates (including from getEffect's own effect proxies), so this
@@ -6701,7 +6715,8 @@ QJSValue SceneObject::bootstrapLayerProxyForTesting(int32_t id, const std::strin
     QString registerLayer =
         QStringLiteral("_layerInitStates['%1'] = {o:[0,0,0], s:[1,1,1], a:[0,0,0], v:true, "
                        "sz:[100,100], pd:[0,0], wo:[0,0,0], ws:[1,1,1], efx:%2};\n"
-                       "_layerNameToId['%1'] = %3;\n")
+                       "_layerNameToId['%1'] = %3;\n"
+                       "_layerIdToName['%3'] = '%1';\n")
             .arg(QString::fromStdString(layerName), efx, QString::number(id));
     m_jsEngine->evaluate(registerLayer);
 
@@ -6709,6 +6724,26 @@ QJSValue SceneObject::bootstrapLayerProxyForTesting(int32_t id, const std::strin
         m_jsEngine->evaluate(wek::qml_helper::jsLayerLookupExpr(QString::fromStdString(layerName)));
     m_globalObj.setProperty("thisLayer", thisLayerProxy);
     return thisLayerProxy;
+}
+
+void SceneObject::drainHostEffectVisibility() {
+    // Runs from every script loop, not just the property tick: a scene whose
+    // only getEffect(...).visible readers are text or color scripts has no
+    // property timer at all.  Draining also bounds the render-side queue.
+    if (! m_scene) return;
+    for (const auto& c : m_scene->drainEffectVisibilityChanges())
+        applyHostEffectVisibility(c.nodeId, c.effectIndex, c.visible);
+}
+
+void SceneObject::applyHostEffectVisibility(int32_t nodeId, int32_t effectIndex, bool visible) {
+    if (! m_jsEngine) return;
+    QJSValue fn = m_jsEngine->globalObject().property("_applyHostEffectVisible");
+    // Absent until the scene's layer table is installed; nothing to update then.
+    if (! fn.isCallable()) return;
+    QJSValue result = fn.call({ QJSValue(nodeId), QJSValue(effectIndex), QJSValue(visible) });
+    if (result.isError()) {
+        LOG_INFO("applyHostEffectVisibility error: %s", qPrintable(result.toString()));
+    }
 }
 
 void SceneObject::seedEffectVisibleScriptFromSourceForTesting(
@@ -6735,6 +6770,7 @@ void SceneObject::seedEffectVisibleScriptFromSourceForTesting(
     state.mediaStatusChangedFn     = result.property("mediaStatusChanged");
     state.currentVisible           = true;
     m_propertyScriptStates.push_back(std::move(state));
+    rebuildAllPropertyScriptsForTesting();
 }
 
 void SceneObject::installScriptApiGlobalsForTesting() {

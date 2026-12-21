@@ -328,6 +328,11 @@ public:
         return out;
     }
 
+    std::vector<EffectVisibilityChange> drainEffectVisibilityChanges() {
+        std::lock_guard<std::mutex> lk(m_effect_vis_changes_mutex);
+        return std::exchange(m_effect_vis_changes, {});
+    }
+
 private:
     void loadScene();
     bool applyUserPropsRuntime(const std::string& newJson);
@@ -386,10 +391,16 @@ private:
     // hence the mutex.
     audio::AudioBus::SpectrumConsumer m_audio_spectrum_lease;
     std::mutex                        m_audio_spectrum_lease_mutex;
-    FirstFrameCallback                m_first_frame_callback;
-    VideoDecodeFailedCallback         m_video_decode_failed_callback;
-    SceneLoadFailedCallback           m_scene_load_failed_callback;
-    std::string                       m_user_props_json;
+
+    // Written on the main looper thread (applyUserPropsRuntime), drained on the
+    // QML thread.
+    std::mutex                          m_effect_vis_changes_mutex;
+    std::vector<EffectVisibilityChange> m_effect_vis_changes;
+
+    FirstFrameCallback        m_first_frame_callback;
+    VideoDecodeFailedCallback m_video_decode_failed_callback;
+    SceneLoadFailedCallback   m_scene_load_failed_callback;
+    std::string               m_user_props_json;
     // Atomic: written on the main looper thread (loadScene) and read on the
     // QML thread (getOrthoSize / getParallaxInfo / drainAnimationEvents).  Every
     // access goes through .load()/.store() so a reload's re-publish can't tear
@@ -2721,6 +2732,10 @@ std::vector<AnimationEventInfo> SceneWallpaper::drainAnimationEvents() {
     return m_main_handler->drainAnimationEvents();
 }
 
+std::vector<EffectVisibilityChange> SceneWallpaper::drainEffectVisibilityChanges() {
+    return m_main_handler->drainEffectVisibilityChanges();
+}
+
 void SceneWallpaper::propertyAnimPlay(int32_t nodeId, const std::string& name) {
     m_main_handler->renderHandler()->propertyAnimCommand(nodeId, name, "play");
 }
@@ -3120,6 +3135,8 @@ bool MainHandler::applyUserPropsRuntime(const std::string& newJson) {
                              b.nodeId,
                              (int)visible);
                     m_render_handler->setEffectVisible(b.nodeId, b.effectIndex, visible);
+                    std::lock_guard<std::mutex> lk(m_effect_vis_changes_mutex);
+                    m_effect_vis_changes.push_back({ b.nodeId, b.effectIndex, visible });
                 } catch (const std::exception& e) {
                     LOG_INFO("Runtime effect visibility resolve error: '%s': %s",
                              propName.c_str(),
@@ -3202,6 +3219,14 @@ std::set<std::string> activeUserPropBindingNames(const std::set<std::string>& al
 
 void MainHandler::loadScene() {
     WEK_PROFILE_SCOPE("MainHandler::loadScene");
+    // MainHandler outlives wallpaper switches, and the queue is only drained by the script
+    // tick. Entries left from the previous wallpaper would be applied to whatever layer shares
+    // a node id in the next one. A fresh script engine seeds its effect visibility from the
+    // freshly resolved properties, so nothing queued before the load is still needed.
+    {
+        std::lock_guard<std::mutex> lk(m_effect_vis_changes_mutex);
+        m_effect_vis_changes.clear();
+    }
     if (m_source.empty() || m_assets.empty()) return;
     m_posted_pointsize.clear();
 

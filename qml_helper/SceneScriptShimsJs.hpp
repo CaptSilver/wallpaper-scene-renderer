@@ -760,6 +760,24 @@ var _layerList = [];
 // not once per frame.  Fresh per load since the QJSEngine is recreated on
 // every wallpaper switch.
 var _loggedUnknownLayers = {};
+// The renderer changed an effect's visibility behind the script's back (a user
+// property bound to it flipped).  Updates what getEffect(...).visible reads:
+// the cached proxy if one exists, and the layer's init state so a proxy created
+// later starts from the new value.  Deliberately does not queue _efxDirty --
+// the renderer already has this value.  `id` is a node id (_layerIdToName key).
+function _applyHostEffectVisible(id, idx, visible) {
+  var name = _layerIdToName[id];
+  var init = name !== undefined ? _layerInitStates[name] : null;
+  if (!init || !init.efx || !(idx >= 0 && idx < init.efx.length)) return false;
+  var efv = init.efv;
+  if (!efv) efv = init.efv = [];
+  while (efv.length < init.efx.length) efv.push(1);
+  efv[idx] = visible ? 1 : 0;
+  var layer = _layerCache[name];
+  var es = layer && layer._state._effStates ? layer._state._effStates[idx] : null;
+  if (es) es.visible = !!visible;
+  return true;
+}
 // The saved size as a Vec2, fresh on every call.  Scripts clamp drag targets by
 // writing into what they read, so a shared object would carry one script's edit
 // into the next read (and into every other layer's view of it).
@@ -1157,6 +1175,8 @@ function _makeLayerProxy(name) {
     // so `e.visible = !e.visible` is right on an effect that starts hidden.
     var efv = init ? init.efv : null;
     var es = { visible: efv && idx < efv.length ? !!efv[idx] : true, name: ename, _idx: idx };
+    if (!_s._effStates) _s._effStates = {};
+    _s._effStates[idx] = es;
     var ep = {};
     Object.defineProperty(ep, 'name', { get: function(){ return es.name; }, enumerable: true });
     Object.defineProperty(ep, 'visible', {

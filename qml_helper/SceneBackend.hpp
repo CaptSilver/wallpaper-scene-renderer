@@ -499,6 +499,11 @@ public:
                                   const std::vector<std::string>& effectNames) {
         return bootstrapLayerProxyForTesting(id, layerName, effectNames);
     }
+    // Pushes an effect visibility the renderer changed (a bound user property)
+    // into the script-side effect proxy, without queueing it back as a script
+    // write.  Called from the property-script tick; public so a test can drive it
+    // without a render thread.
+    void applyHostEffectVisibility(int32_t nodeId, int32_t effectIndex, bool visible);
     // Public aliases for the private eval slots so a test can tick dispatch.
     void evaluatePropertyScriptsForTesting();
     void evaluateTextScriptsForTesting();
@@ -566,6 +571,10 @@ private:
     void evaluateTextScripts();
     void evaluateColorScripts();
     void evaluatePropertyScripts();
+    // Pulls renderer-side effect visibility changes into the JS effect proxies.
+    void drainHostEffectVisibility();
+    // Test seeding: re-sorts the property script states and rebuilds the JS-side run list.
+    void rebuildAllPropertyScriptsForTesting();
     void cleanupTextScripts();
 
     // A3-T2 — run an untrusted-JS dispatch under the off-thread watchdog.
