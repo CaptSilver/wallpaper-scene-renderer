@@ -56,7 +56,7 @@ bool Load(VkInstance instance, InstanceDispatch& dld) noexcept {
     X(vkGetSwapchainImagesKHR);
     X(vkQueuePresentKHR);
 
-    return X(vkDestroyInstance) && X(vkCreateDevice) && X(vkDestroyDevice) && X(vkDestroyDevice) &&
+    return X(vkDestroyInstance) && X(vkCreateDevice) && X(vkDestroyDevice) &&
            X(vkEnumerateDeviceExtensionProperties) && X(vkEnumeratePhysicalDevices) &&
            X(vkGetDeviceProcAddr) && X(vkGetPhysicalDeviceFormatProperties) &&
            X(vkGetPhysicalDeviceMemoryProperties) && X(vkGetPhysicalDeviceMemoryProperties2) &&
@@ -68,12 +68,10 @@ bool Load(VkDevice device, DeviceDispatch& dld) noexcept {
 #define X(name) Proc(dld.name, dld, #name, device)
     X(vkAcquireNextImageKHR);
     X(vkAllocateCommandBuffers);
-    X(vkAllocateDescriptorSets);
     X(vkAllocateMemory);
     X(vkBeginCommandBuffer);
     X(vkBindBufferMemory);
     X(vkBindImageMemory);
-    X(vkCmdBeginQuery);
     X(vkCmdBeginRenderPass);
     X(vkCmdBindDescriptorSets);
     X(vkCmdBindIndexBuffer);
@@ -90,36 +88,21 @@ bool Load(VkDevice device, DeviceDispatch& dld) noexcept {
     X(vkCmdDispatch);
     X(vkCmdDraw);
     X(vkCmdDrawIndexed);
-    X(vkCmdEndQuery);
     X(vkCmdEndRenderPass);
-    X(vkCmdEndDebugUtilsLabelEXT);
     X(vkCmdFillBuffer);
     X(vkCmdPipelineBarrier);
     X(vkCmdPushConstants);
     X(vkCmdPushDescriptorSetKHR);
     X(vkCmdPushDescriptorSetWithTemplateKHR);
     X(vkCmdResetQueryPool);
-    X(vkCmdSetBlendConstants);
-    X(vkCmdSetDepthBias);
-    X(vkCmdSetDepthBounds);
     X(vkCmdSetEvent);
     X(vkCmdSetScissor);
-    X(vkCmdSetStencilCompareMask);
-    X(vkCmdSetStencilReference);
-    X(vkCmdSetStencilWriteMask);
     X(vkCmdSetViewport);
     X(vkCmdWaitEvents);
     X(vkCmdWriteTimestamp);
-    X(vkCmdSetLineWidth);
     X(vkCmdResolveImage);
-    X(vkCreateBuffer);
-    X(vkCreateBufferView);
     X(vkCreateCommandPool);
-    X(vkCreateComputePipelines);
-    X(vkCreateDescriptorPool);
     X(vkCreateDescriptorSetLayout);
-    X(vkCreateDescriptorUpdateTemplateKHR);
-    X(vkCreateEvent);
     X(vkCreateFence);
     X(vkCreateFramebuffer);
     X(vkCreateGraphicsPipelines);
@@ -133,13 +116,8 @@ bool Load(VkDevice device, DeviceDispatch& dld) noexcept {
     X(vkCreateSemaphore);
     X(vkCreateShaderModule);
     X(vkCreateSwapchainKHR);
-    X(vkDestroyBuffer);
-    X(vkDestroyBufferView);
     X(vkDestroyCommandPool);
-    X(vkDestroyDescriptorPool);
     X(vkDestroyDescriptorSetLayout);
-    X(vkDestroyDescriptorUpdateTemplateKHR);
-    X(vkDestroyEvent);
     X(vkDestroyFence);
     X(vkDestroyFramebuffer);
     X(vkDestroyImage);
@@ -156,29 +134,19 @@ bool Load(VkDevice device, DeviceDispatch& dld) noexcept {
     X(vkDeviceWaitIdle);
     X(vkEndCommandBuffer);
     X(vkFreeCommandBuffers);
-    X(vkFreeDescriptorSets);
     X(vkFreeMemory);
-    X(vkGetBufferMemoryRequirements2);
     X(vkGetDeviceQueue);
-    X(vkGetEventStatus);
     X(vkGetFenceStatus);
     X(vkGetImageMemoryRequirements);
     X(vkGetMemoryFdKHR);
     X(vkGetSemaphoreFdKHR);
     X(vkGetQueryPoolResults);
     X(vkGetPipelineCacheData);
-    X(vkGetPipelineExecutablePropertiesKHR);
-    X(vkGetPipelineExecutableStatisticsKHR);
-    X(vkGetSemaphoreCounterValueKHR);
     X(vkMapMemory);
     X(vkQueueSubmit);
     X(vkQueueWaitIdle);
     X(vkResetFences);
-    X(vkSetDebugUtilsObjectNameEXT);
-    X(vkSetDebugUtilsObjectTagEXT);
     X(vkUnmapMemory);
-    X(vkUpdateDescriptorSetWithTemplateKHR);
-    X(vkUpdateDescriptorSets);
     X(vkWaitForFences);
     X(vkWaitSemaphoresKHR);
 #undef X

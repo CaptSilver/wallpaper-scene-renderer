@@ -83,13 +83,10 @@ struct InstanceDispatch {
 struct DeviceDispatch : InstanceDispatch {
     PFN_vkAcquireNextImageKHR                 vkAcquireNextImageKHR {};
     PFN_vkAllocateCommandBuffers              vkAllocateCommandBuffers {};
-    PFN_vkAllocateDescriptorSets              vkAllocateDescriptorSets {};
     PFN_vkAllocateMemory                      vkAllocateMemory {};
     PFN_vkBeginCommandBuffer                  vkBeginCommandBuffer {};
     PFN_vkBindBufferMemory                    vkBindBufferMemory {};
     PFN_vkBindImageMemory                     vkBindImageMemory {};
-    PFN_vkCmdBeginDebugUtilsLabelEXT          vkCmdBeginDebugUtilsLabelEXT {};
-    PFN_vkCmdBeginQuery                       vkCmdBeginQuery {};
     PFN_vkCmdBeginRenderPass                  vkCmdBeginRenderPass {};
     PFN_vkCmdBindDescriptorSets               vkCmdBindDescriptorSets {};
     PFN_vkCmdBindIndexBuffer                  vkCmdBindIndexBuffer {};
@@ -106,8 +103,6 @@ struct DeviceDispatch : InstanceDispatch {
     PFN_vkCmdDispatch                         vkCmdDispatch {};
     PFN_vkCmdDraw                             vkCmdDraw {};
     PFN_vkCmdDrawIndexed                      vkCmdDrawIndexed {};
-    PFN_vkCmdEndDebugUtilsLabelEXT            vkCmdEndDebugUtilsLabelEXT {};
-    PFN_vkCmdEndQuery                         vkCmdEndQuery {};
     PFN_vkCmdEndRenderPass                    vkCmdEndRenderPass {};
     PFN_vkCmdFillBuffer                       vkCmdFillBuffer {};
     PFN_vkCmdPipelineBarrier                  vkCmdPipelineBarrier {};
@@ -116,26 +111,13 @@ struct DeviceDispatch : InstanceDispatch {
     PFN_vkCmdPushDescriptorSetWithTemplateKHR vkCmdPushDescriptorSetWithTemplateKHR {};
     PFN_vkCmdResetQueryPool                   vkCmdResetQueryPool {};
     PFN_vkCmdResolveImage                     vkCmdResolveImage {};
-    PFN_vkCmdSetBlendConstants                vkCmdSetBlendConstants {};
-    PFN_vkCmdSetDepthBias                     vkCmdSetDepthBias {};
-    PFN_vkCmdSetDepthBounds                   vkCmdSetDepthBounds {};
     PFN_vkCmdSetEvent                         vkCmdSetEvent {};
-    PFN_vkCmdSetLineWidth                     vkCmdSetLineWidth {};
     PFN_vkCmdSetScissor                       vkCmdSetScissor {};
-    PFN_vkCmdSetStencilCompareMask            vkCmdSetStencilCompareMask {};
-    PFN_vkCmdSetStencilReference              vkCmdSetStencilReference {};
-    PFN_vkCmdSetStencilWriteMask              vkCmdSetStencilWriteMask {};
     PFN_vkCmdSetViewport                      vkCmdSetViewport {};
     PFN_vkCmdWaitEvents                       vkCmdWaitEvents {};
     PFN_vkCmdWriteTimestamp                   vkCmdWriteTimestamp {};
-    PFN_vkCreateBuffer                        vkCreateBuffer {};
-    PFN_vkCreateBufferView                    vkCreateBufferView {};
     PFN_vkCreateCommandPool                   vkCreateCommandPool {};
-    PFN_vkCreateComputePipelines              vkCreateComputePipelines {};
-    PFN_vkCreateDescriptorPool                vkCreateDescriptorPool {};
     PFN_vkCreateDescriptorSetLayout           vkCreateDescriptorSetLayout {};
-    PFN_vkCreateDescriptorUpdateTemplateKHR   vkCreateDescriptorUpdateTemplateKHR {};
-    PFN_vkCreateEvent                         vkCreateEvent {};
     PFN_vkCreateFence                         vkCreateFence {};
     PFN_vkCreateFramebuffer                   vkCreateFramebuffer {};
     PFN_vkCreateGraphicsPipelines             vkCreateGraphicsPipelines {};
@@ -149,13 +131,8 @@ struct DeviceDispatch : InstanceDispatch {
     PFN_vkCreateSemaphore                     vkCreateSemaphore {};
     PFN_vkCreateShaderModule                  vkCreateShaderModule {};
     PFN_vkCreateSwapchainKHR                  vkCreateSwapchainKHR {};
-    PFN_vkDestroyBuffer                       vkDestroyBuffer {};
-    PFN_vkDestroyBufferView                   vkDestroyBufferView {};
     PFN_vkDestroyCommandPool                  vkDestroyCommandPool {};
-    PFN_vkDestroyDescriptorPool               vkDestroyDescriptorPool {};
     PFN_vkDestroyDescriptorSetLayout          vkDestroyDescriptorSetLayout {};
-    PFN_vkDestroyDescriptorUpdateTemplateKHR  vkDestroyDescriptorUpdateTemplateKHR {};
-    PFN_vkDestroyEvent                        vkDestroyEvent {};
     PFN_vkDestroyFence                        vkDestroyFence {};
     PFN_vkDestroyFramebuffer                  vkDestroyFramebuffer {};
     PFN_vkDestroyImage                        vkDestroyImage {};
@@ -172,32 +149,21 @@ struct DeviceDispatch : InstanceDispatch {
     PFN_vkDeviceWaitIdle                      vkDeviceWaitIdle {};
     PFN_vkEndCommandBuffer                    vkEndCommandBuffer {};
     PFN_vkFreeCommandBuffers                  vkFreeCommandBuffers {};
-    PFN_vkFreeDescriptorSets                  vkFreeDescriptorSets {};
     PFN_vkFreeMemory                          vkFreeMemory {};
-    PFN_vkGetBufferMemoryRequirements2        vkGetBufferMemoryRequirements2 {};
     PFN_vkGetDeviceQueue                      vkGetDeviceQueue {};
-    PFN_vkGetEventStatus                      vkGetEventStatus {};
     PFN_vkGetFenceStatus                      vkGetFenceStatus {};
     PFN_vkGetImageMemoryRequirements          vkGetImageMemoryRequirements {};
     PFN_vkGetMemoryFdKHR                      vkGetMemoryFdKHR {};
     PFN_vkGetSemaphoreFdKHR                   vkGetSemaphoreFdKHR {};
     PFN_vkGetPipelineCacheData                vkGetPipelineCacheData {};
-    PFN_vkGetPipelineExecutablePropertiesKHR  vkGetPipelineExecutablePropertiesKHR {};
-    PFN_vkGetPipelineExecutableStatisticsKHR  vkGetPipelineExecutableStatisticsKHR {};
     PFN_vkGetQueryPoolResults                 vkGetQueryPoolResults {};
-    PFN_vkGetSemaphoreCounterValueKHR         vkGetSemaphoreCounterValueKHR {};
     PFN_vkMapMemory                           vkMapMemory {};
     PFN_vkQueueSubmit                         vkQueueSubmit {};
     PFN_vkQueueWaitIdle                       vkQueueWaitIdle {};
     PFN_vkResetFences                         vkResetFences {};
     PFN_vkUnmapMemory                         vkUnmapMemory {};
-    PFN_vkUpdateDescriptorSetWithTemplateKHR  vkUpdateDescriptorSetWithTemplateKHR {};
-    PFN_vkUpdateDescriptorSets                vkUpdateDescriptorSets {};
     PFN_vkWaitForFences                       vkWaitForFences {};
     PFN_vkWaitSemaphoresKHR                   vkWaitSemaphoresKHR {};
-
-    PFN_vkSetDebugUtilsObjectNameEXT vkSetDebugUtilsObjectNameEXT {};
-    PFN_vkSetDebugUtilsObjectTagEXT  vkSetDebugUtilsObjectTagEXT {};
 };
 
 template<typename THandle, typename Type = typename THandle::handle_type>
@@ -217,7 +183,7 @@ public:
     /// Construct an empty allocation.
     PoolAllocations() = default;
 
-    /// Construct an allocation. Errors are reported through IsOutOfPoolMemory().
+    /// Construct an allocation.
     explicit PoolAllocations(std::unique_ptr<AllocationType[]> allocations_, std::size_t num_,
                              VkDevice device_, PoolType pool_, const DeviceDispatch& dld_) noexcept
         : allocations { std::move(allocations_) },
@@ -262,9 +228,6 @@ public:
     /// Returns the allocation in the specified index.
     /// @pre index < size()
     AllocationType operator[](std::size_t index) const noexcept { return allocations[index]; }
-
-    /// True when a pool fails to construct.
-    bool IsOutOfPoolMemory() const noexcept { return ! device; }
 
 private:
     /// Destroys the held allocations if they exist.
@@ -486,10 +449,6 @@ public:
     // Exports the semaphore as an opaque fd; the caller owns the fd.
     VkResult GetFdKHR(int*) const;
 
-    VkResult GetCounter(uint64_t* value) const {
-        return dld->vkGetSemaphoreCounterValueKHR(owner, handle, value);
-    }
-
     // VK_TIMEOUT
     VkResult Wait(uint64_t value, uint64_t timeout = std::numeric_limits<uint64_t>::max()) const {
         const VkSemaphoreWaitInfoKHR wait_info {
@@ -584,15 +543,6 @@ public:
 
     void EndRenderPass() const noexcept { dld->vkCmdEndRenderPass(handle); }
 
-    void BeginQuery(VkQueryPool query_pool, uint32_t query,
-                    VkQueryControlFlags flags) const noexcept {
-        dld->vkCmdBeginQuery(handle, query_pool, query, flags);
-    }
-
-    void EndQuery(VkQueryPool query_pool, uint32_t query) const noexcept {
-        dld->vkCmdEndQuery(handle, query_pool, query);
-    }
-
     void ResetQueryPool(VkQueryPool pool, uint32_t first, uint32_t count) const noexcept {
         dld->vkCmdResetQueryPool(handle, pool, first, count);
     }
@@ -638,10 +588,6 @@ public:
     void BindVertexBuffers(uint32_t first, uint32_t count, const VkBuffer* buffers,
                            const VkDeviceSize* offsets) const noexcept {
         dld->vkCmdBindVertexBuffers(handle, first, count, buffers, offsets);
-    }
-
-    void BindVertexBuffer(uint32_t binding, VkBuffer buffer, VkDeviceSize offset) const noexcept {
-        BindVertexBuffers(binding, 1, &buffer, &offset);
     }
 
     void Draw(uint32_t vertex_count, uint32_t instance_count, uint32_t first_vertex,
@@ -784,30 +730,6 @@ public:
         dld->vkCmdSetScissor(handle, first, scissors.size(), scissors.data());
     }
 
-    void SetBlendConstants(const float blend_constants[4]) const noexcept {
-        dld->vkCmdSetBlendConstants(handle, blend_constants);
-    }
-
-    void SetStencilCompareMask(VkStencilFaceFlags face_mask, uint32_t compare_mask) const noexcept {
-        dld->vkCmdSetStencilCompareMask(handle, face_mask, compare_mask);
-    }
-
-    void SetStencilReference(VkStencilFaceFlags face_mask, uint32_t reference) const noexcept {
-        dld->vkCmdSetStencilReference(handle, face_mask, reference);
-    }
-
-    void SetStencilWriteMask(VkStencilFaceFlags face_mask, uint32_t write_mask) const noexcept {
-        dld->vkCmdSetStencilWriteMask(handle, face_mask, write_mask);
-    }
-
-    void SetDepthBias(float constant_factor, float clamp, float slope_factor) const noexcept {
-        dld->vkCmdSetDepthBias(handle, constant_factor, clamp, slope_factor);
-    }
-
-    void SetDepthBounds(float min_depth_bounds, float max_depth_bounds) const noexcept {
-        dld->vkCmdSetDepthBounds(handle, min_depth_bounds, max_depth_bounds);
-    }
-
     void SetEvent(VkEvent event, VkPipelineStageFlags stage_flags) const noexcept {
         dld->vkCmdSetEvent(handle, event, stage_flags);
     }
@@ -828,18 +750,6 @@ public:
                              image_barriers.size(),
                              image_barriers.data());
     }
-
-    void BeginDebugUtilsLabelEXT(const char* label, std::span<float, 4> color) const noexcept {
-        const VkDebugUtilsLabelEXT label_info {
-            .sType      = VK_STRUCTURE_TYPE_DEBUG_UTILS_LABEL_EXT,
-            .pNext      = nullptr,
-            .pLabelName = label,
-            .color { color[0], color[1], color[2], color[3] },
-        };
-        dld->vkCmdBeginDebugUtilsLabelEXT(handle, &label_info);
-    }
-
-    void EndDebugUtilsLabelEXT() const noexcept { dld->vkCmdEndDebugUtilsLabelEXT(handle); }
 };
 
 std::optional<std::vector<VkExtensionProperties>>
