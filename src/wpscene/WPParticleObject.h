@@ -100,7 +100,7 @@ public:
     float                  audioprocessing { 1.0f };
     bool                   audio_we_shape_authored { false };
     i32                    controlpoint { 0 };
-    i32                    id;
+    i32                    id { -1 };
     EFlags                 flags;
     std::string            name;
     float                  rate { 5.0f };
@@ -232,7 +232,7 @@ inline double OverrideTimeScale(const ParticleInstanceoverride& over) {
 class WPParticleObject {
 public:
     bool                     FromJson(const nlohmann::json&, fs::VFS&);
-    int32_t                  id;
+    int32_t                  id { -1 };
     int32_t                  parent_id { -1 };
     std::string              name;
     std::array<float, 3>     origin { 0.0f, 0.0f, 0.0f };

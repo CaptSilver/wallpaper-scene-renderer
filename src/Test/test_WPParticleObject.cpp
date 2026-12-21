@@ -5,6 +5,8 @@
 #include "wpscene/WPParticleObject.h"
 
 #include <memory>
+#include <cstring>
+#include <new>
 #include <nlohmann/json.hpp>
 #include <unordered_map>
 
@@ -121,6 +123,15 @@ TEST_SUITE("ParticleRender::FromJson") {
 }
 
 TEST_SUITE("Emitter::FromJson") {
+    TEST_CASE("missing id defaults to -1") {
+        alignas(Emitter) unsigned char buf[sizeof(Emitter)];
+        std::memset(buf, 0xAB, sizeof(buf));
+        auto* e = new (buf) Emitter;
+        REQUIRE(e->FromJson(nlohmann::json::parse(R"({"name": "box"})")));
+        CHECK(e->id == -1);
+        e->~Emitter();
+    }
+
     TEST_CASE("baseline fields parse") {
         auto e = ParseEmitter(R"({
             "name": "box", "id": 5,
@@ -518,6 +529,22 @@ TEST_SUITE("ParticleChild::FromJson") {
 }
 
 TEST_SUITE("WPParticleObject::FromJson") {
+    TEST_CASE("missing id defaults to -1") {
+        auto vfs = Vfs({
+            { "particles/myFx.json", kMinimalParticleFile },
+            { "materials/util/m.json", kFlatMat },
+        });
+        auto j   = nlohmann::json::parse(R"({"particle": "particles/myFx.json"})");
+        // Construct over dirty storage so an uninitialised member shows up as
+        // garbage instead of whatever zeros the stack happened to hold.
+        alignas(WPParticleObject) unsigned char buf[sizeof(WPParticleObject)];
+        std::memset(buf, 0xAB, sizeof(buf));
+        auto* obj = new (buf) WPParticleObject;
+        REQUIRE(obj->FromJson(j, *vfs));
+        CHECK(obj->id == -1);
+        obj->~WPParticleObject();
+    }
+
     TEST_CASE("complete particle object parses end-to-end") {
         auto vfs = Vfs({
             { "particles/myFx.json",   kMinimalParticleFile },
