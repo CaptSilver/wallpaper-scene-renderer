@@ -42,8 +42,7 @@ SceneVertexArray::SceneVertexArray(SceneVertexArray&& o) noexcept
       m_pData(std::move(o.m_pData)),
       m_oneSize(o.m_oneSize),
       m_size(o.m_size),
-      m_capacity(o.m_capacity),
-      m_id(o.m_id) {}
+      m_capacity(o.m_capacity) {}
 
 SceneVertexArray& SceneVertexArray::operator=(SceneVertexArray&& o) noexcept {
     m_attributes = std::move(o.m_attributes);
@@ -51,7 +50,6 @@ SceneVertexArray& SceneVertexArray::operator=(SceneVertexArray&& o) noexcept {
     m_oneSize    = o.m_oneSize;
     m_size       = o.m_size;
     m_capacity   = o.m_capacity;
-    m_id         = o.m_id;
     return *this;
 }
 

@@ -44,15 +44,13 @@ TEST_SUITE("SceneMesh") {
         SceneMesh         m;
         std::vector<Attr> attrs { Attr {
             .name = "p", .type = VertexType::FLOAT1, .padding = false } };
-        SceneVertexArray  v(attrs, 1);
-        v.SetID(99);
+        SceneVertexArray  v(attrs, 3);
         m.AddVertexArray(std::move(v));
-        CHECK(m.GetVertexArray(0).ID() == 99u);
+        CHECK(m.GetVertexArray(0).CapacitySize() == 3);
 
-        SceneIndexArray i(1);
-        i.SetID(77);
+        SceneIndexArray i(5);
         m.AddIndexArray(std::move(i));
-        CHECK(m.GetIndexArray(0).ID() == 77u);
+        CHECK(m.GetIndexArray(0).CapacityCount() == 15);
     }
 
     TEST_CASE("SetPrimitive / SetPointSize accessors") {

@@ -58,9 +58,6 @@ public:
     usize CapacityCount() const { return m_capacity; }
     usize CapacitySizeof() const { return m_capacity * Unit_Byte_Size; }
 
-    uint32_t ID() const { return m_id; }
-    void     SetID(uint32_t id) { m_id = id; }
-
 private:
     // Not named `slots` — Qt defines that as a keyword macro, and this header
     // reaches the QML bridge through Scene.h.
@@ -84,7 +81,5 @@ private:
     usize m_render_size { std::numeric_limits<usize>::max() };
 
     IndexWidth m_width { IndexWidth::U16 };
-
-    uint32_t m_id;
 };
 } // namespace wallpaper

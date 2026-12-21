@@ -18,8 +18,7 @@ SceneIndexArray::SceneIndexArray(SceneIndexArray&& o) noexcept
       m_size(o.m_size),
       m_capacity(o.m_capacity),
       m_render_size(o.m_render_size),
-      m_width(o.m_width),
-      m_id(o.m_id) {}
+      m_width(o.m_width) {}
 
 bool SceneIndexArray::IncreaseCheckSet(size_t nsize) {
     if (nsize > CapacitySizeof()) return false;

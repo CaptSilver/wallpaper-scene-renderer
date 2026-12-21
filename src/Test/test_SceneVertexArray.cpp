@@ -321,11 +321,9 @@ TEST_SUITE("SceneVertexArray.Lifecycle") {
         SceneVertexArray     a(attrs, 2);
         std::array<float, 6> data { 1, 2, 3, 4, 5, 6 };
         a.SetVertexs(0, std::span<const float>(data.data(), data.size()));
-        a.SetID(77);
 
         SceneVertexArray b(std::move(a));
         CHECK(b.VertexCount() == 2);
-        CHECK(b.ID() == 77u);
         CHECK(b.Data()[0] == doctest::Approx(1.f));
         CHECK(b.Data()[5] == doctest::Approx(6.f));
     }
@@ -336,26 +334,15 @@ TEST_SUITE("SceneVertexArray.Lifecycle") {
         SceneVertexArray     a(attrs, 4);
         std::array<float, 3> da { 10, 20, 30 };
         a.SetVertexs(0, std::span<const float>(da.data(), da.size()));
-        a.SetID(1);
 
         SceneVertexArray     b(attrs, 1);
         std::array<float, 1> db { 99 };
         b.SetVertexs(0, std::span<const float>(db.data(), db.size()));
-        b.SetID(2);
 
         b = std::move(a);
         CHECK(b.VertexCount() == 3);
-        CHECK(b.ID() == 1u);
         CHECK(b.Data()[0] == doctest::Approx(10.f));
         CHECK(b.Data()[2] == doctest::Approx(30.f));
-    }
-
-    TEST_CASE("ID setter/getter roundtrip") {
-        std::vector<Attr> attrs { Attr {
-            .name = "pos", .type = VertexType::FLOAT1, .padding = false } };
-        SceneVertexArray  arr(attrs, 1);
-        arr.SetID(0xF00D);
-        CHECK(arr.ID() == 0xF00Du);
     }
 
 } // Lifecycle

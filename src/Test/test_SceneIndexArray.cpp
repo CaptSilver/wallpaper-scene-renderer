@@ -117,20 +117,12 @@ TEST_SUITE("SceneIndexArray") {
         CHECK(arr.RenderDataCount() == 6);
     }
 
-    TEST_CASE("ID setter and getter") {
-        SceneIndexArray arr(1);
-        arr.SetID(0xCAFE);
-        CHECK(arr.ID() == 0xCAFEu);
-    }
-
     TEST_CASE("move constructor transfers ownership") {
         std::array<uint32_t, 4> src { 9, 8, 7, 6 };
         SceneIndexArray         a(std::span<const uint32_t>(src.data(), src.size()));
-        a.SetID(123);
 
         SceneIndexArray b(std::move(a));
         CHECK(b.DataCount() == 4);
-        CHECK(b.ID() == 123u);
         for (std::size_t i = 0; i < src.size(); ++i) CHECK(b.Data()[i] == src[i]);
     }
 

@@ -60,9 +60,6 @@ public:
     const auto&                                  Attributes() const { return m_attributes; }
     Map<std::string, SceneVertexAttributeOffset> GetAttrOffsetMap() const;
 
-    uint32_t ID() const { return m_id; }
-    void     SetID(uint32_t id) { m_id = id; }
-
     static uint8_t TypeCount(VertexType);
     static uint8_t RealAttributeSize(const SceneVertexAttribute&);
 
@@ -78,7 +75,5 @@ private:
     usize                    m_size { 0 };
     usize                    m_capacity { 0 };
     usize                    m_render_vertex_count { 0 };
-
-    uint32_t m_id;
 };
 } // namespace wallpaper
