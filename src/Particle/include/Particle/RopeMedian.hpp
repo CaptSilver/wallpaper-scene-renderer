@@ -5,7 +5,7 @@
 namespace wallpaper
 {
 
-// Spec 11 — upper-median of rope segment lengths, computed WITHOUT reordering
+// Upper-median of rope segment lengths, computed WITHOUT reordering
 // `seg_lens` (the GS rope outlier loop reads seg_lens[ai-1] by original index
 // after the median is taken) and WITHOUT a per-frame allocation: the caller
 // passes a reusable `scratch` buffer that retains capacity across frames, so

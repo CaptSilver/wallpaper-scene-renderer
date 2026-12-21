@@ -332,9 +332,10 @@ inline size_t GenRopeParticleDataGS(std::span<const Particle> particles, const V
 
     float trail_length = (float)alive.size();
 
-    // Precompute positions for Catmull-Rom tangent calculation.  resize() on
-    // shrink keeps capacity; on grow it default-constructs new tail elements
-    // which the write loop immediately overwrites — identical observable
+    // Per-particle positions; they feed the segment lengths, the outlier
+    // guard and each segment's endpoints.  resize() on shrink keeps capacity;
+    // on grow it default-constructs new tail elements which the write loop
+    // immediately overwrites — identical observable
     // semantics to `std::vector<Vector3f> positions(n)`.
     static thread_local std::vector<Vector3f> positions;
     positions.resize(alive.size());
@@ -368,7 +369,7 @@ inline size_t GenRopeParticleDataGS(std::span<const Particle> particles, const V
     g_lastRopeProbe.seg_lens_capacity  = seg_lens.capacity();
     g_lastRopeProbe.seg_lens_data      = seg_lens.data();
 
-    // Spec 11 — median over a reused scratch buffer; no per-frame `sorted` copy
+    // Median over a reused scratch buffer; no per-frame `sorted` copy
     // allocation, and seg_lens is left in original order for the outlier loop
     // below.  GenGLData runs only on the render thread, so a function-local
     // thread_local retains capacity across frames safely.
@@ -408,19 +409,8 @@ inline size_t GenRopeParticleDataGS(std::span<const Particle> particles, const V
         specOp(p, { &lifetime });
         float trail_position = (float)(ai - 1);
 
-        Vector3f sp_pos  = positions[ai - 1];
-        Vector3f ep_pos  = positions[ai];
-        Vector3f pos_vec = ep_pos - sp_pos;
-
-        // Tangents for Catmull-Rom
-        Vector3f tan_start = pos_vec;
-        if (ai >= 2) {
-            tan_start = (positions[ai] - positions[ai - 2]) * 0.5f;
-        }
-        Vector3f tan_end = pos_vec;
-        if (ai + 1 < alive.size()) {
-            tan_end = (positions[ai + 1] - positions[ai - 1]) * 0.5f;
-        }
+        Vector3f sp_pos = positions[ai - 1];
+        Vector3f ep_pos = positions[ai];
 
         // Add lightning-like jaggedness using rotation property.
         // We use rotation.x and rotation.y as noise sources.

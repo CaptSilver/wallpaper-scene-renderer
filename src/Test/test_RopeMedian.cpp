@@ -5,7 +5,7 @@
 
 using wallpaper::ropeSegmentMedian;
 
-// Reference: the exact computation the GS rope gen did before Spec 11.
+// Reference: the exact computation the GS rope gen did before the scratch-buffer median.
 static float referenceMedian(const std::vector<float>& seg_lens) {
     if (seg_lens.empty()) return 0.0f;
     auto sorted = seg_lens;
@@ -13,7 +13,7 @@ static float referenceMedian(const std::vector<float>& seg_lens) {
     return sorted[sorted.size() / 2];
 }
 
-TEST_SUITE("RopeMedian (Spec 11)") {
+TEST_SUITE("RopeMedian") {
     TEST_CASE("empty input -> 0 median (matches reference)") {
         std::vector<float> seg, scratch;
         CHECK(ropeSegmentMedian(seg, scratch) == 0.0f);
@@ -52,4 +52,4 @@ TEST_SUITE("RopeMedian (Spec 11)") {
         CHECK(m2 == doctest::Approx(referenceMedian(small)));
         CHECK(m2 == doctest::Approx(2.0f));
     }
-} // TEST_SUITE RopeMedian (Spec 11)
+} // TEST_SUITE RopeMedian
