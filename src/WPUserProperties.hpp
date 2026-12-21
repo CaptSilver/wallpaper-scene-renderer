@@ -92,11 +92,15 @@ public:
         if (userField.is_string()) {
             // Simple case: {"user": "propname", "value": default}
             propName = userField.get<std::string>();
-        } else if (userField.is_object() && userField.contains("name")) {
+        } else if (userField.is_object() && userField.contains("name") &&
+                   userField["name"].is_string()) {
             // Conditional case: {"user": {"condition": "x", "name": "propname"}, "value": default}
+            // A non-string name takes the unknown-format path, as UserPropertyNameOf does.
             propName = userField["name"].get<std::string>();
             if (userField.contains("condition")) {
-                condition = userField["condition"].get<std::string>();
+                // A non-string condition is compared by its JSON text, as ConditionHolds does.
+                const auto& c = userField["condition"];
+                condition     = c.is_string() ? c.get<std::string>() : c.dump();
             }
         } else {
             // Unknown format, return value or original

@@ -189,6 +189,42 @@ TEST_SUITE("WPUserProperties::ApplyOverrides") {
 // ===========================================================================
 
 TEST_SUITE("WPUserProperties::ResolveValue") {
+    TEST_CASE("a numeric condition is compared by its JSON text") {
+        WPUserProperties props;
+        props.SetProperty("mode", "6");
+        nlohmann::json match = { { "user", { { "name", "mode" }, { "condition", 6 } } },
+                                 { "value", true } };
+        nlohmann::json miss  = { { "user", { { "name", "mode" }, { "condition", 7 } } },
+                                 { "value", true } };
+        nlohmann::json out;
+        CHECK_NOTHROW(out = props.ResolveValue(match));
+        CHECK(out == true);
+        CHECK_NOTHROW(out = props.ResolveValue(miss));
+        CHECK(out == false);
+    }
+
+    TEST_CASE("a bool or null condition does not throw") {
+        WPUserProperties props;
+        props.SetProperty("flag", true);
+        nlohmann::json b = { { "user", { { "name", "flag" }, { "condition", true } } },
+                             { "value", true } };
+        nlohmann::json n = { { "user", { { "name", "flag" }, { "condition", nullptr } } },
+                             { "value", true } };
+        nlohmann::json out;
+        CHECK_NOTHROW(out = props.ResolveValue(b));
+        CHECK(out == true);
+        CHECK_NOTHROW(out = props.ResolveValue(n));
+        CHECK(out == false);
+    }
+
+    TEST_CASE("a non-string name falls back to the default value") {
+        WPUserProperties props;
+        nlohmann::json   ref = { { "user", { { "name", 5 } } }, { "value", 1 } };
+        nlohmann::json   out;
+        CHECK_NOTHROW(out = props.ResolveValue(ref));
+        CHECK(out == 1);
+    }
+
     TEST_CASE("non-object pass-through") {
         WPUserProperties props;
         auto             result = props.ResolveValue(42);
