@@ -39,6 +39,45 @@ TEST_SUITE("WPJson.ParseJson") {
         CHECK(out["a"].get<int>() == 1);
     }
 
+    // A quote inside a comment must not open a string in the repair scanners.
+    TEST_CASE("odd quote in a line comment does not hide a trailing comma") {
+        njson out;
+        REQUIRE(PARSE_JSON("{ // 5\" screen\n \"a\":[1,2,], }", out));
+        CHECK(out["a"] == njson::array({ 1, 2 }));
+    }
+
+    TEST_CASE("odd quote in a block comment does not hide a trailing comma") {
+        njson out;
+        REQUIRE(PARSE_JSON("{ /* 5\" screen */ \"a\":[1,2,], }", out));
+        CHECK(out["a"] == njson::array({ 1, 2 }));
+    }
+
+    TEST_CASE("odd quote in a comment leaves a comma-word string alone") {
+        njson out;
+        REQUIRE(PARSE_JSON("{ // 5\" screen\n \"a\":\"Hello, world\" }", out));
+        CHECK(out["a"].get<std::string>() == "Hello, world");
+    }
+
+    TEST_CASE("odd quote in a comment leaves a zero-led digit string alone") {
+        njson out;
+        REQUIRE(PARSE_JSON("{ // 5\" screen\n \"a\":\"Agent 007\" }", out));
+        CHECK(out["a"].get<std::string>() == "Agent 007");
+    }
+
+    TEST_CASE("block comment between a comma and the closing bracket is tolerated") {
+        njson out;
+        REQUIRE(PARSE_JSON("[1,2, /* x */ ]", out));
+        CHECK(out == njson::array({ 1, 2 }));
+    }
+
+    TEST_CASE("comment markers inside a string are not comments") {
+        njson out;
+        REQUIRE(PARSE_JSON("{\"u\":\"http://x,]\", \"b\":\"/* 007\", \"c\":[1,],}", out));
+        CHECK(out["u"].get<std::string>() == "http://x,]");
+        CHECK(out["b"].get<std::string>() == "/* 007");
+        CHECK(out["c"] == njson::array({ 1 }));
+    }
+
     TEST_CASE("malformed JSON returns false") {
         njson out;
         CHECK_FALSE(PARSE_JSON("{not json}", out));
@@ -434,6 +473,17 @@ TEST_SUITE("WPJson.StripLeadingZeros") {
         CHECK(StripLeadingZeros(R"(0)") == R"(0)");           // standalone zero kept
         CHECK(StripLeadingZeros(R"({"x":0})") == R"({"x":0})");
         CHECK(StripLeadingZeros(R"([0])") == R"([0])");
+    }
+
+    TEST_CASE("strips a leading zero at the very start of the source") {
+        CHECK(StripLeadingZeros("01") == "1");
+    }
+
+    TEST_CASE("a comment before a number counts as whitespace") {
+        CHECK(StripLeadingZeros("[1,/* c */01]") == "[1,/* c */1]");
+        njson result;
+        REQUIRE(PARSE_JSON("[1, /* c */ 01]", result));
+        CHECK(result == njson::array({ 1, 1 }));
     }
 
     TEST_CASE("strips leading zero from non-decimal integer") {

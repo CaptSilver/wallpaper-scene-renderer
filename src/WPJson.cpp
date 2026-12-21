@@ -203,39 +203,71 @@ const nlohmann::json& ResolveUserPropertyRef(const nlohmann::json&          json
     return json;
 }
 
+namespace
+{
+// Strings and comments must pass through the repair scanners untouched, and
+// a quote inside a comment must not open a string.  If a string literal or a
+// `//` / `/* */` comment starts at `i`, returns the index one past its end
+// (a line comment stops before its newline); otherwise returns `i`.
+// Unterminated spans run to the end of the source.
+std::size_t VerbatimSpanEnd(std::string_view source, std::size_t i) {
+    const char c = source[i];
+    if (c == '"') {
+        for (std::size_t j = i + 1; j < source.size(); ++j) {
+            if (source[j] == '\\') {
+                ++j;
+            } else if (source[j] == '"') {
+                return j + 1;
+            }
+        }
+        return source.size();
+    }
+    if (c == '/' && i + 1 < source.size()) {
+        if (source[i + 1] == '/') {
+            const std::size_t nl = source.find('\n', i + 2);
+            return nl == std::string_view::npos ? source.size() : nl;
+        }
+        if (source[i + 1] == '*') {
+            const std::size_t close = source.find("*/", i + 2);
+            return close == std::string_view::npos ? source.size() : close + 2;
+        }
+    }
+    return i;
+}
+
+// Index of the first byte at or after `j` that is neither whitespace nor
+// part of a comment.
+std::size_t SkipSpaceAndComments(std::string_view source, std::size_t j) {
+    while (j < source.size()) {
+        if (std::isspace(static_cast<unsigned char>(source[j]))) {
+            ++j;
+        } else if (source[j] == '/') {
+            const std::size_t end = VerbatimSpanEnd(source, j);
+            if (end == j) break;
+            j = end;
+        } else {
+            break;
+        }
+    }
+    return j;
+}
+
+} // namespace
+
 std::string StripTrailingCommas(std::string_view source) {
     std::string out;
     out.reserve(source.size());
-    bool in_string = false;
-    bool escape    = false;
     for (std::size_t i = 0; i < source.size(); ++i) {
         char c = source[i];
-        if (in_string) {
-            out += c;
-            if (escape) {
-                escape = false;
-            } else if (c == '\\') {
-                escape = true;
-            } else if (c == '"') {
-                in_string = false;
-            }
-            continue;
-        }
-        if (c == '"') {
-            in_string = true;
-            out += c;
+        if (const std::size_t end = VerbatimSpanEnd(source, i); end != i) {
+            out.append(source.substr(i, end - i));
+            i = end - 1;
             continue;
         }
         if (c == ',') {
-            // Peek past ASCII whitespace; if the next char is `]` or `}`,
-            // drop the comma.  This misses the (rare) case where a block
-            // comment sits between `,` and the closing bracket, but covers
-            // everything observed in shipped WE assets.
-            std::size_t j = i + 1;
-            while (j < source.size()
-                   && std::isspace(static_cast<unsigned char>(source[j]))) {
-                ++j;
-            }
+            // Peek past whitespace and comments; if the next char is `]` or
+            // `}`, drop the comma.
+            const std::size_t j = SkipSpaceAndComments(source, i + 1);
             if (j < source.size() && (source[j] == ']' || source[j] == '}')) {
                 continue;
             }
@@ -255,27 +287,14 @@ std::string QuoteFirstKey(std::string_view source) {
     // run and we leave the source untouched.
     std::string out;
     out.reserve(source.size() + 16);
-    bool in_string = false;
-    bool escape    = false;
     const auto is_ident = [](char c) {
         return std::isalnum(static_cast<unsigned char>(c)) || c == '_' || c == ' ' || c == '+';
     };
     for (std::size_t i = 0; i < source.size(); ++i) {
         char c = source[i];
-        if (in_string) {
-            out += c;
-            if (escape) {
-                escape = false;
-            } else if (c == '\\') {
-                escape = true;
-            } else if (c == '"') {
-                in_string = false;
-            }
-            continue;
-        }
-        if (c == '"') {
-            in_string = true;
-            out += c;
+        if (const std::size_t end = VerbatimSpanEnd(source, i); end != i) {
+            out.append(source.substr(i, end - i));
+            i = end - 1;
             continue;
         }
         out += c;
@@ -321,40 +340,32 @@ std::string StripLeadingZeros(std::string_view source) {
     // touch (e.g. inside an identifier).
     std::string out;
     out.reserve(source.size());
-    bool in_string = false;
-    bool escape    = false;
+    // Last byte emitted as code (a comment counts as a space, a string as its
+    // closing quote); 0 before anything is emitted.
+    char prev             = 0;
     auto can_start_number = [](char c) {
         return c == '[' || c == ',' || c == ':' || c == '(' || c == '+' ||
                c == '-' || std::isspace(static_cast<unsigned char>(c));
     };
     for (std::size_t i = 0; i < source.size(); ++i) {
         char c = source[i];
-        if (in_string) {
-            out += c;
-            if (escape) {
-                escape = false;
-            } else if (c == '\\') {
-                escape = true;
-            } else if (c == '"') {
-                in_string = false;
-            }
-            continue;
-        }
-        if (c == '"') {
-            in_string = true;
-            out += c;
+        if (const std::size_t end = VerbatimSpanEnd(source, i); end != i) {
+            out.append(source.substr(i, end - i));
+            prev = (c == '"') ? '"' : ' ';
+            i    = end - 1;
             continue;
         }
         // At number-start boundary, look for `0` followed by another digit.
         // Skip the leading zero in that case, but keep `0`, `0.x`, `0e…`.
         if (c == '0' && i + 1 < source.size() &&
             std::isdigit(static_cast<unsigned char>(source[i + 1])) &&
-            (out.empty() || can_start_number(out.back()))) {
+            (prev == 0 || can_start_number(prev))) {
             // Drop this leading zero — the next iteration will emit the
             // following digit naturally.
             continue;
         }
         out += c;
+        prev = c;
     }
     return out;
 }
