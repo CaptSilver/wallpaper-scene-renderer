@@ -35,4 +35,14 @@ inline std::vector<float> ParseFloatVectorFromJson(const nlohmann::json& val) {
     return floatVec;
 }
 
+// Initial argument for a scripted shader constant (`{script, value, ...}`).
+// An absent or unrecognised value yields a single 0 so the script still gets
+// one argument.
+inline std::vector<float> ParseShaderValueScriptInitial(const nlohmann::json& entry) {
+    std::vector<float> v;
+    if (entry.contains("value")) v = ParseFloatVectorFromJson(entry.at("value"));
+    if (v.empty()) v.push_back(0.0f);
+    return v;
+}
+
 } // namespace wek

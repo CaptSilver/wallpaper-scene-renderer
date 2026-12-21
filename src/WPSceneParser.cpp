@@ -80,6 +80,7 @@
 #include <variant>
 #include <optional>
 #include <Eigen/Dense>
+#include "UserPropFloatVector.hpp"
 
 using namespace wallpaper;
 using namespace Eigen;
@@ -5464,27 +5465,10 @@ void registerObjectBindings(ParseContext& context, const nlohmann::json& json,
                         sv.script      = scriptVal.get<std::string>();
                         if (val.contains("scriptproperties"))
                             sv.scriptProperties = val.at("scriptproperties").dump();
-                        // Parse `value` into a float vector if present.  WE
-                        // accepts scalars, strings ("x y" / "x y z"), and
-                        // numeric arrays.  Unrecognized shapes default to
-                        // {0}; the dispatch loop falls back to 0 args.
-                        if (val.contains("value")) {
-                            const auto& v = val.at("value");
-                            if (v.is_number()) {
-                                sv.initialValue.push_back((float)v.get<double>());
-                            } else if (v.is_string()) {
-                                std::istringstream iss(v.get<std::string>());
-                                float              f;
-                                while (iss >> f) sv.initialValue.push_back(f);
-                            } else if (v.is_array()) {
-                                for (const auto& el : v) {
-                                    if (el.is_number())
-                                        sv.initialValue.push_back((float)el.get<double>());
-                                }
-                            }
-                        }
-                        if (sv.initialValue.empty()) sv.initialValue.push_back(0.0f);
-                        sv.argShape = std::min<int>((int)sv.initialValue.size(), 4);
+                        // WE accepts bools, scalars, strings ("x y" / "x y z") and numeric
+                        // arrays; anything else starts as {0} so the script gets one argument.
+                        sv.initialValue = wek::ParseShaderValueScriptInitial(val);
+                        sv.argShape     = std::min<int>((int)sv.initialValue.size(), 4);
                         context.scene->shaderValueScripts.push_back(std::move(sv));
                     }
                 }

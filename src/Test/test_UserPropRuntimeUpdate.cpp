@@ -198,3 +198,28 @@ TEST_SUITE("ParseFloatVectorFromJson") {
         CHECK(v.empty());
     }
 }
+
+TEST_SUITE("ParseShaderValueScriptInitial") {
+    using nlohmann::json;
+    TEST_CASE("a bool value becomes 1 or 0") {
+        CHECK(wek::ParseShaderValueScriptInitial(json::parse(R"({"value": true})")) ==
+              std::vector<float> { 1.0f });
+        CHECK(wek::ParseShaderValueScriptInitial(json::parse(R"({"value": false})")) ==
+              std::vector<float> { 0.0f });
+    }
+    TEST_CASE("number, string and array values keep their elements") {
+        CHECK(wek::ParseShaderValueScriptInitial(json::parse(R"({"value": 2.5})")) ==
+              std::vector<float> { 2.5f });
+        CHECK(wek::ParseShaderValueScriptInitial(json::parse(R"({"value": "1 2 3"})")) ==
+              std::vector<float> { 1.0f, 2.0f, 3.0f });
+        CHECK(wek::ParseShaderValueScriptInitial(json::parse(R"({"value": [4, "x", 5]})")) ==
+              std::vector<float> { 4.0f, 5.0f });
+    }
+    TEST_CASE("a missing or unrecognised value falls back to a single zero") {
+        CHECK(wek::ParseShaderValueScriptInitial(json::object()) == std::vector<float> { 0.0f });
+        CHECK(wek::ParseShaderValueScriptInitial(json::parse(R"({"value": {"user": "p"}})")) ==
+              std::vector<float> { 0.0f });
+        CHECK(wek::ParseShaderValueScriptInitial(json::parse(R"({"value": ""})")) ==
+              std::vector<float> { 0.0f });
+    }
+}
