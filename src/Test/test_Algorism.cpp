@@ -163,3 +163,29 @@ TEST_SUITE("PerlinNoiseVec3") {
     }
 
 } // TEST_SUITE
+
+TEST_SUITE("GenSphereSurfaceNormal") {
+    // Returns the sigma argument, so each positive component is deterministic.
+    auto sigma = [](double, double o) {
+        return o;
+    };
+
+    TEST_CASE("positive directions give a unit vector") {
+        auto v = algorism::GenSphereSurfaceNormal(sigma, { 1.0, 1.0, 0.0 });
+        CHECK(v.norm() == doctest::Approx(1.0));
+        CHECK(v.x() == doctest::Approx(std::sqrt(0.5)));
+        CHECK(v.z() == doctest::Approx(0.0));
+    }
+
+    TEST_CASE("all-zero directions give a finite zero vector") {
+        auto v = algorism::GenSphereSurfaceNormal(sigma, { 0.0, 0.0, 0.0 });
+        CHECK(v.allFinite());
+        CHECK(v.isZero());
+    }
+
+    TEST_CASE("all-negative directions give a finite zero vector") {
+        auto v = algorism::GenSphereSurfaceNormal(sigma, { -1.0, -2.0, -3.0 });
+        CHECK(v.allFinite());
+        CHECK(v.isZero());
+    }
+}

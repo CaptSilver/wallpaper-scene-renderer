@@ -416,6 +416,26 @@ TEST_SUITE("ParticleSphereEmitter") {
         CHECK(Random::get(0.0, 1.0) != baseline);
     }
 
+    TEST_CASE("no positive direction component spawns a finite particle") {
+        for (auto dirs : { std::array<float, 3> { 0.0f, 0.0f, 0.0f },
+                           std::array<float, 3> { -1.0f, -2.0f, -3.0f } }) {
+            auto args        = MakeSphere();
+            args.directions  = dirs;
+            args.minDistance = 1.0f;
+            args.maxDistance = 2.0f;
+            args.minSpeed    = 1.0f;
+            args.maxSpeed    = 2.0f;
+            auto op          = ParticleSphereEmitterArgs::MakeEmittOp(args);
+
+            std::vector<Particle>       ps;
+            std::vector<ParticleInitOp> inis;
+            op(ps, inis, 100u, 0.5);
+            REQUIRE(ps.size() == 1u);
+            CHECK(ps[0].position.allFinite());
+            CHECK(ps[0].velocity.allFinite());
+        }
+    }
+
     TEST_CASE("ApplySign — non-zero sign forces axis sign") {
         auto args        = MakeSphere();
         args.minDistance = 1.0f;

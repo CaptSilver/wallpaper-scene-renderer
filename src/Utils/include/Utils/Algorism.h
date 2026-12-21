@@ -21,6 +21,9 @@ Eigen::Vector3d GenSphereSurfaceNormal(TFUNC&&                normal_random,
     double v    = direct.y() > 0.0 ? normal_random(0.0, direct.y()) : 0.0;
     double w    = direct.z() > 0.0 ? normal_random(0.0, direct.z()) : 0.0;
     double norm = std::sqrt((u * u + v * v + w * w));
+    // No positive direction component means nothing was sampled; dividing would spread NaN
+    // into the particle's position and velocity.
+    if (! (norm > 0.0)) return Eigen::Vector3d::Zero();
     return Eigen::Vector3d(u, v, w) / norm;
 }
 
