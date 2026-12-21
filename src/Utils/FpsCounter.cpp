@@ -1,5 +1,6 @@
 #include "FpsCounter.h"
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <algorithm>
 #include <cstdint>
@@ -39,16 +40,33 @@ bool FpsCounter::histogramEnabled() const noexcept {
     return env != nullptr && env[0] != '\0' && env[0] != '0';
 }
 
-void FpsCounter::RegisterFrame() {
-    auto now  = steady_clock::now();
-    auto diff = now - m_startTime;
+void FpsCounter::RegisterFrame() { RegisterFrame(steady_clock::now()); }
 
-    m_frameCount++;
-    if (diff > kPublishWindow) {
-        m_fps.store((u32)(m_frameCount / duration<double>(diff).count()),
-                    std::memory_order_relaxed);
+// A gap this long between frames is a pause (screen lock, occlusion, scene
+// load), not a slow scene. It is well above kPublishWindow so a scene that
+// really renders at 1-2 fps keeps publishing.
+constexpr seconds kStallGap { 2 };
+
+void FpsCounter::RegisterFrame(time_point now) {
+    // The time spent not rendering must not count toward the average, or the
+    // first frame after a resume publishes ~0 fps. Restart the window at this
+    // frame and keep the last published value until a real window completes.
+    // The frame that opens a window only marks its start, the same as the
+    // frame that closes a published one, so N frames cover N intervals.
+    const bool stalled = now - m_lastFrameTime > kStallGap;
+    if (m_resetWindow.exchange(false, std::memory_order_relaxed) || stalled) {
         m_frameCount = 0;
         m_startTime  = now;
+    } else {
+        auto diff = now - m_startTime;
+
+        m_frameCount++;
+        if (diff > kPublishWindow) {
+            m_fps.store((u32)std::lround(m_frameCount / duration<double>(diff).count()),
+                        std::memory_order_relaxed);
+            m_frameCount = 0;
+            m_startTime  = now;
+        }
     }
 
     if (histogramEnabled()) {

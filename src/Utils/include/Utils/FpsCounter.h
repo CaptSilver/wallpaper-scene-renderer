@@ -11,7 +11,7 @@ namespace wallpaper
 {
 
 // Wall-clock FPS counter — call RegisterFrame() once per actually-rendered
-// frame from the render thread.  Every 2 seconds the rolling average gets
+// frame from the render thread.  Every 500 ms the rolling average gets
 // published into the atomic `m_fps`, which the main thread reads via Fps().
 // Distinct from FrameTimer::FrameTime() (per-frame render WORK time, ignores
 // idle gaps between frames).
@@ -19,7 +19,10 @@ class FpsCounter {
 public:
     FpsCounter();
     u32  Fps() const { return m_fps.load(std::memory_order_relaxed); }
+    using time_point = std::chrono::steady_clock::time_point;
     void RegisterFrame();
+    // Same, with the frame's timestamp supplied by the caller (tests use a synthetic clock).
+    void RegisterFrame(time_point now);
 
     // Frame-time histogram observability — off unless WEKDE_DEBUG_FRAMETIME
     // is set to a non-empty, non-"0" value at the moment of each frame.
@@ -58,7 +61,12 @@ public:
     // Excludes the NEXT RegisterFrame() interval from the histogram and the
     // tracked max — call before a known-long gap (e.g. scene load) so it
     // doesn't get reported as a frame-time hitch.
-    void DiscardNextInterval() { m_discardNext.store(true, std::memory_order_relaxed); }
+    // The fps average also restarts at that frame, so the gap doesn't drag the
+    // published value toward zero.
+    void DiscardNextInterval() {
+        m_discardNext.store(true, std::memory_order_relaxed);
+        m_resetWindow.store(true, std::memory_order_relaxed);
+    }
 
 private:
     bool histogramEnabled() const noexcept;
@@ -83,6 +91,8 @@ private:
     // next RegisterFrame().  Defaults true so the construction-to-first-frame
     // gap is excluded without a dedicated first-call flag.
     std::atomic<bool> m_discardNext { true };
+    // Set by DiscardNextInterval(): the next RegisterFrame() restarts the fps window.
+    std::atomic<bool> m_resetWindow { false };
 };
 
 } // namespace wallpaper

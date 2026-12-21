@@ -290,4 +290,120 @@ TEST_SUITE("FpsCounter") {
         // We just care that nothing crashed and Fps() is in a sane range.
         CHECK(c.Fps() <= 2000u);
     }
+
+    // Drives frames on a synthetic clock so the stall cases don't need real sleeps.
+    static std::chrono::steady_clock::time_point feed(FpsCounter & c,
+                                                      std::chrono::steady_clock::time_point t,
+                                                      int                                   frames,
+                                                      std::chrono::milliseconds             step) {
+        for (int i = 0; i < frames; ++i) {
+            c.RegisterFrame(t);
+            t += step;
+        }
+        return t;
+    }
+
+    TEST_CASE("fps keeps its value across a long render pause") {
+        FpsCounter c;
+        auto       t      = std::chrono::steady_clock::now();
+        t                 = feed(c, t, 40, 16ms);
+        const auto before = c.Fps();
+        REQUIRE(before >= 55u);
+        REQUIRE(before <= 65u);
+
+        // Resume after a 5 s pause; the next window must not be diluted by it.
+        t += 5s;
+        feed(c, t, 20, 16ms);
+        CHECK(c.Fps() == before);
+    }
+
+    TEST_CASE("fps republishes after a pause once a full window has run") {
+        FpsCounter c;
+        auto       t = std::chrono::steady_clock::now();
+        t            = feed(c, t, 40, 16ms);
+        t += 5s;
+        feed(c, t, 60, 33ms);
+        CHECK(c.Fps() >= 28u);
+        CHECK(c.Fps() <= 31u);
+    }
+
+    TEST_CASE("fps still publishes for a scene running at one frame per second") {
+        FpsCounter c;
+        auto       t = std::chrono::steady_clock::now();
+        feed(c, t, 4, 1000ms);
+        CHECK(c.Fps() == 1u);
+    }
+
+    TEST_CASE("fps is rounded, not truncated") {
+        FpsCounter c;
+        auto       t = std::chrono::steady_clock::now();
+        // 31 frames over 510 ms is 60.78 fps.
+        feed(c, t, 31, 17ms);
+        CHECK(c.Fps() == 61u);
+    }
+
+    TEST_CASE("DiscardNextInterval keeps the published fps through a scene switch") {
+        FpsCounter c;
+        auto       t      = std::chrono::steady_clock::now();
+        t                 = feed(c, t, 40, 16ms);
+        const auto before = c.Fps();
+        REQUIRE(before >= 55u);
+
+        c.DiscardNextInterval();
+        t += 1500ms; // below the stall threshold, so only the explicit mark can save it
+        feed(c, t, 10, 16ms);
+        CHECK(c.Fps() == before);
+    }
+
+    TEST_CASE("the first value published after a pause counts only the frames in its window") {
+        FpsCounter c;
+        auto       t = std::chrono::steady_clock::now();
+        t            = feed(c, t, 40, 16ms);
+        t += 5s;
+        // 17 frames at 33 ms: the window opens at the first and closes at the
+        // 17th, so 16 intervals over 528 ms is 30.3 fps. Counting the opening
+        // frame too would publish 32.
+        feed(c, t, 17, 33ms);
+        CHECK(c.Fps() == 30u);
+    }
+
+    TEST_CASE("the first value published after DiscardNextInterval counts only its window") {
+        FpsCounter c;
+        auto       t = std::chrono::steady_clock::now();
+        t            = feed(c, t, 40, 16ms);
+        c.DiscardNextInterval();
+        t += 1500ms;
+        // 3 frames 500 ms apart: two intervals over 1 s is 2 fps, not 3.
+        feed(c, t, 3, 500ms);
+        CHECK(c.Fps() == 2u);
+    }
+
+    TEST_CASE("DiscardNextInterval only restarts one window, later windows publish") {
+        FpsCounter c;
+        auto       t = std::chrono::steady_clock::now();
+        t            = feed(c, t, 40, 16ms);
+        REQUIRE(c.Fps() >= 55u);
+
+        c.DiscardNextInterval();
+        t += 1500ms;
+        // A full run at a new cadence must replace the old value; if the mark
+        // were never cleared every frame would restart the window.
+        feed(c, t, 60, 33ms);
+        CHECK(c.Fps() == 30u);
+    }
+
+    TEST_CASE("fps publishes for frames 1.9 s apart without any explicit mark") {
+        // Slow scenes between 1 and 2 s per frame are not pauses.
+        FpsCounter c;
+        auto       t = std::chrono::steady_clock::now();
+        feed(c, t, 4, 1900ms);
+        CHECK(c.Fps() == 1u);
+    }
+
+    TEST_CASE("a gap of exactly 2 s is a slow frame, not a pause") {
+        FpsCounter c;
+        auto       t = std::chrono::steady_clock::now();
+        feed(c, t, 4, 2000ms);
+        CHECK(c.Fps() == 1u);
+    }
 }
