@@ -13,10 +13,12 @@
 #include "Core/MapSet.hpp"
 #include "StagingReuse.hpp"
 #include "Vulkan/RetireRing.hpp"
+#include "Vulkan/DeviceIdleWait.hpp"
 #include "Vulkan/TextureCacheDetail.hpp"
 
 #include <cstdint>
 #include <memory>
+#include <vector>
 #include <optional>
 #include <span>
 
@@ -228,6 +230,12 @@ public:
     void CollectRetired(std::uint64_t frame, std::uint64_t frames_in_flight);
     // Destroy every retired entry; the caller has waited for the device.
     void        DrainRetired();
+    // Destroys fences of re-upload copies that never confirmed completion.
+    // Call once the device is idle or being torn down.
+    void ReleaseStrandedFences() { m_stranded_copy_fences.clear(); }
+    // True once a re-upload copy could not be confirmed finished.  Every later
+    // ReuploadTex is refused, so the owner needs to rebuild the device.
+    bool        ReuploadStranded() const { return ! m_reupload_latch.allowed(); }
     std::size_t retiredCount() const { return m_retired.size(); }
     // Leave a freshly attached image in SHADER_READ_ONLY_OPTIMAL, cleared to
     // GenInitialClearColor(key) when `clear` is set.
@@ -292,6 +300,14 @@ private:
     // Record one refused re-upload of `key`; returns whether it should be
     // logged under the rate limit.
     bool noteReuploadFailure(const std::string& key);
+
+    // Trips when a re-upload's copy could not be confirmed finished.  The copy
+    // may still be reading the shared staging buffers and m_tex_cmd, so every
+    // later ReuploadTex refuses instead of reusing them.
+    WaitFailureLatch m_reupload_latch;
+    // Fences of copies that may still be pending on a lost device; destroying
+    // one in flight is invalid, so they live until ReleaseStrandedFences().
+    std::vector<vvk::Fence> m_stranded_copy_fences;
 
     // Declared before the images so it outlives them; tokens keep it alive anyway.
     DedicatedLiveCount                   m_dedicated_live;

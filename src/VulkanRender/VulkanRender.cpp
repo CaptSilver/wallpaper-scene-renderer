@@ -41,7 +41,8 @@
 #include "Resource.hpp"
 #include "VulkanRender/PassCacheAlias.hpp"
 #include "VulkanRender/PassMerge.hpp"
-#include "VulkanRender/FenceWaitRetry.hpp"
+#include "Vulkan/FenceWaitRetry.hpp"
+#include "Vulkan/BoundedDeviceIdle.hpp"
 #include "FrameFenceCycle.hpp"
 
 #include "Core/ArrayHelper.hpp"
@@ -62,9 +63,9 @@
 
 using namespace wallpaper::vulkan;
 
-// 10 s per fence wait (see FenceWaitRetry.hpp).  The arithmetic has to be 64-bit: in unsigned
-// int it wraps to 1.41 s, which promoted any 4.2 s stall to device-lost.
-constexpr uint64_t vk_wait_time { 10ull * 1000u * 1000000u };
+// 10 s per fence wait (see FenceWaitRetry.hpp).  The arithmetic there has to be 64-bit: in
+// unsigned int it wraps to 1.41 s, which promoted any 4.2 s stall to device-lost.
+constexpr uint64_t vk_wait_time { kFenceWaitNs };
 static_assert(vk_wait_time == 10'000'000'000ull);
 // 2 frames in flight: lets CPU record frame N+1 while GPU executes frame N,
 // collapsing drawFrame wallclock from (CPU + GPU) to max(CPU, GPU) at
@@ -125,6 +126,14 @@ struct VulkanRender::Impl {
     void DestroyRenderingResource(RenderingResources&);
 
     void clearLastRenderGraph(Scene* scene);
+    void waitDeviceIdleBounded(const char* what);
+    // The device was given up on and nothing known to be running needs the wait.
+    // A stranded frame fence or re-upload copy sets m_device_lost too but
+    // leaves the device healthy with work possibly still running.
+    bool idleWaitSkippableNow() const {
+        return vulkan::idleWaitSkippable(
+            m_device_lost, m_fence_stranded || m_device->tex_cache().ReuploadStranded());
+    }
     bool rewriteNodeMesh(SceneNode* node);
     bool flushMeshUploads();
     bool m_mesh_upload_pending { false };
@@ -776,7 +785,12 @@ void VulkanRender::destroy() { pImpl->destroy(); }
 void VulkanRender::drawFrame(Scene& scene) { pImpl->drawFrame(scene); };
 bool VulkanRender::reuploadTexture(const std::string& key, Image& image) {
     if (! pImpl->m_inited || ! pImpl->m_device) return false;
-    return pImpl->m_device->tex_cache().ReuploadTex(key, image);
+    auto& cache = pImpl->m_device->tex_cache();
+    bool  ok    = cache.ReuploadTex(key, image);
+    // Callers drop the result, and a copy that never finished leaves every
+    // later re-upload refused: report it so recovery rebuilds the device.
+    if (cache.ReuploadStranded()) pImpl->m_device_lost = true;
+    return ok;
 }
 bool VulkanRender::replaceTexture(const std::string& key, Image& image) {
     if (! pImpl->m_inited || ! pImpl->m_device) return false;
@@ -1074,9 +1088,8 @@ void VulkanRender::Impl::destroy() {
     // WPShaderParser so it shares the parser-side glslang serialisation lock.
     WPShaderParser::FinalGlslang();
 
+    waitDeviceIdleBounded("render destroy");
     if (m_device && m_device->handle()) {
-        VVK_CHECK(m_device->handle().WaitIdle());
-
         // res — destroy uses slot 0's RenderingResources for fixed members
         // (command ref, staging pointers); per-slot fences/semaphores are
         // released individually below.
@@ -1084,6 +1097,7 @@ void VulkanRender::Impl::destroy() {
             p->destory(*m_device, m_rendering_resources[0]);
         }
         m_device->tex_cache().DrainRetired();
+        m_device->tex_cache().ReleaseStrandedFences();
         m_vertex_buf->destroy();
         m_dyn_buf->destroy();
 
@@ -1096,7 +1110,7 @@ void VulkanRender::Impl::destroy() {
             m_rendering_resources[i].fence_frame.reset();
         }
 
-        m_device->Destroy();
+        m_device->Destroy(idleWaitSkippableNow());
     }
     m_instance.Destroy();
 }
@@ -1729,11 +1743,31 @@ void VulkanRender::Impl::UpdateCameraFillMode(wallpaper::Scene&   scene,
     scene.UpdateLinkedCamera("global");
 }
 
+// Replaces vkDeviceWaitIdle, which blocks forever on a GPU that hung without
+// the driver declaring loss.  The wait is bounded by the retried fence wait
+// (3 x 10 s); if the device is judged lost it returns instead of hanging.
+// Skipped when the device is already known lost; a stranded fence leaves the
+// device healthy with the other slot's frame possibly still running, so that
+// case still waits.  Nothing is waited on, and nothing logged, for a device
+// already known lost.
+void VulkanRender::Impl::waitDeviceIdleBounded(const char* what) {
+    if (! m_device || ! m_device->handle()) return;
+    if (idleWaitSkippableNow()) return;
+    auto res = vulkan::waitDeviceIdleBounded(m_device->handle(),
+                                             m_device->graphics_queue().handle,
+                                             m_device->present_queue().handle,
+                                             vk_wait_time,
+                                             &m_device->stranded_fences());
+    if (res.result != VK_SUCCESS) {
+        LOG_ERROR("%s: GPU did not go idle (%s)", what, vvk::ToString(res.result));
+    }
+    if (res.device_lost) m_device_lost = true;
+}
+
 void VulkanRender::Impl::clearLastRenderGraph(Scene* scene) {
     // Ensure GPU is idle before destroying resources to prevent GPUVM faults
-    if (m_device && m_device->handle()) {
-        m_device->handle().WaitIdle();
-    }
+    // (bounded: a hung GPU must not hang the teardown).
+    waitDeviceIdleBounded("render graph teardown");
     for (auto& p : m_passes) {
         // Passes only reference the fixed members (staging pointers) from
         // RenderingResources; slot 0 is representative.
@@ -2165,7 +2199,23 @@ void VulkanRender::Impl::compileRenderGraph(Scene& scene, rg::RenderGraph& rg) {
             .pCommandBuffers    = m_upload_cmd.address(),
         };
         VVK_CHECK_DEVICE_LOST(m_device->graphics_queue().handle.Submit(sub_info, *upload_fence));
-        VVK_CHECK_DEVICE_LOST(upload_fence.Wait(vk_wait_time));
+        // Retried like the frame fences; a persistent timeout becomes DEVICE_LOST
+        // so recovery recompiles instead of leaving the scene undrawn.
+        VkResult waited = waitUploadFenceOrIdle(
+            [&](uint64_t t) {
+                return upload_fence.Wait(t);
+            },
+            vk_wait_time,
+            // Unbounded vkDeviceWaitIdle, reached only when the wait failed for a
+            // reason other than a timeout, i.e. the GPU is still answering.
+            [&] {
+                return m_device->handle().WaitIdle();
+            });
+        // A failed wait may leave the upload still pending (a timeout always does),
+        // and destroying the fence under it is invalid.  Park it until the device
+        // is destroyed, as the re-upload copy fences are.
+        if (waited != VK_SUCCESS) m_device->stranded_fences().push_back(std::move(upload_fence));
+        VVK_CHECK_DEVICE_LOST(waited);
     }
     m_pass_loaded = true;
 };

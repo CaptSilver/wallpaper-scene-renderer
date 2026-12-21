@@ -43,7 +43,17 @@ public:
     static bool CheckGPU(vvk::PhysicalDevice gpu, std::span<const Extension> exts,
                          VkSurfaceKHR surface);
 
-    void Destroy();
+    // known_lost skips the idle wait.  That is a trade: a device that was
+    // given up on after the fence retries ran out may only be starved, and
+    // its last frame can still be running when the buffers and images are
+    // freed.  A device the driver reported lost would have answered the wait
+    // at once, so the skip buys nothing there; it exists to make the rebuild
+    // after a real hang quick.
+    void Destroy(bool known_lost = false);
+
+    // Keeps a fence alive whose submit may still be pending after a bounded
+    // wait gave up (destroying it then is invalid).  Released by Destroy.
+    std::vector<vvk::Fence>& stranded_fences() { return m_stranded_fences; }
 
     const auto& graphics_queue() const { return m_graphics_queue; }
     const auto& present_queue() const { return m_present_queue; }
@@ -127,6 +137,9 @@ private:
     bool m_d32_sampleable { false };
 
     std::unique_ptr<TextureCache> m_tex_cache;
+
+    // After m_device so a Destroy that was never called still drops them first.
+    std::vector<vvk::Fence> m_stranded_fences;
 };
 
 // The heaps VRAM lives in.  Heap indices are driver-chosen (heap 0 can be

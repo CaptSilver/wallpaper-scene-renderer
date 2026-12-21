@@ -176,7 +176,7 @@ add_executable(backend_scene_tests
     test_GraphicsPipelineReset.cpp
     test_Shader.cpp
     test_FenceWaitRetry.cpp
-    ${SRC_DIR}/VulkanRender/FenceWaitRetry.cpp
+    test_DeviceIdleWait.cpp
     test_FrameFenceCycle.cpp
     test_RecoveryBackoff.cpp
     test_TripleSwapchain.cpp

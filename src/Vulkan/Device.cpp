@@ -4,6 +4,7 @@
 #include "GraphicsPipeline.hpp"
 #include "PipelineCacheIO.hpp"
 #include "Vulkan/MemoryStatsMath.hpp"
+#include "Vulkan/BoundedDeviceIdle.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -383,9 +384,21 @@ std::array<Device::HeapBudget, VK_MAX_MEMORY_HEAPS> Device::GetHeapBudgets() con
     return out;
 }
 
-void Device::Destroy() {
-    VVK_CHECK(m_device.WaitIdle());
-    // Persist pipeline cache before its Handle dtor destroys it.  WaitIdle()
+void Device::Destroy(bool known_lost) {
+    // Bounded: a hung GPU must not hang the teardown.  A marker fence per
+    // queue replaces vkDeviceWaitIdle.  known_lost skips it so the rebuild
+    // after a hang does not spend another 30 s; see the header for what that
+    // risks on a GPU that was only starved.
+    if (! known_lost) {
+        auto idle = waitDeviceIdleBounded(m_device,
+                                          m_graphics_queue.handle,
+                                          m_present_queue.handle,
+                                          kFenceWaitNs,
+                                          &m_stranded_fences);
+        if (idle.result != VK_SUCCESS)
+            LOG_ERROR("device destroy: GPU did not go idle (%s)", vvk::ToString(idle.result));
+    }
+    // Persist pipeline cache before its Handle dtor destroys it.  The wait
     // above ensures no driver thread is still touching the cache.  Failures
     // here are non-fatal — worst case we recompile on next launch.
     if (m_pipeline_cache) {
@@ -402,6 +415,8 @@ void Device::Destroy() {
             }
         }
     }
+    // Last, so a fence a timed-out wait left behind outlives the wait above.
+    m_stranded_fences.clear();
 }
 
 Device::Device(): m_tex_cache(std::make_unique<TextureCache>(*this)) {}

@@ -1,6 +1,6 @@
 #include <doctest.h>
 
-#include "VulkanRender/FenceWaitRetry.hpp"
+#include "Vulkan/FenceWaitRetry.hpp"
 #include <vulkan/vulkan.h>
 
 using wallpaper::vulkan::waitFenceWithRetry;
@@ -122,5 +122,83 @@ TEST_SUITE("VulkanRender fence wait retry") {
         // retry-exhausted after max_retries calls.
         CHECK(calls_a == 3);
         CHECK(calls_b == 1);
+    }
+}
+
+using wallpaper::vulkan::waitUploadFenceOrIdle;
+
+TEST_SUITE("VulkanRender upload fence wait") {
+    TEST_CASE("success returns without an idle wait") {
+        int      idles = 0;
+        VkResult r     = waitUploadFenceOrIdle(
+            [](uint64_t) {
+                return VK_SUCCESS;
+            },
+            1000,
+            [&] {
+                idles++;
+                return VK_SUCCESS;
+            });
+        CHECK(r == VK_SUCCESS);
+        CHECK(idles == 0);
+    }
+
+    TEST_CASE("a fence that never signals ends as DEVICE_LOST so recovery runs") {
+        int      waits = 0;
+        int      idles = 0;
+        VkResult r     = waitUploadFenceOrIdle(
+            [&](uint64_t) {
+                waits++;
+                return VK_TIMEOUT;
+            },
+            1000,
+            [&] {
+                idles++;
+                return VK_SUCCESS;
+            });
+        CHECK(r == VK_ERROR_DEVICE_LOST);
+        CHECK(waits == 3);
+        // The device is being torn down; an unbounded idle wait here would
+        // hang on the very GPU that stopped answering.
+        CHECK(idles == 0);
+    }
+
+    TEST_CASE("a non-lost error drains the queue before the fence can be destroyed") {
+        int      idles = 0;
+        VkResult r     = waitUploadFenceOrIdle(
+            [](uint64_t) {
+                return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            },
+            1000,
+            [&] {
+                idles++;
+                return VK_SUCCESS;
+            });
+        CHECK(r == VK_ERROR_OUT_OF_DEVICE_MEMORY);
+        CHECK(idles == 1);
+    }
+
+    TEST_CASE("a drain that reports DEVICE_LOST replaces the original error") {
+        VkResult r = waitUploadFenceOrIdle(
+            [](uint64_t) {
+                return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            },
+            1000,
+            [] {
+                return VK_ERROR_DEVICE_LOST;
+            });
+        CHECK(r == VK_ERROR_DEVICE_LOST);
+    }
+
+    TEST_CASE("a drain that fails otherwise keeps the original error") {
+        VkResult r = waitUploadFenceOrIdle(
+            [](uint64_t) {
+                return VK_ERROR_OUT_OF_DEVICE_MEMORY;
+            },
+            1000,
+            [] {
+                return VK_ERROR_OUT_OF_HOST_MEMORY;
+            });
+        CHECK(r == VK_ERROR_OUT_OF_DEVICE_MEMORY);
     }
 }

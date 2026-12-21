@@ -15,6 +15,7 @@
 #include "include/Vulkan/Parameters.hpp"
 #include "vvk/vulkan_wrapper.hpp"
 #include "TexFormatVk.hpp"        // ToVkType(TextureFormat) — testable mapping (BC1 1-bit alpha)
+#include "Vulkan/DeviceIdleWait.hpp"
 #include "TextureCacheDetail.hpp" // MEM4: mipOffsets / packedTotalBytes / bytesPerBlockForFormat
 #include "ImagePayload.h"         // mayReleaseDecodedPayload / releaseDecodedPayload
 
@@ -1017,6 +1018,7 @@ void TextureCache::Clear() {
     m_tex_map.clear();
     m_reupload_staging.clear();
     m_reupload_fail_streak.clear();
+    ReleaseStrandedFences();
     m_query_texs.clear();
     m_query_map.clear();
     m_next_slot_id = 0;
@@ -1129,6 +1131,13 @@ bool TextureCache::noteReuploadFailure(const std::string& key) {
 }
 
 bool TextureCache::ReuploadTex(const std::string& key, Image& image) {
+    // A previous copy may still own the staging buffers and m_tex_cmd.
+    if (! m_reupload_latch.allowed()) {
+        if (noteReuploadFailure(key))
+            LOG_ERROR("ReuploadTex '%s': refused, an earlier copy never confirmed completion",
+                      key.c_str());
+        return false;
+    }
     if (! exists(m_tex_map, key)) {
         if (noteReuploadFailure(key))
             LOG_ERROR("ReuploadTex: key '%s' not found in cache", key.c_str());
@@ -1148,7 +1157,7 @@ bool TextureCache::ReuploadTex(const std::string& key, Image& image) {
 
     // Reuse persistent per-texture staging across frames (video re-upload),
     // recreating a slot's buffer only when its payload grows.  Avoids a
-    // ~frame-sized alloc/free every frame; the WaitIdle below keeps reuse safe.
+    // ~frame-sized alloc/free every frame; the copy fence below keeps reuse safe.
     auto& key_pool = m_reupload_staging[key];
     if (key_pool.size() < img_slots.slots.size()) key_pool.resize(img_slots.slots.size());
 
@@ -1310,10 +1319,40 @@ bool TextureCache::ReuploadTex(const std::string& key, Image& image) {
                 .commandBufferCount = 1,
                 .pCommandBuffers    = m_tex_cmd.address(),
             };
-            result = m_device.graphics_queue().handle.Submit(sub_info);
+            // The staging buffers and command buffer are reused by the next
+            // slot, so the copy has to retire first.  A fence bounds the wait;
+            // vkDeviceWaitIdle would block for good on a hung GPU.
+            vvk::Fence copy_fence;
+            auto       idle = vulkan::waitIdleBounded(
+                [&] {
+                    VkResult r = m_device.handle().CreateFence(
+                        VkFenceCreateInfo {
+                            .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO,
+                            .pNext = nullptr,
+                            .flags = 0,
+                        },
+                        copy_fence);
+                    if (r != VK_SUCCESS) return r;
+                    return m_device.graphics_queue().handle.Submit(sub_info, *copy_fence);
+                },
+                [&](uint64_t t) {
+                    return copy_fence.Wait(t);
+                },
+                kFenceWaitNs,
+                [&] {
+                    return m_device.handle().WaitIdle();
+                });
+            result = idle.result;
+            // When the copy is not known to have finished, its fence may still
+            // be in use and destroying it is invalid; an unbounded wait could
+            // hang forever, so keep it alive.  The latch stops the staging
+            // buffers and command buffer from being reused meanwhile.  A
+            // failure that was drained (nothing submitted, or a wait error) is
+            // settled and does not latch.
+            if (m_reupload_latch.note(idle))
+                m_stranded_copy_fences.push_back(std::move(copy_fence));
         } while (false);
 
-        m_device.handle().WaitIdle();
         if (result != VK_SUCCESS) {
             if (noteReuploadFailure(key))
                 LOG_ERROR("ReuploadTex '%s': copy submit failed for slot %zu: %s",
