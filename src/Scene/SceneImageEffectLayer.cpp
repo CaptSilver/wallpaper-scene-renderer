@@ -68,20 +68,23 @@ void SceneImageEffectLayer::ResolveEffect(const SceneMesh& default_mesh,
             const bool is_chain_output =
                 sstart_with(it->output, WE_EFFECT_PPONG_PREFIX_B) || it->output == SpecTex_Default;
             if (is_chain_output) {
-                it->output  = ppong_b;
-                last_output = &(*it);
+                it->output = ppong_b;
             }
 
             // Explicit guard replacing a data-driven assert stripped under
             // -DNDEBUG: an effect-layer node with no material would null-deref
             // on the Material() dereference below (segfault → desktop death).
-            if (! it->sceneNode->HasMaterial()) {
+            if (! it->sceneNode || ! it->sceneNode->HasMaterial()) {
                 LOG_ERROR("effect-layer node has no material, skipping");
                 continue;
             }
 
-            // Only a node that gets a render pass can do a copy.
-            if (is_chain_output) eff->chain_writer = it->sceneNode.get();
+            // Only a node that gets a render pass can do a copy or be the
+            // final composite; a skipped node would be dereferenced below.
+            if (is_chain_output) {
+                eff->chain_writer = it->sceneNode.get();
+                last_output       = &(*it);
+            }
 
             auto& material = *(it->sceneNode->Mesh()->Material());
             {

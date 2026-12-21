@@ -5,6 +5,7 @@
 #include "Scene/SceneMesh.h"
 #include "Scene/SceneMaterial.h"
 #include "Scene/SceneShader.h"
+#include "SpecTexs.hpp"
 
 using namespace wallpaper;
 
@@ -253,6 +254,42 @@ TEST_SUITE("SceneImageEffectLayer::ResolveEffect")
         layer.ResolveEffect(dm, "effectCam");
 
         CHECK(layer.GetEffect(0)->chain_writer == nullptr);
+    }
+
+    TEST_CASE("a trailing chain-output node with no material does not become the composite") {
+        auto                  worldNode = std::make_shared<SceneNode>();
+        SceneImageEffectLayer layer(worldNode.get(), "PPA", "PPB");
+        layer.AddEffect(makeEffectWithNode("e0", makeNodeWithCodes({ goodCode() })));
+        layer.AddEffect(makeEffectWithNode("bare", std::make_shared<SceneNode>()));
+
+        SceneMesh dm = makeDefaultMesh();
+        layer.ResolveEffect(dm, "effectCam");
+
+        CHECK(layer.GetEffect(0)->nodes.front().output == SpecTex_Default);
+    }
+
+    TEST_CASE("a trailing chain-output node that is null does not become the composite") {
+        auto                  worldNode = std::make_shared<SceneNode>();
+        SceneImageEffectLayer layer(worldNode.get(), "PPA", "PPB");
+        layer.AddEffect(makeEffectWithNode("e0", makeNodeWithCodes({ goodCode() })));
+        layer.AddEffect(makeEffectWithNode("null", nullptr));
+
+        SceneMesh dm = makeDefaultMesh();
+        layer.ResolveEffect(dm, "effectCam");
+
+        CHECK(layer.GetEffect(0)->nodes.front().output == SpecTex_Default);
+    }
+
+    TEST_CASE("a chain made only of material-less nodes resolves without a composite") {
+        auto                  worldNode = std::make_shared<SceneNode>();
+        SceneImageEffectLayer layer(worldNode.get(), "PPA", "PPB");
+        layer.AddEffect(makeEffectWithNode("bare", std::make_shared<SceneNode>()));
+
+        SceneMesh dm = makeDefaultMesh();
+        layer.ResolveEffect(dm, "effectCam");
+
+        CHECK(layer.GetEffect(0)->chain_writer == nullptr);
+        CHECK(layer.GetEffect(0)->nodes.front().output != SpecTex_Default);
     }
 
     TEST_CASE("resolving twice does not leave a stale chain writer") {
