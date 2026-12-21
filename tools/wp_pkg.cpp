@@ -123,7 +123,29 @@ bool load_pkg(const fs::path& path, Pkg& out, std::string& err) {
         err = "tellg failed";
         return false;
     }
-    out.dataStart = static_cast<uint32_t>(header_end);
+    std::error_code size_ec;
+    const auto      file_size = fs::file_size(path, size_ec);
+    if (size_ec) {
+        err = "cannot stat pkg: " + path.string();
+        return false;
+    }
+    // Entries come straight from an untrusted header.  Check them in 64 bits
+    // against the real file size before rebasing, so a huge length never sizes
+    // a buffer and offset + dataStart cannot wrap in uint32.
+    const uint64_t data_start = static_cast<uint64_t>(header_end);
+    if (data_start > UINT32_MAX) {
+        err = "pkg header: too large";
+        return false;
+    }
+    for (size_t i = 0; i < out.entries.size(); i++) {
+        const auto&    e   = out.entries[i];
+        const uint64_t end = data_start + e.offset + e.length;
+        if (end > file_size) {
+            err = "pkg entry " + std::to_string(i) + ": offset/length outside file";
+            return false;
+        }
+    }
+    out.dataStart = static_cast<uint32_t>(data_start);
     for (auto& e : out.entries) e.offset += out.dataStart;
     return true;
 }

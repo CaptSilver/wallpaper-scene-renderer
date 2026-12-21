@@ -1010,6 +1010,115 @@ TEST_SUITE("wp-pkg pack format") {
 
 } // TEST_SUITE wp-pkg pack format
 
+namespace wp_pkg_fmt
+{
+// Hand-built single-entry pkg: header fields are written verbatim so a test can
+// put any offset/length in, including ones no honest packer would emit.
+static std::string raw_pkg(uint32_t offset, uint32_t length, std::string_view payload) {
+    auto u32 = [](std::string& o, uint32_t v) {
+        for (int i = 0; i < 4; i++) o.push_back(static_cast<char>((v >> (8 * i)) & 0xff));
+    };
+    std::string            b;
+    const std::string_view ver = "PKGV0023", name = "a.txt";
+    u32(b, static_cast<uint32_t>(ver.size()));
+    b += ver;
+    u32(b, 1);
+    u32(b, static_cast<uint32_t>(name.size()));
+    b += name;
+    u32(b, offset);
+    u32(b, length);
+    b += payload;
+    return b;
+}
+// Size of the header written by raw_pkg (== dataStart).
+static constexpr uint32_t kRawHeader = 4 + 8 + 4 + 4 + 5 + 4 + 4;
+} // namespace wp_pkg_fmt
+
+TEST_SUITE("wp-pkg entry bounds") {
+    static int run_extract(const std::string& cmd,
+                           const std::string& name,
+                           const std::string& blob,
+                           const std::string& outdir,
+                           const std::string& sub) {
+        const std::string pkg = wp_pkg_fixture(name);
+        {
+            std::ofstream f(pkg, std::ios::binary);
+            f.write(blob.data(), static_cast<std::streamsize>(blob.size()));
+        }
+        std::filesystem::remove_all(outdir);
+        std::filesystem::create_directories(outdir);
+        const int st =
+            std::system((cmd + " " + sub + " " + pkg + " " + outdir + " > /dev/null 2>&1").c_str());
+        std::filesystem::remove(pkg);
+        return st;
+    }
+
+    // `list` only loads the package and prints it, so a nonzero exit here can
+    // only come from the bounds check, not from a later failed read.
+    TEST_CASE("list rejects an entry whose length is far larger than the file") {
+        if (! wp_pkg_tool_available()) return;
+        const int st = run_extract(WP_PKG_TOOL_PATH,
+                                   "bounds_len.pkg",
+                                   wp_pkg_fmt::raw_pkg(0, 0xFFFFFFF0u, "tiny"),
+                                   wp_pkg_fixture("bounds_len_out"),
+                                   "list");
+        REQUIRE(WIFEXITED(st));
+        CHECK(WEXITSTATUS(st) != 0);
+    }
+
+    TEST_CASE("list rejects an entry running one byte past end of file") {
+        if (! wp_pkg_tool_available()) return;
+        const int st = run_extract(WP_PKG_TOOL_PATH,
+                                   "bounds_len1.pkg",
+                                   wp_pkg_fmt::raw_pkg(0, 6, "hello"),
+                                   wp_pkg_fixture("bounds_len1_out"),
+                                   "list");
+        REQUIRE(WIFEXITED(st));
+        CHECK(WEXITSTATUS(st) != 0);
+    }
+
+    TEST_CASE("list accepts an entry ending exactly at end of file") {
+        if (! wp_pkg_tool_available()) return;
+        const int st = run_extract(WP_PKG_TOOL_PATH,
+                                   "bounds_len0.pkg",
+                                   wp_pkg_fmt::raw_pkg(0, 5, "hello"),
+                                   wp_pkg_fixture("bounds_len0_out"),
+                                   "list");
+        REQUIRE(WIFEXITED(st));
+        CHECK(WEXITSTATUS(st) == 0);
+    }
+
+    TEST_CASE("an entry offset that wraps back into the header is rejected") {
+        if (! wp_pkg_tool_available()) return;
+        const std::string out = wp_pkg_fixture("bounds_wrap_out");
+        // offset + dataStart wraps to 0 in uint32, which would read the header
+        // bytes as a.txt.
+        const uint32_t offset = 0u - wp_pkg_fmt::kRawHeader;
+        const int      st     = run_extract(WP_PKG_TOOL_PATH,
+                                            "bounds_wrap.pkg",
+                                            wp_pkg_fmt::raw_pkg(offset, 8, "payload!"),
+                                            out,
+                                            "extract");
+        REQUIRE(WIFEXITED(st));
+        CHECK(WEXITSTATUS(st) != 0);
+        CHECK_FALSE(std::filesystem::exists(out + "/a.txt"));
+        std::filesystem::remove_all(out);
+    }
+
+    TEST_CASE("an entry ending exactly at end of file is still extracted") {
+        if (! wp_pkg_tool_available()) return;
+        const std::string out = wp_pkg_fixture("bounds_ok_out");
+        const int         st  = run_extract(
+            WP_PKG_TOOL_PATH, "bounds_ok.pkg", wp_pkg_fmt::raw_pkg(0, 5, "hello"), out, "extract");
+        REQUIRE(WIFEXITED(st));
+        CHECK(WEXITSTATUS(st) == 0);
+        std::ifstream f(out + "/a.txt", std::ios::binary);
+        std::string   got((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+        CHECK(got == "hello");
+        std::filesystem::remove_all(out);
+    }
+}
+
 // Where a stored .pkg entry is allowed to land.  Entry strings come straight
 // from Workshop content, so this is the boundary that keeps extraction inside
 // the output directory.
