@@ -24,25 +24,24 @@ class ShaderComboGuard {
 public:
     // Feed every line of the shader, in order, before inspecting it.
     void OnLine(std::string_view line) {
-        const auto first = line.find_first_not_of(" \t");
-        if (first == std::string_view::npos) return;
-        const std::string_view st = line.substr(first);
-        if (! st.starts_with("#")) return;
+        std::string_view rest;
+        const auto       word = DirectiveWord(line, rest);
+        if (word.empty()) return;
 
-        if (st.starts_with("#endif")) {
+        if (word == "endif") {
             if (! m_open.empty()) m_open.pop_back();
             if (! m_branch.empty()) m_branch.pop_back();
-        } else if (st.starts_with("#elif") || st.starts_with("#else")) {
+        } else if (word == "elif" || word == "else") {
             // Later branches of a chain no longer mean "the first test held".
             if (! m_open.empty()) {
-                if (st.starts_with("#elif")) m_open.back() = std::string(st);
+                if (word == "elif") m_open.back() = Normalize(word, rest);
                 m_branch.back() = false;
             } else {
-                m_open.emplace_back(st);
+                m_open.push_back(Normalize(word, rest));
                 m_branch.push_back(false);
             }
-        } else if (st.starts_with("#if")) {
-            m_open.emplace_back(st);
+        } else if (word == "if" || word == "ifdef" || word == "ifndef") {
+            m_open.push_back(Normalize(word, rest));
             m_branch.push_back(true);
         }
     }
@@ -62,9 +61,9 @@ public:
         for (std::size_t i = 0; i < m_open.size(); i++) {
             if (! m_branch[i]) continue;
             std::string_view c = m_open[i];
-            if (! c.starts_with("#if") || c.starts_with("#ifdef") || c.starts_with("#ifndef"))
-                continue;
-            c.remove_prefix(3);
+            // Stored as "#<word> <rest>", so only a plain `#if` has "#if " in front.
+            if (! c.starts_with("#if ")) continue;
+            c.remove_prefix(4);
             if (const auto cm = c.find("//"); cm != std::string_view::npos) c = c.substr(0, cm);
             c             = Trim(c);
             std::size_t n = 0;
@@ -105,6 +104,30 @@ public:
     }
 
 private:
+    // Reads `#   word rest` the way the compiler does: blanks are allowed before
+    // the '#' and between it and the directive word.  Returns the word (empty
+    // when the line is not a directive) and leaves what follows it in `rest`.
+    static std::string_view DirectiveWord(std::string_view line, std::string_view& rest) {
+        rest       = {};
+        auto first = line.find_first_not_of(" \t");
+        if (first == std::string_view::npos || line[first] != '#') return {};
+        first = line.find_first_not_of(" \t", first + 1);
+        if (first == std::string_view::npos) return {};
+        std::size_t end = first;
+        while (end < line.size() && line[end] >= 'a' && line[end] <= 'z') end++;
+        rest = line.substr(end);
+        return line.substr(first, end - first);
+    }
+
+    // One spelling per directive so later readers need not care how it was typed.
+    static std::string Normalize(std::string_view word, std::string_view rest) {
+        std::string out { "#" };
+        out += word;
+        out += ' ';
+        out += rest;
+        return out;
+    }
+
     // Whole-identifier match, so `#if MASKED` does not guard `MASK`.
     static bool MentionsIdentifier(std::string_view text, std::string_view name) {
         for (std::size_t at = text.find(name); at != std::string_view::npos;

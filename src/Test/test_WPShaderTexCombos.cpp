@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "WPShaderParser.hpp"
+#include "ShaderComboGuard.hpp"
 #include "Fs/VFS.h"
 
 using wallpaper::WPShaderInfo;
@@ -89,6 +90,108 @@ TEST_SUITE("shader texture combos") {
         auto                         combos = parse(kSelfGuardedCombo, texs);
         REQUIRE(combos.count("MASK") == 1);
         CHECK(combos.at("MASK") == "0");
+    }
+
+    TEST_CASE("a self-guarding conditional with blanks after the hash still guards") {
+        std::vector<WPShaderTexInfo> texs { { true }, { false } };
+        const char*                  spaced = "# if MASK == 1\n"
+                                              "uniform sampler2D g_Texture1; // "
+                                              "{\"combo\":\"MASK\",\"default\":\"util/black\"}\n"
+                                              "# endif\n"
+                                              "void main() {}\n";
+        auto                         combos = parse(spaced, texs);
+        REQUIRE(combos.count("MASK") == 1);
+        CHECK(combos.at("MASK") == "0");
+
+        const char* tabbed = "#\tif MASK == 1\n"
+                             "uniform sampler2D g_Texture1; // "
+                             "{\"combo\":\"MASK\",\"default\":\"util/black\"}\n"
+                             "#\tendif\n"
+                             "void main() {}\n";
+        combos             = parse(tabbed, texs);
+        REQUIRE(combos.count("MASK") == 1);
+        CHECK(combos.at("MASK") == "0");
+    }
+
+    TEST_CASE("a spaced conditional closed by an unspaced endif leaves the outer one open") {
+        wallpaper::ShaderComboGuard g;
+        g.OnLine("#if OUTER");
+        g.OnLine("# if MASK == 1");
+        CHECK(g.Guards("MASK"));
+        g.OnLine("#endif");
+        CHECK_FALSE(g.Guards("MASK"));
+        CHECK(g.Guards("OUTER"));
+        REQUIRE(g.Requirements().size() == 1);
+        CHECK(g.Requirements()[0].name == "OUTER");
+    }
+
+    TEST_CASE("spaced ifdef is not read as an if requirement, spaced else flips the branch") {
+        wallpaper::ShaderComboGuard g;
+        g.OnLine("# ifdef X");
+        CHECK(g.Requirements().empty());
+        g.OnLine("# endif");
+        g.OnLine("# if MASK == 1");
+        CHECK(g.Requirements().size() == 1);
+        g.OnLine("# else");
+        CHECK(g.Requirements().empty());
+        g.OnLine("# endif");
+        g.OnLine("# if A");
+        g.OnLine("# elif B");
+        CHECK(g.Requirements().empty());
+    }
+
+    TEST_CASE("spaced ifdef and ifndef open their own frame that endif closes") {
+        for (const char* open : { "# ifdef X", "# ifndef X" }) {
+            wallpaper::ShaderComboGuard g;
+            g.OnLine("#if OUTER");
+            g.OnLine(open);
+            g.OnLine("# endif");
+            CHECK(g.Guards("OUTER"));
+            REQUIRE(g.Requirements().size() == 1);
+            CHECK(g.Requirements()[0].name == "OUTER");
+        }
+    }
+
+    TEST_CASE("a spaced elif replaces the tested condition") {
+        wallpaper::ShaderComboGuard g;
+        g.OnLine("# if A");
+        g.OnLine("# elif MASK == 1");
+        CHECK(g.Guards("MASK"));
+        CHECK_FALSE(g.Guards("A"));
+    }
+
+    TEST_CASE("a tab after if still yields a requirement") {
+        for (const char* line : { "#if\tMASK == 1", "# if\tMASK == 1" }) {
+            wallpaper::ShaderComboGuard g;
+            g.OnLine(line);
+            REQUIRE(g.Requirements().size() == 1);
+            CHECK(g.Requirements()[0].name == "MASK");
+            CHECK(g.Requirements()[0].value == 1);
+        }
+    }
+
+    TEST_CASE("a directive line with no word leaves the open conditionals alone") {
+        for (const char* line : { "#", "#   ", "# 1 \"file\"" }) {
+            wallpaper::ShaderComboGuard g;
+            g.OnLine("#if OUTER");
+            CHECK_NOTHROW(g.OnLine(line));
+            CHECK(g.Guards("OUTER"));
+            g.OnLine("#endif");
+            CHECK_FALSE(g.Guards("OUTER"));
+        }
+    }
+
+    // Only a line whose first non-blank character is '#' is a directive.  Code
+    // such as `} else {` must not be read as #else, which would move the open
+    // #if onto its other branch and drop its requirement.
+    TEST_CASE("an ordinary code line is not read as a directive") {
+        wallpaper::ShaderComboGuard g;
+        g.OnLine("#if MASK == 1");
+        g.OnLine("} else {");
+        g.OnLine("x endif");
+        REQUIRE(g.Requirements().size() == 1);
+        CHECK(g.Requirements()[0].name == "MASK");
+        CHECK(g.Guards("MASK"));
     }
 
     TEST_CASE("a guard naming a different combo still lets the default count") {
