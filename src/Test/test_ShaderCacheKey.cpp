@@ -6,6 +6,7 @@
 #include "WPShaderParser.hpp"
 
 using wallpaper::ShaderCacheKey;
+using wallpaper::ShaderToolchainSalt;
 using wallpaper::ShaderTranslatorFingerprint;
 using wallpaper::WPShaderUnit;
 
@@ -46,8 +47,10 @@ TEST_SUITE("shader SPV cache key") {
         CHECK(fp.find_first_not_of("0123456789abcdef") == std::string_view::npos);
     }
 
-    TEST_CASE("the default salt is the compiled-in fingerprint") {
+    TEST_CASE("the default salt is the toolchain salt, which includes the glslang version") {
         auto units = makeUnits("a", "b");
-        CHECK(ShaderCacheKey(units) == ShaderCacheKey(units, ShaderTranslatorFingerprint()));
+        CHECK(ShaderCacheKey(units) == ShaderCacheKey(units, ShaderToolchainSalt()));
+        // The bare fingerprint ignores glslang, so a glslang bump would keep hitting old entries.
+        CHECK(ShaderCacheKey(units) != ShaderCacheKey(units, ShaderTranslatorFingerprint()));
     }
 }

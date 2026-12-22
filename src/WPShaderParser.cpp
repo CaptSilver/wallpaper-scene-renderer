@@ -1199,8 +1199,8 @@ bool WPShaderParser::CompileToSpv(std::string_view scene_id, std::span<WPShaderU
     if (has_cache_dir) {
         static std::once_flag fp_logged;
         std::call_once(fp_logged, [] {
-            LOG_NOTICE("shader translator fingerprint %s (SPV cache key salt)",
-                       std::string(ShaderTranslatorFingerprint()).c_str());
+            LOG_NOTICE("shader toolchain salt %s (shader cache key salt)",
+                       ShaderToolchainSalt().c_str());
         });
         std::string sha1            = ShaderCacheKey(units);
         std::string cache_file_path = GetCachePath(scene_id, sha1);
@@ -1309,7 +1309,7 @@ std::string ShaderCacheKey(std::span<const WPShaderUnit> units, std::string_view
     return utils::genSha1(shas);
 }
 
-const std::string& PreprocessCacheSalt() {
+const std::string& ShaderToolchainSalt() {
     static const std::string salt = [] {
         const auto v = glslang::GetVersion();
         return std::string(ShaderTranslatorFingerprint()) + "\nglslang " +

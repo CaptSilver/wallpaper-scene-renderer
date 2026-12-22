@@ -80,21 +80,22 @@ struct WPShaderUnit {
 // sources that decide the translated SPIR-V (see cmake/WekShaderFingerprint.cmake).
 std::string_view ShaderTranslatorFingerprint();
 
-// Key of a compiled-SPIR-V cache entry.  The units are hashed before
-// translation runs, so `salt` is what ties an entry to the translator that
-// produced it; a different salt never reuses another translator's entry.
-std::string ShaderCacheKey(std::span<const WPShaderUnit> units,
-                           std::string_view              salt = ShaderTranslatorFingerprint());
+// Salt of both shader caches: the translator fingerprint plus the glslang
+// version.  glslang is vendored and its gitlink can move without touching any
+// fingerprinted file, yet it does the preprocessing and the SPIR-V codegen, so
+// an upgrade has to miss both caches.
+const std::string& ShaderToolchainSalt();
 
-// Salt of the preprocessed-source cache: the translator fingerprint plus the
-// glslang version, since glslang does the preprocessing and its output is what
-// gets cached.
-const std::string& PreprocessCacheSalt();
+// Key of a compiled-SPIR-V cache entry.  The units are hashed before
+// translation runs, so `salt` is what ties an entry to the toolchain that
+// produced it; a different salt never reuses another toolchain's entry.
+std::string ShaderCacheKey(std::span<const WPShaderUnit> units,
+                           std::string_view              salt = ShaderToolchainSalt());
 
 // Key of a preprocessed-source cache entry: one unit's stage and source before
-// translation, the combos it is preprocessed with, and PreprocessCacheSalt().
+// translation, the combos it is preprocessed with, and ShaderToolchainSalt().
 std::string PreprocessCacheKey(const WPShaderUnit& unit, const Combos& combos,
-                               std::string_view salt = PreprocessCacheSalt());
+                               std::string_view salt = ShaderToolchainSalt());
 
 // A preprocessed unit (its source and preprocess_info) on disk.  Load returns
 // false, and leaves `unit` unchanged, for anything it cannot read in full.
