@@ -544,3 +544,86 @@ TEST_SUITE("default textures under an inactive #if") {
         CHECK_FALSE(wallpaper::DefaultTexGuardedOff(info, 1));
     }
 }
+
+#include <atomic>
+#include <unistd.h>
+
+#include "Utils/Logging.h"
+#include "Fs/PhysicalFs.h"
+#include "test_scratch.hpp"
+
+namespace
+{
+std::string g_ppLog;
+void        capturePpLog(int, const char* msg) {
+    g_ppLog += msg;
+    g_ppLog += '\n';
+}
+
+// Compiles with the log sink installed.
+CondCompile compileCapturingLog(const std::string& frag) {
+    g_ppLog.clear();
+    wallpaper_log_test::setSink(&capturePpLog);
+    auto r = compileWithHeaders("", frag, {});
+    wallpaper_log_test::setSink(nullptr);
+    return r;
+}
+
+const char* kRedefinesSaturate = "#define saturate(x) clamp(x,0.,1.)\n"
+                                 "void main() { gl_FragColor = vec4(saturate(0.5)); }\n";
+
+// Compile `kRedefinesSaturate` through a mounted disk cache; the log is appended to g_ppLog.
+void compileFailingThroughCache(wallpaper::fs::VFS& vfs) {
+    static const bool initOnce = [] {
+        WPShaderParser::InitGlslang();
+        return true;
+    }();
+    (void)initOnce;
+    WPShaderInfo                            info;
+    std::vector<wallpaper::WPShaderTexInfo> texs;
+    std::vector<wallpaper::WPShaderUnit>    units { { wallpaper::ShaderType::FRAGMENT,
+                                                      WPShaderParser::PreShaderSrc(
+                                                          vfs, kRedefinesSaturate, &info, texs),
+                                                      {} } };
+    std::vector<wallpaper::ShaderCode>      codes;
+    wallpaper_log_test::setSink(&capturePpLog);
+    (void)WPShaderParser::CompileToSpv("pp-cache-scene", units, codes, vfs, &info, texs);
+    wallpaper_log_test::setSink(nullptr);
+}
+
+size_t countOf(const std::string& hay, const std::string& needle) {
+    size_t n = 0;
+    for (auto p = hay.find(needle); p != std::string::npos; p = hay.find(needle, p + 1)) n++;
+    return n;
+}
+} // namespace
+
+TEST_SUITE("Preprocessor logs glslang preprocess errors") {
+    TEST_CASE("a macro redefined differently is reported with glslang's message") {
+        // Collides with the preamble's own saturate(); glslang reports it.
+        (void)compileCapturingLog(kRedefinesSaturate);
+        CHECK(g_ppLog.find("glslang(preprocess) fragment shader of cond-include") !=
+              std::string::npos);
+        CHECK(g_ppLog.find("saturate") != std::string::npos);
+    }
+    TEST_CASE("a failed preprocess is logged on every load, with the cache mounted") {
+        static std::atomic<int> n { 0 };
+        const auto dir = wallpaper::test::ScratchDir("ppfail" + std::to_string(n++), ::getpid());
+        std::filesystem::remove_all(dir);
+        std::filesystem::create_directories(dir);
+        wallpaper::fs::VFS vfs;
+        REQUIRE(vfs.Mount("/assets", std::make_unique<MemFs>()));
+        REQUIRE(vfs.Mount("/cache", wallpaper::fs::CreatePhysicalFs(dir), "cache"));
+        g_ppLog.clear();
+        compileFailingThroughCache(vfs);
+        compileFailingThroughCache(vfs);
+        CHECK(countOf(g_ppLog, "glslang(preprocess)") == 2);
+        std::error_code ec;
+        std::filesystem::remove_all(dir, ec);
+    }
+    TEST_CASE("a clean shader logs no preprocess line") {
+        auto r = compileCapturingLog("void main() { gl_FragColor = vec4(saturate(0.5)); }\n");
+        CHECK(r.ok);
+        CHECK(g_ppLog.find("glslang(preprocess)") == std::string::npos);
+    }
+}

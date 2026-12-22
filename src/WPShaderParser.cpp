@@ -385,8 +385,21 @@ inline EShLanguage ToGLSL(ShaderType type) {
     }
 }
 
+inline const char* ShaderStageName(ShaderType type) {
+    switch (type) {
+    case ShaderType::VERTEX: return "vertex";
+    case ShaderType::GEOMETRY: return "geometry";
+    case ShaderType::FRAGMENT: return "fragment";
+    }
+    return "unknown";
+}
+
+// `ok` is false when glslang reported a preprocess error. Preprocessor runs
+// without EShMsgCascadingErrors, so glslang cuts the output off at the first
+// error and the shader cannot compile.
 inline std::string Preprocessor(const std::string& in_src, ShaderType type, const Combos& combos,
-                                WPPreprocessorInfo& process_info) {
+                                WPPreprocessorInfo& process_info, std::string_view scene_id,
+                                bool& ok) {
     std::string res;
 
     std::string src = wallpaper::WPShaderParser::PreShaderHeader(in_src, combos, type);
@@ -461,14 +474,25 @@ inline std::string Preprocessor(const std::string& in_src, ShaderType type, cons
 
     auto* data = src.c_str();
     shader.setStrings(&data, 1);
-    shader.preprocess(&vulkan::DefaultTBuiltInResource,
-                      110,
-                      EProfile::ECoreProfile,
-                      false,
-                      false,
-                      emsg,
-                      &res,
-                      includer);
+    const bool pp_ok = shader.preprocess(&vulkan::DefaultTBuiltInResource,
+                                         110,
+                                         EProfile::ECoreProfile,
+                                         false,
+                                         false,
+                                         emsg,
+                                         &res,
+                                         includer);
+    // A bad #if or a macro redefined against the preamble fails here, and the
+    // output is cut off at the error, so the shader never compiles. The
+    // failure that follows only says "shader compilation failed"; this line is
+    // the one place that names the cause.
+    ok = pp_ok;
+    if (! pp_ok)
+        LOG_ERROR("glslang(preprocess) %s shader of %.*s: %s",
+                  ShaderStageName(type),
+                  (int)scene_id.size(),
+                  scene_id.data(),
+                  shader.getInfoLog());
 
     // (?:^|\s) lets us match "out vec2 foo;" at column 0 (no qualifier) as well as
     // "smooth out vec4 foo;" where the qualifier precedes the keyword.
@@ -1142,10 +1166,13 @@ bool WPShaderParser::CompileToSpv(std::string_view scene_id, std::span<WPShaderU
             } else if (unit.stage == ShaderType::FRAGMENT) {
                 unit.src = TranslateHlslClip(unit.src);
             }
-            unit.src =
-                Preprocessor(unit.src, unit.stage, shader_info->combos, unit.preprocess_info);
+            bool pp_ok = true;
+            unit.src   = Preprocessor(
+                unit.src, unit.stage, shader_info->combos, unit.preprocess_info, scene_id, pp_ok);
 
-            if (use_cache) {
+            // A failed preprocess leaves truncated output; caching it would
+            // make every warm load skip Preprocessor and hide the cause.
+            if (use_cache && pp_ok) {
                 if (auto file = vfs.OpenW(pp_path); file) SavePreprocessedUnit(unit, *file);
             }
         }
