@@ -526,6 +526,76 @@ TEST_SUITE("SceneTimerBridge watchdog containment (A3-T1/T2)") {
         CHECK(engine.evaluate("m").toInt() == 1);
         CHECK(bridge.activeCount() == 0);
     }
+    TEST_CASE("a nested arm/disarm pair leaves the outer deadline armed") {
+        QJSEngine  engine;
+        JsWatchdog wd;
+        wd.start();
+        wd.arm(&engine, 50); // outer guarded call
+        wd.arm(&engine, 50); // inner guarded call re-entered from author JS
+        CHECK(wd.disarm() == false);
+        // The outer script keeps running after the inner call returns; it must
+        // still be interrupted instead of hanging the GUI thread.
+        QJSValue r = engine.evaluate("(function(){ while(true){} })()");
+        CHECK(r.isError());
+        CHECK(wd.disarm() == true);
+        engine.setInterrupted(false);
+        wd.stop();
+    }
+
+    TEST_CASE("an inner fire is reported only by the outermost disarm") {
+        QJSEngine  engine;
+        JsWatchdog wd;
+        wd.start();
+        wd.arm(&engine, 30);
+        wd.arm(&engine, 30);
+        QJSValue r = engine.evaluate("(function(){ while(true){} })()");
+        CHECK(r.isError());
+        CHECK(wd.disarm() == false);
+        // The latch stays set so the outer script unwinds too.
+        CHECK(engine.isInterrupted() == true);
+        CHECK(wd.disarm() == true);
+        engine.setInterrupted(false);
+        wd.stop();
+    }
+
+    TEST_CASE("an inner arm does not extend the outer deadline") {
+        QJSEngine  engine;
+        JsWatchdog wd;
+        wd.start();
+        wd.arm(&engine, 40);
+        wd.arm(&engine, 60000); // a long inner budget must not win
+        QJSValue r = engine.evaluate("(function(){ while(true){} })()");
+        CHECK(r.isError());
+        wd.disarm();
+        CHECK(wd.disarm() == true);
+        engine.setInterrupted(false);
+        wd.stop();
+    }
+
+    TEST_CASE("sequential arm/disarm cycles and stop() each start from a clean slot") {
+        QJSEngine  engine;
+        JsWatchdog wd;
+        wd.start();
+        wd.arm(&engine, 5000);
+        CHECK(wd.disarm() == false);
+        wd.arm(&engine, 30);
+        QJSValue r = engine.evaluate("(function(){ while(true){} })()");
+        CHECK(r.isError());
+        CHECK(wd.disarm() == true);
+        engine.setInterrupted(false);
+
+        // stop() while nested must not leave a stale depth behind.
+        wd.arm(&engine, 5000);
+        wd.arm(&engine, 5000);
+        wd.stop();
+        wd.start();
+        wd.arm(&engine, 30);
+        r = engine.evaluate("(function(){ while(true){} })()");
+        CHECK(r.isError());
+        CHECK(wd.disarm() == true);
+        engine.setInterrupted(false);
+        wd.stop();
+    }
 } // TEST_SUITE SceneTimerBridge watchdog containment
 
 // ------------------------------------------------------------------

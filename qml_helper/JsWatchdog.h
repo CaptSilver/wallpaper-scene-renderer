@@ -91,6 +91,7 @@ public:
             m_running.store(false, std::memory_order_release);
             m_armed  = false;
             m_engine = nullptr;
+            m_depth  = 0;
         }
         m_cv.notify_all();
         if (m_thread.joinable()) m_thread.join();
@@ -99,10 +100,20 @@ public:
     // Arm a deadline `budgetMs` from now for `engine`.  Called on the GUI thread
     // immediately before QJSEngine::call().  No-op (no protection) if start()
     // was never called or engine is null.
+    //
+    // Arming nests: author JS can re-enter a guarded call (engine.openUserShortcut
+    // fires a scene listener).  An inner arm keeps the outer deadline and only
+    // bumps the depth, so the inner disarm doesn't leave the rest of the outer
+    // script running with no deadline.
     void arm(QJSEngine* engine, int64_t budgetMs = kDefaultBudgetMs) {
         if (engine == nullptr) return;
         {
             std::lock_guard<std::mutex> lk(m_mtx);
+            if (m_depth > 0) {
+                ++m_depth;
+                return;
+            }
+            m_depth    = 1;
             m_engine   = engine;
             m_deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(budgetMs);
             m_armed    = true;
@@ -113,9 +124,13 @@ public:
 
     // Disarm after the call returns.  Returns true if the watchdog fired the
     // interrupt for the just-finished call (so the caller can clear the engine's
-    // interrupted flag and bump its consecutive-interrupt counter).
+    // interrupted flag and bump its consecutive-interrupt counter).  Only the
+    // outermost disarm clears the slot and reports a fire; an inner one returns
+    // false and leaves the engine's interrupt latch for the outer call to unwind.
     bool disarm() {
         std::lock_guard<std::mutex> lk(m_mtx);
+        if (m_depth == 0) return false;
+        if (--m_depth > 0) return false;
         m_armed    = false;
         m_engine   = nullptr;
         bool fired = m_fired;
@@ -168,6 +183,7 @@ private:
     std::atomic<bool>                     m_running { false };
     bool                                  m_armed { false };
     bool                                  m_fired { false };
+    int                                   m_depth { 0 };
     QJSEngine*                            m_engine { nullptr };
     std::chrono::steady_clock::time_point m_deadline {};
 };
