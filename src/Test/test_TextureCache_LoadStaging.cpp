@@ -483,3 +483,24 @@ TEST_SUITE("TextureCache re-upload payload check") {
         CHECK_FALSE(wallpaper::vulkan::detail::mipHasPayload(-1, px));
     }
 }
+
+TEST_SUITE("TextureCache slot upload outcome") {
+    using wallpaper::vulkan::detail::slotUploadLanded;
+
+    TEST_CASE("a slot counts as built only when the copy and the device wait both succeeded") {
+        CHECK(slotUploadLanded(VK_SUCCESS, VK_SUCCESS));
+    }
+    TEST_CASE("a failed copy submit leaves the slot unbuilt") {
+        CHECK_FALSE(slotUploadLanded(VK_ERROR_OUT_OF_DEVICE_MEMORY, VK_SUCCESS));
+    }
+    TEST_CASE("a failed device wait leaves the slot unbuilt") {
+        CHECK_FALSE(slotUploadLanded(VK_SUCCESS, VK_ERROR_DEVICE_LOST));
+    }
+    TEST_CASE("an unbuilt slot keeps the texture out of the cache and its bytes in memory") {
+        std::size_t slots_built = 0;
+        if (slotUploadLanded(VK_ERROR_OUT_OF_HOST_MEMORY, VK_SUCCESS)) ++slots_built;
+        const auto p = planUploadPublish(slots_built, 1, /*may_release=*/true);
+        CHECK_FALSE(p.cache);
+        CHECK_FALSE(p.release);
+    }
+}

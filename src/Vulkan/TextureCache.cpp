@@ -659,8 +659,12 @@ std::optional<ExImageParameters> TextureCache::CreateExTex(uint32_t width, uint3
         const auto& eximg = opt.value();
 
         if (! m_tex_cmd) allocateCmd();
-        TransImgLayout(m_device.graphics_queue().handle, m_tex_cmd, eximg, VK_IMAGE_LAYOUT_GENERAL);
-        VVK_CHECK(m_device.handle().WaitIdle());
+        VVK_CHECK_ACT(return std::nullopt,
+                             TransImgLayout(m_device.graphics_queue().handle,
+                                            m_tex_cmd,
+                                            eximg,
+                                            VK_IMAGE_LAYOUT_GENERAL));
+        VVK_CHECK_ACT(return std::nullopt, m_device.handle().WaitIdle());
     }
     return opt;
 }
@@ -786,10 +790,17 @@ void TextureCache::buildImageSlots(Image& image, ImageSlots& img_slots, usize& s
             extents.push_back(VkExtent3D { (u32)mip.width, (u32)mip.height, 1 });
         }
 
-        CopyImageDataWithOffsets(
+        const VkResult copy_res = CopyImageDataWithOffsets(
             staging, offsets, extents, m_device.graphics_queue().handle, m_tex_cmd, image_paras);
-
-        m_device.handle().WaitIdle();
+        const VkResult wait_res = m_device.handle().WaitIdle();
+        if (! detail::slotUploadLanded(copy_res, wait_res)) {
+            LOG_ERROR("CreateTex '%s': upload failed for slot %zu: copy %s, wait %s",
+                      image.key.c_str(),
+                      i,
+                      vvk::ToString(copy_res),
+                      vvk::ToString(wait_res));
+            break;
+        }
         ++slots_built;
     }
 }
@@ -935,12 +946,15 @@ std::optional<VmaImageParameters> TextureCache::CreateTex(TextureKey tex_key) {
         // Nothing has written this image yet, and the allocator hands back
         // recycled memory — so fill it before the first sampler can read it.
         // Costs the same single submit the layout transition already needed.
-        SubmitOneShot(m_device.graphics_queue().handle, m_tex_cmd, [&](vvk::CommandBuffer& cmd) {
-            RecClearNewImage(cmd,
-                             *image_paras.handle,
-                             GenInitialClearColor(tex_key),
-                             VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        });
+        VVK_CHECK_ACT(break,
+                      SubmitOneShot(m_device.graphics_queue().handle,
+                                    m_tex_cmd,
+                                    [&](vvk::CommandBuffer& cmd) {
+                                        RecClearNewImage(cmd,
+                                                         *image_paras.handle,
+                                                         GenInitialClearColor(tex_key),
+                                                         VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                                    }));
 
         VVK_CHECK_ACT(break, m_device.handle().WaitIdle());
         return image_paras;

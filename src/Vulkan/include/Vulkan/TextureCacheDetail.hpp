@@ -159,6 +159,14 @@ inline UploadPublish planUploadPublish(std::size_t slots_built, std::size_t slot
     return UploadPublish { complete, complete && may_release };
 }
 
+// A slot only counts as built once its copy was submitted and the device
+// finished it.  Counting a failed submit would publish an image that was
+// never written (undefined layout and contents) and free the only bytes a
+// retry could upload from.
+inline bool slotUploadLanded(VkResult copy, VkResult wait) {
+    return copy == VK_SUCCESS && wait == VK_SUCCESS;
+}
+
 // Whether a re-upload source mip carries pixels. An Image whose CPU bytes the
 // cache already freed after its first upload has size 0 and no pointer;
 // staging that would ask Vulkan for a zero-size VkBuffer, which is invalid.
