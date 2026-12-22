@@ -9,6 +9,7 @@
 #include <GLFW/glfw3.h>
 #include <atomic>
 #include "arg.hpp"
+#include "pause_toggle.hpp"
 #include "screenshot_clock.hpp"
 #include "screenshot_poller.hpp"
 #include "Timer/FramePacing.hpp"
@@ -21,7 +22,6 @@
 
 using namespace std;
 
-atomic<bool>        renderCall(false);
 atomic<GLFWwindow*> g_window { nullptr };
 
 void sigint_handler(int) {
@@ -34,12 +34,6 @@ struct UserData {
     uint16_t width;
     uint16_t height;
 };
-
-// Forward declaration: key_callback (inside the extern "C" block below) calls
-// updateCallback() on resume, but the definition lives further down at file
-// scope.  Without this declaration the call site is a hard compile error
-// (use of undeclared identifier) — the historical "scope split" build break.
-void updateCallback();
 
 extern "C" {
 void framebuffer_size_callback(GLFWwindow*, [[maybe_unused]] int width,
@@ -83,12 +77,10 @@ void key_callback(GLFWwindow* win, int key, [[maybe_unused]] int scancode, int a
             ::wallpaper::profiler::DumpToStderr();
         }
     }
-    // Space → pause/resume. Pause stops the update tick; resume requests
-    // a redraw to recover from a stale framebuffer.
+    // Space → pause/resume the frame timer, so a frame can be held for inspection.
     if (key == GLFW_KEY_SPACE) {
-        g_paused = ! g_paused;
+        g_paused = TogglePause(*data->psw, g_paused);
         std::cout << (g_paused ? "[PAUSED]" : "[RESUMED]") << std::endl;
-        if (! g_paused) updateCallback();
     }
     // R → reload current scene from disk. Useful when iterating on a
     // wallpaper's project.json / shader files without restarting the
@@ -112,22 +104,10 @@ void key_callback(GLFWwindow* win, int key, [[maybe_unused]] int scancode, int a
     }
 }
 
-void mouse_button_callback(GLFWwindow* win, int button, int action, [[maybe_unused]] int mods) {
-    if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_PRESS) {
-        [[maybe_unused]] UserData* data = static_cast<UserData*>(glfwGetWindowUserPointer(win));
-        // data->psw->setPropertyString(wallpaper::PROPERTY_SOURCE,
-    }
-}
-
 void cursor_position_callback(GLFWwindow* win, double xpos, double ypos) {
     UserData* data = static_cast<UserData*>(glfwGetWindowUserPointer(win));
     data->psw->mouseInput(xpos / data->width, ypos / data->height);
 }
-}
-
-void updateCallback() {
-    renderCall = true;
-    glfwPostEmptyEvent();
 }
 
 int main(int argc, char** argv) {
@@ -249,7 +229,6 @@ int main(int argc, char** argv) {
 
     glfwSetFramebufferSizeCallback(window, framebuffer_size_callback);
     glfwSetKeyCallback(window, key_callback);
-    glfwSetMouseButtonCallback(window, mouse_button_callback);
     glfwSetCursorPosCallback(window, cursor_position_callback);
 
     // Start the render loop (frame timer)

@@ -348,6 +348,8 @@ add_executable(backend_scene_tests
     test_WPShaderTransforms_Golden.cpp
     # standalone_view/arg.hpp's user-properties JSON builder -- pure, no Qt.
     test_ArgUserProps.cpp
+    # standalone_view/pause_toggle.hpp -- Space pause/resume state flip.
+    test_ViewerPauseToggle.cpp
 )
 
 target_include_directories(backend_scene_tests PRIVATE
