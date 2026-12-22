@@ -9,6 +9,7 @@
 #include "Utils/Logging.h"
 
 #include <algorithm>
+#include <cmath>
 #include <unordered_map>
 
 using namespace wallpaper;
@@ -55,6 +56,22 @@ const Particle* ParticleInstance::GetEventParentParticle() const {
     return &p;
 }
 
+// NaN becomes 0 and anything above the cap (including +inf) is cut to it.
+// Negative values pass through; MaxStartTime ignores them.
+static float SanitizeStartTime(float v) {
+    if (std::isnan(v)) {
+        LOG_ERROR("particle starttime is NaN, using 0");
+        return 0.0f;
+    }
+    if (v > ParticleSubSystem::kMaxStartTimeSeconds) {
+        LOG_ERROR("particle starttime %g exceeds %g s, clamping",
+                  (double)v,
+                  (double)ParticleSubSystem::kMaxStartTimeSeconds);
+        return ParticleSubSystem::kMaxStartTimeSeconds;
+    }
+    return v;
+}
+
 ParticleSubSystem::ParticleSubSystem(ParticleSystem& p, std::shared_ptr<SceneMesh> sm,
                                      uint32_t maxcount, double rate, u32 maxcount_instance,
                                      double probability, SpawnType type,
@@ -67,7 +84,7 @@ ParticleSubSystem::ParticleSubSystem(ParticleSystem& p, std::shared_ptr<SceneMes
       m_mesh(sm),
       m_genSpecOp(specOp),
       m_maxcount(maxcount),
-      m_starttime(starttime),
+      m_starttime(SanitizeStartTime(starttime)),
       m_rate(rate),
       m_time(0),
       m_maxcount_instance(maxcount_instance),
@@ -786,7 +803,7 @@ static void ClearStartTimeRec(ParticleSubSystem& s) {
 }
 
 void ParticleSystem::PreSimulate(double dt) {
-    double target = MaxStartTime();
+    double target = std::min(MaxStartTime(), (double)ParticleSubSystem::kMaxStartTimeSeconds);
     if (target <= 0.0 || dt <= 0.0) return;
 
     // Save and restore the scene clock — callers set this up just once at
@@ -802,15 +819,15 @@ void ParticleSystem::PreSimulate(double dt) {
     // staggers emission: if maxT=200 and a subsystem's starttime=50, the
     // first 50s of ticks no-op, then it emits for 150s.  That matches WE's
     // "N seconds of simulation before the first frame" semantic.
-    int tick_count = 0;
+    int64_t tick_count = 0;
     while (scene.elapsingTime < target) {
         Emitt();
         scene.elapsingTime += dt;
         ++tick_count;
     }
 
-    LOG_INFO("ParticleSystem::PreSimulate: advanced %d ticks (%.1fs) at dt=%.4fs",
-             tick_count,
+    LOG_INFO("ParticleSystem::PreSimulate: advanced %lld ticks (%.1fs) at dt=%.4fs",
+             (long long)tick_count,
              target,
              dt);
 

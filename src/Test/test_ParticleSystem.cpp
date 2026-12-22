@@ -1,3 +1,4 @@
+#include <limits>
 #include <doctest.h>
 
 #include "Particle/ParticleSystem.h"
@@ -1013,6 +1014,49 @@ TEST_SUITE("ParticleSystem.StartTime") {
         fx.scene.frameTime    = 0.016;
         fx.psys->PreSimulate(0.032);
         CHECK(fx.scene.elapsingTime == doctest::Approx(5.0));
+        // The early return must leave the start-time gate alone; a pre-sim
+        // that ran anyway would clear it.
+        CHECK(sub_raw->StartTime() == doctest::Approx(-2.0f));
+    }
+
+    TEST_CASE("Oversized and non-finite starttime is clamped to the cap") {
+        const float cap = ParticleSubSystem::kMaxStartTimeSeconds;
+        for (float huge : { 1e7f, 3e38f, std::numeric_limits<float>::infinity() }) {
+            ParticleFixture fx;
+            auto*           sub_raw =
+                fx.makeSub(10, 1.0, 1, 1.0, ParticleSubSystem::SpawnType::STATIC, huge).release();
+            fx.psys->subsystems.emplace_back(sub_raw);
+            CHECK(sub_raw->StartTime() == doctest::Approx(cap));
+            CHECK(fx.psys->MaxStartTime() <= doctest::Approx(cap));
+        }
+    }
+
+    TEST_CASE("NaN starttime becomes zero") {
+        ParticleFixture fx;
+        auto*           sub_raw = fx.makeSub(10,
+                                             1.0,
+                                             1,
+                                             1.0,
+                                             ParticleSubSystem::SpawnType::STATIC,
+                                             std::numeric_limits<float>::quiet_NaN())
+                                      .release();
+        fx.psys->subsystems.emplace_back(sub_raw);
+        CHECK(sub_raw->StartTime() == doctest::Approx(0.0f));
+        CHECK(fx.psys->MaxStartTime() == doctest::Approx(0.0));
+    }
+
+    // The capped run is ~1e5 ticks; an uncapped one is ~3e8, far past the
+    // timeout, so doctest fails the case if the bound regresses.
+    TEST_CASE("PreSimulate with an absurd starttime returns after the capped run" *
+              doctest::timeout(5.0)) {
+        ParticleFixture fx;
+        fx.psys->subsystems.push_back(
+            fx.makeSub(10, 1.0, 1, 1.0, ParticleSubSystem::SpawnType::STATIC, 1e7f));
+        fx.scene.elapsingTime = 5.0;
+        fx.scene.frameTime    = 0.016;
+        fx.psys->PreSimulate(0.032);
+        CHECK(fx.scene.elapsingTime == doctest::Approx(5.0));
+        CHECK(fx.psys->MaxStartTime() == doctest::Approx(0.0));
     }
 
     TEST_CASE("Fractional starttime is preserved by MaxStartTime") {

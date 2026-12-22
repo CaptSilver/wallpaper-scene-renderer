@@ -272,6 +272,11 @@ public:
     // particles are already at steady-state distribution on frame 1.  Used
     // by ParticleSystem::PreSimulate().
     float StartTime() const { return m_starttime; }
+
+    // Upper bound on `starttime`, in seconds.  Authored values are 50-200 s;
+    // PreSimulate runs starttime/dt full ticks on the render thread, so an
+    // unbounded value from a malformed scene would hang it before frame 1.
+    static constexpr float kMaxStartTimeSeconds = 3600.0f;
     void  ClearStartTime() { m_starttime = 0.0f; }
 
     const std::vector<std::unique_ptr<ParticleSubSystem>>& Children() const {
