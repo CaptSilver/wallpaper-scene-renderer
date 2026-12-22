@@ -1,8 +1,10 @@
 find_package(OpenGL REQUIRED)
 find_package(Threads REQUIRED)
 find_package(Freetype REQUIRED)
-pkg_check_modules(LZ4 REQUIRED liblz4)
-pkg_check_modules(MPV REQUIRED mpv)
+# IMPORTED_TARGET carries each library's include and link dirs, so a build
+# against mpv/lz4 in a non-default prefix (found via PKG_CONFIG_PATH) works.
+pkg_check_modules(LZ4 REQUIRED IMPORTED_TARGET liblz4)
+pkg_check_modules(MPV REQUIRED IMPORTED_TARGET mpv)
 pkg_check_modules(EGL egl)
 pkg_check_modules(GL gl)
 pkg_check_modules(GBM gbm)
@@ -116,7 +118,7 @@ set(InteralLib
 target_link_libraries(
   ${PROJECT_NAME}
   PUBLIC wpUtils
-  PRIVATE ${InteralLib} nlohmann_json Eigen3::Eigen ${LZ4_LIBRARIES} ${MPV_LIBRARIES}
+  PRIVATE ${InteralLib} nlohmann_json Eigen3::Eigen PkgConfig::LZ4 PkgConfig::MPV
           $<$<BOOL:${EGL_FOUND}>:${EGL_LIBRARIES}>
           $<$<BOOL:${GL_FOUND}>:${GL_LIBRARIES}>
           $<$<BOOL:${GBM_FOUND}>:${GBM_LIBRARIES}>

@@ -12,7 +12,9 @@ find_package(Freetype REQUIRED)
 # without a real video file: the open() branches are gated on WEKDE_HAS_VIDEO;
 # the offline cases never touch libmpv at runtime (constructor + destructor +
 # triple-buffer indices), they just need the headers/symbols at link time.
-pkg_check_modules(MPV REQUIRED mpv)
+pkg_check_modules(MPV REQUIRED IMPORTED_TARGET mpv)
+# Sibling scope of src/: liblz4 has to be probed here as well.
+pkg_check_modules(LZ4 REQUIRED IMPORTED_TARGET liblz4)
 # EGL + GBM for the HWVideoTextureDecoder test.  These are SIBLINGS of src/
 # (which detects them in src/CMakeLists.txt) — that scope isn't visible here,
 # so re-probe.  When absent we skip the HW test sources; the SW test still
@@ -276,7 +278,7 @@ add_executable(backend_scene_tests
     # VideoTextureDecoder.cpp: SW video texture decoder (libmpv triple-buffer).
     # Pulled in directly (not via wescene-renderer) because the latter drags
     # the entire Vulkan device chain. The TU's only non-stdlib dep is libmpv,
-    # added via MPV_LIBRARIES below.
+    # added via PkgConfig::MPV below.
     ${SRC_DIR}/VideoTextureDecoder.cpp
     # HWVideoTextureDecoder: only included when EGL+GBM+GL are available
     # (same gate as src/CMakeLists.txt for the production lib).  Otherwise
@@ -363,8 +365,6 @@ target_include_directories(backend_scene_tests PRIVATE
     # FramePacing.hpp is compiled as a direct TU (no wpTimer link needed for
     # the pure-math suite), so expose its include dir here.
     ${SRC_DIR}/Timer/include
-    # libmpv headers (mpv/client.h, mpv/render.h) — VideoTextureDecoder.cpp.
-    ${MPV_INCLUDE_DIRS}
     # ConsoleFlushDedup.hpp (test_ConsoleFlushDedup.cpp) and RenderCallbackGuard.hpp
     # (test_RenderCallbackGuard.cpp) are both QJSEngine-free, so they're exercised
     # here rather than only through the Qt-gated scenescript_tests.
@@ -400,11 +400,11 @@ target_link_libraries(backend_scene_tests PRIVATE
     Freetype::Freetype
     # SystemFontFallback.cpp asks fontconfig for font paths.
     ${FONTCONFIG_LIBRARIES}
-    ${LZ4_LIBRARIES}
+    PkgConfig::LZ4
     Eigen3::Eigen
     nlohmann_json
     # libmpv — VideoTextureDecoder.cpp (test_VideoTextureDecoder.cpp).
-    ${MPV_LIBRARIES}
+    PkgConfig::MPV
     # EGL + GBM + GL — HWVideoTextureDecoder.cpp (test_HWVideoTextureDecoder.cpp).
     # The test only exercises initEGL (return-false path under WEK_HW_DECODE_DRI_PATH),
     # but HWVideoTextureDecoder.cpp references glGenTextures/glReadPixels/etc
@@ -796,7 +796,7 @@ if(BUILD_FUZZERS)
     target_include_directories(fuzz_WPTexImageParser SYSTEM PRIVATE
         "${PROJECT_SOURCE_DIR}/third_party")
     target_link_libraries(fuzz_WPTexImageParser PRIVATE
-        wpUtils wpFs ${LZ4_LIBRARIES} nlohmann_json
+        wpUtils wpFs PkgConfig::LZ4 nlohmann_json
     )
     target_compile_options(fuzz_WPTexImageParser PRIVATE ${_fuzz_san_opts})
     target_link_options(fuzz_WPTexImageParser PRIVATE ${_fuzz_san_opts})
