@@ -4348,3 +4348,91 @@ TEST_SUITE("PreambleLog10") {
         CHECK(out.find("#undef log10") != std::string::npos);
     }
 }
+
+// ===========================================================================
+// findMixCallAt
+// ===========================================================================
+
+namespace
+{
+std::string argText(const std::string& s, const std::pair<size_t, size_t>& a) {
+    return s.substr(a.first, a.second - a.first);
+}
+} // namespace
+
+TEST_SUITE("findMixCallAt") {
+    TEST_CASE("splits a plain three-argument call") {
+        const std::string s = "x = mix(a, b, t);";
+        auto              c = findMixCallAt(s, 4);
+        REQUIRE(c.has_value());
+        CHECK(c->open == 7);
+        CHECK(c->close == 16);
+        REQUIRE(c->args.size() == 3);
+        CHECK(argText(s, c->args[0]) == "a");
+        CHECK(argText(s, c->args[1]) == " b");
+        CHECK(argText(s, c->args[2]) == " t");
+    }
+
+    TEST_CASE("commas inside nested calls do not split") {
+        const std::string s = "mix(vec2(a, b), f(c, d), t)";
+        auto              c = findMixCallAt(s, 0);
+        REQUIRE(c.has_value());
+        REQUIRE(c->args.size() == 3);
+        CHECK(argText(s, c->args[0]) == "vec2(a, b)");
+        CHECK(argText(s, c->args[1]) == " f(c, d)");
+        CHECK(argText(s, c->args[2]) == " t");
+    }
+
+    TEST_CASE("commas inside index brackets do not split") {
+        const std::string s = "mix(a[i], b[f(1, 2)], t)";
+        auto              c = findMixCallAt(s, 0);
+        REQUIRE(c.has_value());
+        REQUIRE(c->args.size() == 3);
+        CHECK(argText(s, c->args[0]) == "a[i]");
+        CHECK(argText(s, c->args[1]) == " b[f(1, 2)]");
+        CHECK(argText(s, c->args[2]) == " t");
+    }
+
+    TEST_CASE("whitespace between name and paren is skipped") {
+        const std::string s = "mix \t\n(a, b, c)";
+        auto              c = findMixCallAt(s, 0);
+        REQUIRE(c.has_value());
+        CHECK(c->open == 6);
+        CHECK(c->close == s.size());
+        CHECK(c->args.size() == 3);
+    }
+
+    TEST_CASE("identifier boundary is required on both sides") {
+        CHECK_FALSE(findMixCallAt("amix(a, b, t)", 1).has_value());
+        CHECK_FALSE(findMixCallAt("_mix(a, b, t)", 1).has_value());
+        CHECK_FALSE(findMixCallAt("mixer(a, b, t)", 0).has_value());
+        CHECK_FALSE(findMixCallAt("mix_(a, b, t)", 0).has_value());
+        CHECK(findMixCallAt("(mix(a, b, t))", 1).has_value());
+    }
+
+    TEST_CASE("not a call when no paren follows") {
+        CHECK_FALSE(findMixCallAt("mix", 0).has_value());
+        CHECK_FALSE(findMixCallAt("mix + 1", 0).has_value());
+        CHECK_FALSE(findMixCallAt("float mixv;", 6).has_value());
+    }
+
+    TEST_CASE("unmatched paren yields nothing") {
+        CHECK_FALSE(findMixCallAt("mix(a, b, (t)", 0).has_value());
+    }
+
+    TEST_CASE("argument count is reported as written") {
+        const std::string two = "mix(a, b)";
+        auto              c2  = findMixCallAt(two, 0);
+        REQUIRE(c2.has_value());
+        CHECK(c2->args.size() == 2);
+        const std::string four = "mix(a, b, c, d)";
+        auto              c4   = findMixCallAt(four, 0);
+        REQUIRE(c4.has_value());
+        CHECK(c4->args.size() == 4);
+    }
+
+    TEST_CASE("out-of-range start is rejected") {
+        CHECK_FALSE(findMixCallAt("mix(a, b, c)", 100).has_value());
+        CHECK_FALSE(findMixCallAt("", 0).has_value());
+    }
+}

@@ -9,6 +9,7 @@
 #include <functional>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <regex>
 #include <set>
 #include <string>
@@ -54,6 +55,54 @@ inline size_t findMatchingParen(const std::string& text, size_t openPos) {
             --depth;
     }
     return (depth == 0) ? i : std::string::npos;
+}
+
+// ---------------------------------------------------------------------------
+// findMixCallAt — recognise a `mix(...)` call whose name starts at `i`.
+// Requires an identifier boundary on both sides of the name, optional
+// whitespace before '(', and a matching ')'.  `args` holds the [begin, end)
+// range of each top-level argument; the caller checks the count it needs.
+// Both () and [] raise the depth, so a comma inside a call or an index
+// expression never splits an argument.
+// ---------------------------------------------------------------------------
+struct MixCall {
+    size_t                                 open  = 0; // position of '('
+    size_t                                 close = 0; // position after the matching ')'
+    std::vector<std::pair<size_t, size_t>> args;
+};
+
+inline std::optional<MixCall> findMixCallAt(const std::string& text, size_t i) {
+    auto isIdentChar = [](char c) {
+        return std::isalnum((unsigned char)c) || c == '_';
+    };
+    if (i + 3 > text.size() || text.compare(i, 3, "mix") != 0) return std::nullopt;
+    if (i > 0 && isIdentChar(text[i - 1])) return std::nullopt;
+    if (i + 3 < text.size() && isIdentChar(text[i + 3])) return std::nullopt;
+
+    size_t j = i + 3;
+    while (j < text.size() && std::isspace((unsigned char)text[j])) ++j;
+    if (j >= text.size() || text[j] != '(') return std::nullopt;
+
+    MixCall call;
+    call.open  = j;
+    call.close = findMatchingParen(text, j);
+    if (call.close == std::string::npos) return std::nullopt;
+
+    int    depth    = 0;
+    size_t argStart = j + 1;
+    for (size_t k = j + 1; k + 1 < call.close; ++k) {
+        char c = text[k];
+        if (c == '(' || c == '[')
+            ++depth;
+        else if (c == ')' || c == ']')
+            --depth;
+        else if (c == ',' && depth == 0) {
+            call.args.push_back({ argStart, k });
+            argStart = k + 1;
+        }
+    }
+    call.args.push_back({ argStart, call.close - 1 });
+    return call;
 }
 
 // ---------------------------------------------------------------------------
@@ -1008,47 +1057,13 @@ inline std::string FixImplicitConversions(const std::string& src) {
         out.reserve(result.size());
         size_t i = 0;
         while (i < result.size()) {
-            bool word_boundary = (i == 0) ||
-                                 (! std::isalnum((unsigned char)result[i - 1]) &&
-                                  result[i - 1] != '_');
-            if (! (word_boundary && i + 3 <= result.size() &&
-                   result.compare(i, 3, "mix") == 0 &&
-                   (i + 3 == result.size() ||
-                    (! std::isalnum((unsigned char)result[i + 3]) &&
-                     result[i + 3] != '_')))) {
+            auto mixCall = findMixCallAt(result, i);
+            if (! mixCall || mixCall->args.size() != 3) {
                 out.push_back(result[i++]);
                 continue;
             }
-            size_t j = i + 3;
-            while (j < result.size() && std::isspace((unsigned char)result[j])) ++j;
-            if (j >= result.size() || result[j] != '(') {
-                out.push_back(result[i++]);
-                continue;
-            }
-            size_t close = findMatchingParen(result, j);
-            if (close == std::string::npos) {
-                out.push_back(result[i++]);
-                continue;
-            }
-            std::vector<std::pair<size_t, size_t>> args;
-            int                                    depth     = 0;
-            size_t                                 arg_start = j + 1;
-            for (size_t k = j + 1; k + 1 < close; ++k) {
-                char c = result[k];
-                if (c == '(')
-                    ++depth;
-                else if (c == ')')
-                    --depth;
-                else if (c == ',' && depth == 0) {
-                    args.push_back({ arg_start, k });
-                    arg_start = k + 1;
-                }
-            }
-            args.push_back({ arg_start, close - 1 });
-            if (args.size() != 3) {
-                out.push_back(result[i++]);
-                continue;
-            }
+            const size_t close = mixCall->close;
+            const auto&  args  = mixCall->args;
             // Inspect arg2 (third arg)
             size_t a2s = args[2].first;
             size_t a2e = args[2].second;
@@ -1127,48 +1142,13 @@ inline std::string FixImplicitConversions(const std::string& src) {
         out.reserve(result.size());
         size_t i = 0;
         while (i < result.size()) {
-            bool word_boundary = (i == 0) ||
-                                 (! std::isalnum((unsigned char)result[i - 1]) &&
-                                  result[i - 1] != '_');
-            if (! (word_boundary && i + 3 <= result.size() &&
-                   result.compare(i, 3, "mix") == 0 &&
-                   (i + 3 == result.size() ||
-                    (! std::isalnum((unsigned char)result[i + 3]) &&
-                     result[i + 3] != '_')))) {
+            auto mixCall = findMixCallAt(result, i);
+            if (! mixCall || mixCall->args.size() != 3) {
                 out.push_back(result[i++]);
                 continue;
             }
-            size_t j = i + 3;
-            while (j < result.size() && std::isspace((unsigned char)result[j])) ++j;
-            if (j >= result.size() || result[j] != '(') {
-                out.push_back(result[i++]);
-                continue;
-            }
-            size_t close = findMatchingParen(result, j);
-            if (close == std::string::npos) {
-                out.push_back(result[i++]);
-                continue;
-            }
-            // Split into 3 args at top-level commas
-            std::vector<std::pair<size_t, size_t>> args;
-            int                                    depth     = 0;
-            size_t                                 arg_start = j + 1;
-            for (size_t k = j + 1; k + 1 < close; ++k) {
-                char c = result[k];
-                if (c == '(')
-                    ++depth;
-                else if (c == ')')
-                    --depth;
-                else if (c == ',' && depth == 0) {
-                    args.push_back({ arg_start, k });
-                    arg_start = k + 1;
-                }
-            }
-            args.push_back({ arg_start, close - 1 });
-            if (args.size() != 3) {
-                out.push_back(result[i++]);
-                continue;
-            }
+            const size_t close = mixCall->close;
+            const auto&  args  = mixCall->args;
             // Detect arg0's vector rank N from one of these shapes:
             //   * `vec[234](...)` constructor.
             //   * Bare named identifier whose declared type is `uniform/in/out
@@ -1381,39 +1361,13 @@ inline std::string FixImplicitConversions(const std::string& src) {
         out2.reserve(result.size());
         size_t i2 = 0;
         while (i2 < result.size()) {
-            bool word_boundary2 =
-                (i2 == 0) || (! std::isalnum((unsigned char)result[i2 - 1]) &&
-                              result[i2 - 1] != '_');
-            if (! (word_boundary2 && i2 + 3 <= result.size() &&
-                   result.compare(i2, 3, "mix") == 0 &&
-                   (i2 + 3 == result.size() ||
-                    (! std::isalnum((unsigned char)result[i2 + 3]) &&
-                     result[i2 + 3] != '_')))) {
+            auto mixCall = findMixCallAt(result, i2);
+            if (! mixCall || mixCall->args.size() != 3) {
                 out2.push_back(result[i2++]);
                 continue;
             }
-            size_t j = i2 + 3;
-            while (j < result.size() && std::isspace((unsigned char)result[j])) ++j;
-            if (j >= result.size() || result[j] != '(') {
-                out2.push_back(result[i2++]);
-                continue;
-            }
-            size_t close = findMatchingParen(result, j);
-            if (close == std::string::npos) {
-                out2.push_back(result[i2++]);
-                continue;
-            }
-            std::vector<std::pair<size_t, size_t>> a;
-            int                                    d  = 0;
-            size_t                                 sa = j + 1;
-            for (size_t k = j + 1; k + 1 < close; ++k) {
-                char c = result[k];
-                if (c == '(' || c == '[') ++d;
-                else if (c == ')' || c == ']') --d;
-                else if (c == ',' && d == 0) { a.push_back({ sa, k }); sa = k + 1; }
-            }
-            a.push_back({ sa, close - 1 });
-            if (a.size() != 3) { out2.push_back(result[i2++]); continue; }
+            const size_t close = mixCall->close;
+            const auto&  a     = mixCall->args;
 
             auto trimid = [&](size_t s, size_t e) {
                 while (s < e && std::isspace((unsigned char)result[s])) ++s;
