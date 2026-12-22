@@ -118,9 +118,9 @@ TEST_SUITE("swapchain readback row bounds") {
 }
 
 // The pass dump (--dump-passes-dir) writes intermediate render targets, which
-// on an HDR scene hold unbounded linear colour: it tonemaps them with
-// FinPass's exposure curve `1 - exp(-x)` instead of the swapchain's clamp, and
-// splits 8-bit alpha into its own PGM.
+// on an HDR scene hold unbounded linear colour: it tonemaps them with its own
+// curve `1 - exp(-x)` (no sRGB encode, unlike FinPass) instead of the
+// swapchain's clamp, and splits 8-bit alpha into its own PGM.
 TEST_SUITE("pass dump readback") {
     // What the dump writes for one half-float channel, from the curve itself.
     uint8_t tonemapped(float v) {

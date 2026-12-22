@@ -94,9 +94,12 @@ inline bool SwapchainRowToRGB8(const uint8_t* src, VkFormat format, uint32_t wid
 // Converts row `y` of a mapped pass-dump render target (--dump-passes-dir),
 // rows packed at `width` pixels, to packed 8-bit RGB for a PPM, and for 8-bit
 // targets its alpha to `alpha` for the companion PGM.  Intermediate targets on an HDR scene hold
-// unbounded linear colour, so half-float rows get FinPass's exposure curve `1 - exp(-x)` rather
-// than SwapchainRowToRGB8's clamp, which would turn most of an HDR pass white.  Returns false,
-// writing nothing, for a format BytesPerPixelFor does not know.
+// unbounded linear colour, so half-float rows get this function's own curve `1 - exp(-x)`, with
+// no sRGB encode, rather than SwapchainRowToRGB8's clamp, which would turn most of an HDR pass
+// white.  That is not what FinPass presents (SDR clamps to [0,1] then sRGB-encodes, HDR passes
+// through), so dumped half-float pixels read darker in the midtones than a screenshot and can't
+// be compared with one directly.  Returns false, writing nothing, for a format BytesPerPixelFor
+// does not know.
 inline bool PassDumpRowToRGB8(const uint8_t* image, VkFormat format, uint32_t width, uint32_t y,
                               uint8_t* rgb, uint8_t* alpha) {
     const uint32_t bpp = BytesPerPixelFor(format);

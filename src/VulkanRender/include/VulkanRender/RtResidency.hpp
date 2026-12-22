@@ -218,7 +218,8 @@ enum class SlotAction : std::uint8_t
 // Per managed slot, per frame.  The idle counter is the hysteresis: a script
 // toggling a layer every frame never reaches the hold, a layer hidden for the
 // evening is released once it does.  `hold` 0 releases everything idle at
-// once (used when a create just failed).
+// once.  Production holds are never below kMinHoldFrames; the release after a
+// failed create is residencyStep's separate collapse loop, not this function.
 inline SlotAction DecideSlotAction(bool resident, bool needed, std::uint32_t& idle_frames,
                                    std::uint32_t hold, bool release_enabled) {
     if (! resident) return needed ? SlotAction::Create : SlotAction::None;
