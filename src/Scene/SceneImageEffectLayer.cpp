@@ -89,7 +89,7 @@ void SceneImageEffectLayer::ResolveEffect(const SceneMesh& default_mesh,
             auto& material = *(it->sceneNode->Mesh()->Material());
             {
                 material.blenmode = BlendMode::Normal;
-                it->sceneNode->SetCamera(effect_cam.data());
+                it->sceneNode->SetCamera(std::string(effect_cam));
                 it->sceneNode->CopyTrans(default_node);
                 it->sceneNode->Mesh()->ChangeMeshDataFrom(default_mesh);
             }
@@ -129,24 +129,13 @@ void SceneImageEffectLayer::ResolveEffect(const SceneMesh& default_mesh,
                 last_output->sceneNode->SetCamera(std::string(effect_cam));
                 last_output->sceneNode->CopyTrans(default_node);
                 mesh.ChangeMeshDataFrom(default_mesh);
-            } else if (m_passthrough) {
-                // Passthrough compose layers capture the background and run
-                // effects (blend, fisheye, opacity mask) on it.  The final
-                // output uses the compose layer's world-space position so the
-                // result appears at the correct location and size on screen.
-                // The opacity/planet-mask effect clips to alpha=0 outside the
-                // globe, so Normal blend leaves the rest of the screen intact.
-                last_output->sceneNode->SetCamera(m_final_camera);
-                last_output->sceneNode->CopyTrans(*m_final_node);
-                if (m_inherit_parent) {
-                    if (m_parent_proxy) {
-                        last_output->sceneNode->SetParent(m_parent_proxy.get());
-                    } else {
-                        last_output->sceneNode->InheritParent(*m_worldNode);
-                    }
-                }
-                mesh.ChangeMeshDataFrom(*m_final_mesh);
             } else {
+                // Passthrough compose layers capture the background and run
+                // effects (blend, fisheye, opacity mask) on it; they use the
+                // same world-space placement as ordinary layers, so the result
+                // lands at the correct location and size on screen.  The
+                // opacity/planet-mask effect clips to alpha=0 outside the
+                // globe, so Normal blend leaves the rest of the screen intact.
                 last_output->sceneNode->SetCamera(m_final_camera);
                 // Copy the saved local transform from m_final_node
                 // (m_worldNode may have been reset to identity for non-compose layers).

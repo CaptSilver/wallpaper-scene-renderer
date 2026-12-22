@@ -1,3 +1,5 @@
+#include <cstring>
+#include <new>
 #include <doctest.h>
 
 #include "Scene/SceneImageEffectLayer.h"
@@ -585,6 +587,38 @@ TEST_SUITE("SceneImageEffectLayer::ResolveEffect")
         layer.ResolveEffect(dm, "offCam");
 
         CHECK(layer.GetEffect(0)->nodes.front().output == "_rt_offscreen_0");
+    }
+
+    TEST_CASE("an effect camera given as a non-terminated view is copied by length") {
+        auto                  worldNode = std::make_shared<SceneNode>();
+        SceneImageEffectLayer layer(worldNode.get(), "PPA", "PPB");
+        auto                  n0 = makeNodeWithCodes({ goodCode() });
+        auto                  n1 = makeNodeWithCodes({ goodCode() });
+        layer.AddEffect(makeEffectWithNode("e0", n0));
+        layer.AddEffect(makeEffectWithNode("e1", n1));
+
+        SceneMesh dm = makeDefaultMesh();
+        layer.ResolveEffect(dm, std::string_view("effectCamXXX", 9));
+
+        // n0 is not the final output, so it keeps the effect camera.
+        CHECK(n0->Camera() == "effectCam");
+    }
+
+    TEST_CASE("a layer without an explicit final blend composites with Normal") {
+        // Fill the storage with a non-Normal pattern so a member left
+        // uninitialised by the constructor shows up deterministically.
+        alignas(SceneImageEffectLayer) unsigned char storage[sizeof(SceneImageEffectLayer)];
+        std::memset(storage, 0xFF, sizeof(storage));
+        auto  worldNode = std::make_shared<SceneNode>();
+        auto* layer     = new (storage) SceneImageEffectLayer(worldNode.get(), "PPA", "PPB");
+        layer->AddEffect(makeEffectWithNode("e0", makeNodeWithCodes({ goodCode() })));
+
+        SceneMesh dm = makeDefaultMesh();
+        layer->ResolveEffect(dm, "effCam");
+
+        CHECK(layer->GetEffect(0)->nodes.front().sceneNode->Mesh()->Material()->blenmode ==
+              BlendMode::Normal);
+        layer->~SceneImageEffectLayer();
     }
 
     // ── last_output: m_passthrough path ─────────────────────────────────────

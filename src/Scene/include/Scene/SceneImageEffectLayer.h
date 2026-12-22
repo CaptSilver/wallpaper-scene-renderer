@@ -153,7 +153,7 @@ private:
     std::string                m_final_camera; // Camera for final composite (empty → activeCamera)
     std::unique_ptr<SceneMesh> m_final_mesh;
     std::unique_ptr<SceneNode> m_final_node;
-    BlendMode                  m_final_blend;
+    BlendMode                  m_final_blend { BlendMode::Normal };
 
     std::vector<std::shared_ptr<SceneImageEffect>> m_effects;
 
