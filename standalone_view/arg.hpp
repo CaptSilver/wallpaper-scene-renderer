@@ -110,7 +110,8 @@ void setAndParseArg(argparse::ArgumentParser& arg, int argc, char** argv) {
         .append();
 
     arg.add_argument(OPT_POSTPROCESSING)
-        .help("override scene postprocessing variant: 'low' / 'medium' / 'ultra' / "
+        .help("(sceneviewer-script only) override scene postprocessing variant: 'low' / 'medium' / "
+              "'ultra' / "
               "'displayhdr'.  'ultra' enables the HDR mip-chain bloom pipeline "
               "on hdr+bloom scenes that don't declare a postprocessing field")
         .default_value(std::string())
@@ -179,19 +180,23 @@ void setAndParseArg(argparse::ArgumentParser& arg, int argc, char** argv) {
         .nargs(1);
 
     arg.add_argument("--cursor")
-        .help("simulate hover at widget-space x,y (repeats every 0.5s to keep hover UI visible)")
+        .help("(sceneviewer-script only) simulate hover at widget-space x,y (repeats every 0.5s to "
+              "keep hover UI visible)")
         .nargs(1);
 
     arg.add_argument("--click")
-        .help("simulate a click at widget-space x,y after --click-delay seconds")
+        .help("(sceneviewer-script only) simulate a click at widget-space x,y after --click-delay "
+              "seconds")
         .nargs(1);
 
     arg.add_argument("--drag")
-        .help("simulate press→move→release: 'x1,y1:x2,y2' (widget-space, after --click-delay)")
+        .help("(sceneviewer-script only) simulate press→move→release: 'x1,y1:x2,y2' (widget-space, "
+              "after --click-delay)")
         .nargs(1);
 
     arg.add_argument("--click-delay")
-        .help("seconds to wait before firing --click / --drag (default 1.5)")
+        .help("(sceneviewer-script only) seconds to wait before firing --click / --drag (default "
+              "1.5)")
         .default_value<double>(1.5)
         .nargs(1)
         .scan<'g', double>();
@@ -238,12 +243,14 @@ void setAndParseArg(argparse::ArgumentParser& arg, int argc, char** argv) {
         .scan<'g', double>();
 
     arg.add_argument(OPT_DUMP_PASSES_DIR)
-        .help("debug: dump each CustomShaderPass output RT to PPM files in DIR")
+        .help("(sceneviewer-script only) debug: dump each CustomShaderPass output RT to PPM files "
+              "in DIR")
         .default_value(std::string())
         .nargs(1);
 
     arg.add_argument(OPT_DUMP_PASSES_DELAY)
-        .help("debug: seconds to wait before the pass dump fires (default 2.0)")
+        .help("(sceneviewer-script only) debug: seconds to wait before the pass dump fires "
+              "(default 2.0)")
         .default_value<double>(2.0)
         .nargs(1)
         .scan<'g', double>();
@@ -258,7 +265,7 @@ void setAndParseArg(argparse::ArgumentParser& arg, int argc, char** argv) {
         .help("(sceneviewer-script only) run arbitrary JS in the SceneScript "
               "QJSEngine once at tick 1 — e.g. 'shared.rst=1' to force a 3body "
               "universe reset, or any state machine transition normally gated "
-              "on user input. Silent no-op in the GLFW sceneviewer (no QJSEngine).")
+              "on user input.")
         .default_value(std::string())
         .nargs(1);
 
@@ -491,4 +498,32 @@ inline std::string ShotAfterSetPath(const std::string& dir, const std::string& s
     char suffix[32];
     std::snprintf(suffix, sizeof(suffix), "_f%06llu.ppm", (unsigned long long)frame);
     return dir + "/" + name + suffix;
+}
+
+// Flags the argument parser accepts for every viewer but only the QML viewer
+// acts on. The GLFW viewer calls this after parsing so a given flag is
+// reported instead of silently doing nothing.
+inline std::vector<std::string> GlfwIgnoredFlags(const argparse::ArgumentParser& arg) {
+    std::vector<std::string> used;
+    for (const char* name : { "--postprocessing",
+                              "--cursor",
+                              "--click",
+                              "--drag",
+                              "--click-delay",
+                              "--dump-passes-dir",
+                              "--dump-passes-delay",
+                              "--set-runtime",
+                              "--set-runtime-delay",
+                              "--set-runtime-at",
+                              "--shot-after-set",
+                              "--js-eval",
+                              "--js-eval-delay",
+                              "--media-thumbnail",
+                              "--media-properties",
+                              "--media-playback",
+                              "--media-delay",
+                              "--media-interval" }) {
+        if (arg.is_used(name)) used.emplace_back(name);
+    }
+    return used;
 }

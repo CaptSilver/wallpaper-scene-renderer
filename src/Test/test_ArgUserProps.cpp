@@ -7,6 +7,7 @@
 #include <atomic>
 #include <chrono>
 #include <limits>
+#include <map>
 #include <memory>
 #include <sstream>
 #include <thread>
@@ -52,6 +53,121 @@ TEST_SUITE("standalone_view::arg help text") {
         const std::string text = help.str();
         CHECK(text.find("in-memory") == std::string::npos);
         CHECK(text.find("wescene-renderer") != std::string::npos);
+    }
+}
+
+TEST_SUITE("standalone_view::arg flags the GLFW viewer ignores") {
+    static std::vector<std::string> ignoredFor(std::vector<std::string> extra) {
+        std::vector<std::string> store { "viewer", "assets", "scene.pkg" };
+        store.insert(store.end(), extra.begin(), extra.end());
+        std::vector<char*> argv;
+        for (auto& s : store) argv.push_back(s.data());
+        argparse::ArgumentParser arg("viewer");
+        setAndParseArg(arg, (int)argv.size(), argv.data());
+        return GlfwIgnoredFlags(arg);
+    }
+
+    TEST_CASE("no script-only flag given reports nothing") { CHECK(ignoredFor({}).empty()); }
+
+    TEST_CASE("script-only flags that were given are reported in a stable order") {
+        auto got = ignoredFor({ "--media-interval",
+                                "4",
+                                "--js-eval-delay",
+                                "1",
+                                "--set-runtime",
+                                "a=1",
+                                "--dump-passes-dir",
+                                "d",
+                                "--click",
+                                "1,2",
+                                "--postprocessing",
+                                "ultra",
+                                "--cursor",
+                                "3,4",
+                                "--drag",
+                                "1,1:2,2",
+                                "--click-delay",
+                                "2",
+                                "--dump-passes-delay",
+                                "1",
+                                "--set-runtime-delay",
+                                "1",
+                                "--set-runtime-at",
+                                "1:a=1",
+                                "--shot-after-set",
+                                "d",
+                                "--js-eval",
+                                "x=1",
+                                "--media-thumbnail",
+                                "a.png",
+                                "--media-properties",
+                                "t|a|b",
+                                "--media-playback",
+                                "1",
+                                "--media-delay",
+                                "1" });
+        CHECK(got == std::vector<std::string> { "--postprocessing",
+                                                "--cursor",
+                                                "--click",
+                                                "--drag",
+                                                "--click-delay",
+                                                "--dump-passes-dir",
+                                                "--dump-passes-delay",
+                                                "--set-runtime",
+                                                "--set-runtime-delay",
+                                                "--set-runtime-at",
+                                                "--shot-after-set",
+                                                "--js-eval",
+                                                "--js-eval-delay",
+                                                "--media-thumbnail",
+                                                "--media-properties",
+                                                "--media-playback",
+                                                "--media-delay",
+                                                "--media-interval" });
+    }
+
+    TEST_CASE("flags the GLFW viewer does read are not reported") {
+        CHECK(ignoredFor({ "--fps", "30", "--hdr" }).empty());
+    }
+
+    TEST_CASE("help marks every ignored flag as script-only") {
+        argparse::ArgumentParser arg("viewer");
+        char                     prog[]   = "viewer";
+        char                     assets[] = "assets";
+        char                     scene[]  = "scene.pkg";
+        char*                    argv[]   = { prog, assets, scene };
+        setAndParseArg(arg, 3, argv);
+        std::ostringstream help;
+        help << arg;
+        // One line per option: the flag name first, then padding, then the help text.
+        std::map<std::string, std::string> lineFor;
+        std::istringstream                 lines(help.str());
+        for (std::string line; std::getline(lines, line);) {
+            const auto end = line.find_first_of(" \t");
+            if (end != std::string::npos) lineFor[line.substr(0, end)] = line;
+        }
+        for (const char* flag : { "--postprocessing",
+                                  "--cursor",
+                                  "--click",
+                                  "--drag",
+                                  "--click-delay",
+                                  "--dump-passes-dir",
+                                  "--dump-passes-delay",
+                                  "--set-runtime",
+                                  "--set-runtime-delay",
+                                  "--set-runtime-at",
+                                  "--shot-after-set",
+                                  "--js-eval",
+                                  "--js-eval-delay",
+                                  "--media-thumbnail",
+                                  "--media-properties",
+                                  "--media-playback",
+                                  "--media-delay",
+                                  "--media-interval" }) {
+            REQUIRE(lineFor.count(flag) == 1);
+            CHECK_MESSAGE(lineFor[flag].find("(sceneviewer-script only)") != std::string::npos,
+                          flag);
+        }
     }
 }
 

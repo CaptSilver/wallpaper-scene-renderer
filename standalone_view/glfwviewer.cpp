@@ -113,6 +113,8 @@ void cursor_position_callback(GLFWwindow* win, double xpos, double ypos) {
 int main(int argc, char** argv) {
     argparse::ArgumentParser program("sceneviewer");
     setAndParseArg(program, argc, argv);
+    for (const auto& flag : GlfwIgnoredFlags(program))
+        std::cerr << flag << " is only honoured by sceneviewer-script; ignored" << std::endl;
     auto [w_width, w_height] = program.get<Resolution>(OPT_RESOLUTION);
 
     glfwInit();
