@@ -933,16 +933,16 @@ private:
                 subIt->second->ClearBurstDone();
             }
 
-            // Process pending text updates before drawing.  The queue hands us
-            // mutable refs to the text-group maps under m_text_mutex; we iterate
-            // + apply (incl. reuploadTexture) + clear WHILE holding that lock,
-            // exactly as the inline drain did.
-            m_queues.withTextLocked([&](auto& m_pending_text_updates,
-                                        auto& m_pending_pointsize_updates,
-                                        auto& m_pending_text_style_updates) {
+            // Process pending text updates before drawing.  The batch is swapped
+            // out of the queue up front so the raster, upload (which ends in a
+            // device idle) and mesh flush below run without m_text_mutex; a GUI
+            // text write during that work lands in the now-empty shared maps
+            // instead of blocking on the lock.
+            {
+                auto batch = m_queues.takeText();
                 // Pointsize updates first — they influence every subsequent
                 // rasterization for the same layer in this frame.
-                for (auto& [id, newSize] : m_pending_pointsize_updates) {
+                for (auto& [id, newSize] : batch.pointsize) {
                     for (auto& tl : scene->textLayers) {
                         if (tl.id != id) continue;
                         if (newSize > 0.0f && std::abs(tl.pointsize - newSize) > 0.01f) {
@@ -957,7 +957,7 @@ private:
                 // thisLayer.text = Y;') uses the new font for rasterization.
                 // Font name → bytes is resolved here on the render thread
                 // because the VFS lives on the scene struct we already own.
-                for (auto& [id, style] : m_pending_text_style_updates) {
+                for (auto& [id, style] : batch.style) {
                     for (auto& tl : scene->textLayers) {
                         if (tl.id != id) continue;
                         // Font name -> bytes is resolved here on the render thread
@@ -986,65 +986,20 @@ private:
                         break;
                     }
                 }
-                // A refused GPU upload leaves the layer showing its old
-                // texture, so the queued text stays queued (and the dirty flags
-                // stay set) and the next frame tries again.  Dropping it here
-                // would strand the layer on stale pixels until some unrelated
-                // text mutation came along.
-                for (auto it = m_pending_text_updates.begin();
-                     it != m_pending_text_updates.end();) {
-                    const i32          id      = it->first;
-                    const std::string& newText = it->second;
-                    bool               retry   = false;
-                    for (auto& tl : scene->textLayers) {
-                        if (tl.id != id) continue;
-                        // Re-rasterize if text, pointsize, or style changed
-                        if (tl.currentText == newText && ! tl.pointsizeDirty && ! tl.textStyleDirty)
-                            break;
-                        auto raster = RasterizeTextLayerGrowing(tl, newText);
-                        if (raster.image)
-                            retry = ! commitTextUpload(
-                                tl, &newText, UploadTextLayerRaster(*scene, tl, raster, *m_render));
-                        break;
-                    }
-                    if (retry)
-                        ++it;
-                    else
-                        it = m_pending_text_updates.erase(it);
-                }
-                // Style/pointsize-only updates: layers whose style or point
-                // size changed but had no pending text update still need a
-                // re-render against the existing currentText.  (Without this
-                // pass, halign/font/pointsize changes wouldn't manifest until
-                // the next text mutation.)
-                for (auto& tl : scene->textLayers) {
-                    if (! tl.textStyleDirty && ! tl.pointsizeDirty) continue;
-                    // Anything still queued above is a layer whose upload was
-                    // refused; re-rendering it here would put its OLD text back
-                    // on screen.  Leave the retry to the text loop next frame.
-                    if (m_pending_text_updates.count(tl.id) != 0) continue;
-                    if (tl.currentText.empty()) {
-                        tl.textStyleDirty = false;
-                        tl.pointsizeDirty = false;
-                        continue;
-                    }
-                    auto raster = RasterizeTextLayerGrowing(tl, tl.currentText);
-                    // Flags stay set on a refused upload so the next frame
-                    // re-renders instead of forgetting the change.
-                    if (raster.image)
-                        commitTextUpload(
-                            tl, nullptr, UploadTextLayerRaster(*scene, tl, raster, *m_render));
-                }
-                // The text map is drained entry-by-entry above (a refused
-                // upload keeps its entry for the next frame); the pointsize and
-                // style maps are fully applied to the layers by now, and the
-                // dirty flags carry any retry.
-                m_pending_pointsize_updates.clear();
-                m_pending_text_style_updates.clear();
+                drainTextRasters(
+                    m_queues,
+                    batch.text,
+                    scene->textLayers,
+                    [](TextLayerInfo& tl, const std::string& text) {
+                        return RasterizeTextLayerGrowing(tl, text);
+                    },
+                    [&](TextLayerInfo& tl, auto& raster) {
+                        return UploadTextLayerRaster(*scene, tl, raster, *m_render);
+                    });
                 // Cards rewritten by canvas growth above go up together.
                 if (! m_render->flushMeshUploads())
                     LOG_ERROR("text canvas growth: card vertices could not be uploaded");
-            });
+            }
 
             // Process video texture frame updates — only decode visible videos
             for (auto& vd : m_video_decoders) {

@@ -20,10 +20,11 @@
 //
 // The setters merge per-tick the same way as before (last-write-wins per key,
 // per-field text-style merge, vectors append in order).  Draining stays on the
-// caller: withTextLocked / withColorLocked / withPropertyLocked take the group
+// caller: withColorLocked / withPropertyLocked / withTextLocked take the group
 // mutex and hand the caller mutable refs to that group's maps, so the render
-// thread iterates + applies + clears while HOLDING the lock — identical
-// lock-hold semantics to the original drain (Vulkan work stayed under the lock).
+// thread iterates + applies + clears while HOLDING the lock.  The text group
+// also offers takeText(), which swaps the maps out so the slow raster and
+// upload work runs with no lock held.
 //
 // Kept GPU-free and decoupled from SceneWallpaper.hpp: applyLayerBatch takes a
 // queue-local LayerBatchEntry POD; RenderHandler translates
@@ -34,6 +35,7 @@
 #include "Core/Literals.hpp"
 #include "Image.hpp"
 #include "Scene/TextStyleMerge.hpp"
+#include "Scene/TextUploadCommit.hpp"
 
 #include <array>
 #include <map>
@@ -244,10 +246,37 @@ struct PendingUpdateQueues {
         }
     }
 
+    // ── Text drain by swap ────────────────────────────────────────────────────
+    // takeText() moves the three text maps out under the lock and returns them,
+    // so the render thread can rasterize and upload (FreeType, a queue submit
+    // and a device idle) without holding m_text_mutex.  A GUI-thread setter
+    // that lands meanwhile fills the now-empty shared maps and is picked up by
+    // the next take.
+    struct TextBatch {
+        std::unordered_map<i32, std::string>            text;
+        std::unordered_map<i32, float>                  pointsize;
+        std::unordered_map<i32, PendingTextStyleUpdate> style;
+    };
+    TextBatch takeText() {
+        std::lock_guard<std::mutex> lock(m_text_mutex);
+        TextBatch                   b;
+        b.text.swap(m_pending_text_updates);
+        b.pointsize.swap(m_pending_pointsize_updates);
+        b.style.swap(m_pending_text_style_updates);
+        return b;
+    }
+    // Puts back text whose upload was refused so the next drain retries it.
+    // A write that arrived since takeText() is newer and wins.
+    void requeueTextIfAbsent(i32 id, std::string text) {
+        std::lock_guard<std::mutex> lock(m_text_mutex);
+        m_pending_text_updates.try_emplace(id, std::move(text));
+    }
+
     // ── Drains — caller iterates+applies+clears WHILE HOLDING the group lock ───
-    // These preserve the original lock-hold semantics: the render thread does its
-    // apply (including Vulkan reuploadTexture) inside the callback, under the
-    // group mutex, exactly as the inline drains did.
+    // The color / system-texture / property drains keep the original lock-hold
+    // semantics: the caller applies inside the callback, under the group mutex.
+    // withTextLocked is the same for the text group, but the render thread uses
+    // takeText() instead so it does not hold the lock through GPU work.
     template<class Fn>
     void withTextLocked(Fn&& fn) {
         std::lock_guard<std::mutex> lock(m_text_mutex);
@@ -308,5 +337,58 @@ struct PendingUpdateQueues {
     std::vector<LightScalarUpdate>      m_pending_light_intensities;
     std::vector<LightPositionUpdate>    m_pending_light_positions;
 };
+
+// Re-renders the text layers named in `texts`, then the layers whose style or
+// point size changed with no new text, and hands refused uploads back to the
+// queue.  `texts` is the batch from takeText(); it is consumed.
+//
+// A refused GPU upload leaves the layer showing its old texture, so the text
+// goes back on the queue (and the dirty flags stay set) and the next frame
+// tries again.  Dropping it would strand the layer on stale pixels until some
+// unrelated text mutation came along.  Refused layers are skipped by the
+// style-only pass, which would otherwise draw their OLD text over the retry.
+//
+// rasterize(layer, text) returns an object whose `image` converts to bool
+// (false: nothing to upload); upload(layer, raster) returns whether the pixels
+// reached the GPU.  Both are callbacks so the retry bookkeeping is testable
+// without a device.
+template<class Layers, class Rasterize, class Upload>
+void drainTextRasters(PendingUpdateQueues& queues, std::unordered_map<i32, std::string>& texts,
+                      Layers& layers, Rasterize&& rasterize, Upload&& upload) {
+    std::unordered_map<i32, std::string> refused;
+    for (auto it = texts.begin(); it != texts.end(); it = texts.erase(it)) {
+        const i32          id      = it->first;
+        const std::string& newText = it->second;
+        bool               retry   = false;
+        for (auto& tl : layers) {
+            if (tl.id != id) continue;
+            // Re-rasterize if text, pointsize, or style changed
+            if (tl.currentText == newText && ! tl.pointsizeDirty && ! tl.textStyleDirty) break;
+            auto raster = rasterize(tl, newText);
+            if (raster.image) retry = ! commitTextUpload(tl, &newText, upload(tl, raster));
+            break;
+        }
+        if (retry) refused.emplace(id, newText);
+    }
+    // Style/pointsize-only updates: layers whose style or point size changed
+    // but had no pending text update still need a re-render against the
+    // existing currentText.  (Without this pass, halign/font/pointsize changes
+    // wouldn't manifest until the next text mutation.)
+    for (auto& tl : layers) {
+        if (! tl.textStyleDirty && ! tl.pointsizeDirty) continue;
+        if (refused.count(tl.id) != 0) continue;
+        if (tl.currentText.empty()) {
+            tl.textStyleDirty = false;
+            tl.pointsizeDirty = false;
+            continue;
+        }
+        auto raster = rasterize(tl, tl.currentText);
+        // Flags stay set on a refused upload so the next frame re-renders
+        // instead of forgetting the change.
+        if (raster.image) commitTextUpload(tl, nullptr, upload(tl, raster));
+    }
+    // A write the GUI thread queued while the uploads ran is newer and wins.
+    for (auto& [id, text] : refused) queues.requeueTextIfAbsent(id, std::move(text));
+}
 
 } // namespace wallpaper

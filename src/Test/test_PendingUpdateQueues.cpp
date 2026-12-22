@@ -6,6 +6,7 @@
 #include "UserPropUniformBinding.hpp"
 
 #include <string>
+#include <thread>
 
 using namespace wallpaper;
 
@@ -47,6 +48,51 @@ TEST_SUITE("PendingUpdateQueues") {
             CHECK(s.valign == "");
             CHECK(s.fontName == "Heavy.otf");
         });
+    }
+
+    TEST_CASE("takeText: returns all three text maps and leaves the queue empty") {
+        PendingUpdateQueues q;
+        q.setTextUpdate(1, "hello");
+        q.setTextPointsize(1, 24.f);
+        q.setTextStyle(1, "left", "", "");
+
+        auto b = q.takeText();
+        CHECK(b.text.at(1) == "hello");
+        CHECK(b.pointsize.at(1) == doctest::Approx(24.f));
+        CHECK(b.style.at(1).halign == "left");
+
+        q.withTextLocked([&](auto& text, auto& pointsize, auto& style) {
+            CHECK(text.empty());
+            CHECK(pointsize.empty());
+            CHECK(style.empty());
+        });
+    }
+
+    TEST_CASE("takeText: a setter does not block while the taken batch is held") {
+        PendingUpdateQueues q;
+        q.setTextUpdate(1, "old");
+        auto b = q.takeText();
+
+        // If takeText kept the lock for the batch's lifetime this would hang.
+        std::thread writer([&] {
+            q.setTextUpdate(1, "new");
+        });
+        writer.join();
+
+        CHECK(b.text.at(1) == "old");
+        auto next = q.takeText();
+        CHECK(next.text.at(1) == "new");
+    }
+
+    TEST_CASE("requeueTextIfAbsent: restores a refused entry, a newer write wins") {
+        PendingUpdateQueues q;
+        q.requeueTextIfAbsent(7, "refused");
+        q.setTextUpdate(8, "newer");
+        q.requeueTextIfAbsent(8, "refused-older");
+
+        auto b = q.takeText();
+        CHECK(b.text.at(7) == "refused");
+        CHECK(b.text.at(8) == "newer");
     }
 
     TEST_CASE("applyLayerBatch: F_ORIGIN|F_ALPHA unfolds origin + alpha only") {
@@ -281,5 +327,254 @@ TEST_SUITE("PendingUpdateQueues") {
         });
 
         CHECK(weak.expired());
+    }
+}
+
+namespace
+{
+struct FakeTextLayer {
+    i32         id;
+    std::string currentText;
+    bool        pointsizeDirty { false };
+    bool        textStyleDirty { false };
+};
+struct FakeRaster {
+    bool        image { true };
+    std::string text;
+};
+} // namespace
+
+TEST_SUITE("drainTextRasters") {
+    TEST_CASE("a refused upload goes back on the queue and keeps its dirty flag") {
+        PendingUpdateQueues                  q;
+        std::vector<FakeTextLayer>           layers { { 1, "old", false, false } };
+        std::unordered_map<i32, std::string> texts { { 1, "new" } };
+        drainTextRasters(
+            q,
+            texts,
+            layers,
+            [](FakeTextLayer&, const std::string& t) {
+                return FakeRaster { true, t };
+            },
+            [](FakeTextLayer&, FakeRaster&) {
+                return false;
+            });
+        CHECK(texts.empty());
+        CHECK(layers[0].currentText == "old");
+        auto b = q.takeText();
+        CHECK(b.text.at(1) == "new");
+    }
+
+    TEST_CASE("a landed upload is not requeued") {
+        PendingUpdateQueues                  q;
+        std::vector<FakeTextLayer>           layers { { 1, "old", false, false } };
+        std::unordered_map<i32, std::string> texts { { 1, "new" } };
+        drainTextRasters(
+            q,
+            texts,
+            layers,
+            [](FakeTextLayer&, const std::string& t) {
+                return FakeRaster { true, t };
+            },
+            [](FakeTextLayer&, FakeRaster&) {
+                return true;
+            });
+        CHECK(layers[0].currentText == "new");
+        CHECK(q.takeText().text.empty());
+    }
+
+    TEST_CASE("a refused layer is not re-rendered with its old text by the style pass") {
+        PendingUpdateQueues                  q;
+        std::vector<FakeTextLayer>           layers { { 1, "old", false, true } };
+        std::unordered_map<i32, std::string> texts { { 1, "new" } };
+        std::vector<std::string>             rastered;
+        drainTextRasters(
+            q,
+            texts,
+            layers,
+            [&](FakeTextLayer&, const std::string& t) {
+                rastered.push_back(t);
+                return FakeRaster { true, t };
+            },
+            [](FakeTextLayer&, FakeRaster&) {
+                return false;
+            });
+        REQUIRE(rastered.size() == 1);
+        CHECK(rastered[0] == "new");
+        CHECK(layers[0].textStyleDirty);
+        CHECK(q.takeText().text.at(1) == "new");
+    }
+
+    TEST_CASE("a style-dirty layer with no queued text is re-rendered with its current text") {
+        PendingUpdateQueues                  q;
+        std::vector<FakeTextLayer>           layers { { 1, "shown", false, true } };
+        std::unordered_map<i32, std::string> texts;
+        std::vector<std::string>             rastered;
+        drainTextRasters(
+            q,
+            texts,
+            layers,
+            [&](FakeTextLayer&, const std::string& t) {
+                rastered.push_back(t);
+                return FakeRaster { true, t };
+            },
+            [](FakeTextLayer&, FakeRaster&) {
+                return true;
+            });
+        REQUIRE(rastered.size() == 1);
+        CHECK(rastered[0] == "shown");
+        CHECK_FALSE(layers[0].textStyleDirty);
+    }
+
+    TEST_CASE("text posted during a refused upload wins over the requeue") {
+        PendingUpdateQueues                  q;
+        std::vector<FakeTextLayer>           layers { { 1, "old", false, false } };
+        std::unordered_map<i32, std::string> texts { { 1, "stale" } };
+        drainTextRasters(
+            q,
+            texts,
+            layers,
+            [](FakeTextLayer&, const std::string& t) {
+                return FakeRaster { true, t };
+            },
+            [&](FakeTextLayer&, FakeRaster&) {
+                q.setTextUpdate(1, "newer");
+                return false;
+            });
+        CHECK(q.takeText().text.at(1) == "newer");
+    }
+
+    TEST_CASE("queued text equal to the shown text with clean flags is consumed without a raster") {
+        PendingUpdateQueues                  q;
+        std::vector<FakeTextLayer>           layers { { 1, "same", false, false } };
+        std::unordered_map<i32, std::string> texts { { 1, "same" } };
+        int                                  rasters = 0;
+        int                                  uploads = 0;
+        drainTextRasters(
+            q,
+            texts,
+            layers,
+            [&](FakeTextLayer&, const std::string& t) {
+                ++rasters;
+                return FakeRaster { true, t };
+            },
+            [&](FakeTextLayer&, FakeRaster&) {
+                ++uploads;
+                return true;
+            });
+        CHECK(texts.empty());
+        CHECK(rasters == 0);
+        CHECK(uploads == 0);
+        CHECK(q.takeText().text.empty());
+    }
+
+    TEST_CASE("queued text equal to the shown text is re-rendered when a dirty flag is set") {
+        for (int which = 0; which < 2; ++which) {
+            CAPTURE(which);
+            PendingUpdateQueues                  q;
+            std::vector<FakeTextLayer>           layers { { 1, "same", which == 0, which == 1 } };
+            std::unordered_map<i32, std::string> texts { { 1, "same" } };
+            int                                  rasters = 0;
+            drainTextRasters(
+                q,
+                texts,
+                layers,
+                [&](FakeTextLayer&, const std::string& t) {
+                    ++rasters;
+                    return FakeRaster { true, t };
+                },
+                [](FakeTextLayer&, FakeRaster&) {
+                    return true;
+                });
+            CHECK(rasters == 1);
+            CHECK_FALSE(layers[0].pointsizeDirty);
+            CHECK_FALSE(layers[0].textStyleDirty);
+            CHECK(q.takeText().text.empty());
+        }
+    }
+
+    TEST_CASE("a raster with no image is not uploaded, requeued, or committed") {
+        PendingUpdateQueues                  q;
+        std::vector<FakeTextLayer>           layers { { 1, "old", false, true } };
+        std::unordered_map<i32, std::string> texts { { 1, "new" } };
+        int                                  uploads = 0;
+        drainTextRasters(
+            q,
+            texts,
+            layers,
+            [](FakeTextLayer&, const std::string& t) {
+                return FakeRaster { false, t };
+            },
+            [&](FakeTextLayer&, FakeRaster&) {
+                ++uploads;
+                return true;
+            });
+        CHECK(uploads == 0);
+        CHECK(layers[0].currentText == "old");
+        CHECK(layers[0].textStyleDirty);
+        CHECK(q.takeText().text.empty());
+    }
+
+    TEST_CASE("a style-pass raster with no image is not uploaded and keeps its flags") {
+        PendingUpdateQueues                  q;
+        std::vector<FakeTextLayer>           layers { { 1, "shown", true, true } };
+        std::unordered_map<i32, std::string> texts;
+        int                                  uploads = 0;
+        drainTextRasters(
+            q,
+            texts,
+            layers,
+            [](FakeTextLayer&, const std::string& t) {
+                return FakeRaster { false, t };
+            },
+            [&](FakeTextLayer&, FakeRaster&) {
+                ++uploads;
+                return true;
+            });
+        CHECK(uploads == 0);
+        CHECK(layers[0].pointsizeDirty);
+        CHECK(layers[0].textStyleDirty);
+    }
+
+    TEST_CASE("a pointsize-only dirty layer is re-rendered with its current text") {
+        PendingUpdateQueues                  q;
+        std::vector<FakeTextLayer>           layers { { 1, "shown", true, false } };
+        std::unordered_map<i32, std::string> texts;
+        std::vector<std::string>             rastered;
+        drainTextRasters(
+            q,
+            texts,
+            layers,
+            [&](FakeTextLayer&, const std::string& t) {
+                rastered.push_back(t);
+                return FakeRaster { true, t };
+            },
+            [](FakeTextLayer&, FakeRaster&) {
+                return true;
+            });
+        REQUIRE(rastered.size() == 1);
+        CHECK(rastered[0] == "shown");
+        CHECK_FALSE(layers[0].pointsizeDirty);
+    }
+
+    TEST_CASE("a dirty layer with empty text clears its flags without rasterizing") {
+        PendingUpdateQueues                  q;
+        std::vector<FakeTextLayer>           layers { { 1, "", true, true } };
+        std::unordered_map<i32, std::string> texts;
+        int                                  rasters = 0;
+        drainTextRasters(
+            q,
+            texts,
+            layers,
+            [&](FakeTextLayer&, const std::string& t) {
+                ++rasters;
+                return FakeRaster { true, t };
+            },
+            [](FakeTextLayer&, FakeRaster&) {
+                return true;
+            });
+        CHECK(rasters == 0);
+        CHECK_FALSE(layers[0].pointsizeDirty);
+        CHECK_FALSE(layers[0].textStyleDirty);
     }
 }
