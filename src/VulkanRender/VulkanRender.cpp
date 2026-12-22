@@ -1394,7 +1394,9 @@ void VulkanRender::Impl::drawFrameSwapchain() {
         .commandBufferCount   = 1,
         .pCommandBuffers      = rr.command.address(),
         .signalSemaphoreCount = 1,
-        .pSignalSemaphores    = m_sem_render_finished[image_index].address(),
+        // Set in .submit: image_index is only known once record_frame has
+        // acquired, and a swapchain recreate there rebuilds the vector.
+        .pSignalSemaphores = nullptr,
     };
 
     // Wait for the slot's previous in-flight submission (two frames ago)
@@ -1425,6 +1427,7 @@ void VulkanRender::Impl::drawFrameSwapchain() {
             // drawFrame call when the same slot is re-selected.
             .submit =
                 [&]() {
+                    sub_info.pSignalSemaphores = m_sem_render_finished[image_index].address();
                     return m_device->present_queue().handle.Submit(sub_info, *rr.fence_frame);
                 },
         },
