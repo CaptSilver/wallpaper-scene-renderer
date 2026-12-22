@@ -206,4 +206,19 @@ TEST_SUITE("ShaderCompileOptions") {
         CHECK(ref.blocks[0].member_map.at("b").offset == 16u);
         CHECK(ref.blocks[0].size == 32u);
     }
+
+    TEST_CASE("a second distinct uniform block is rejected instead of merged into the first") {
+        const char* vs  = "#version 450\nlayout(location=0) in vec3 p;\n"
+                          "layout(binding=0) uniform A { vec4 a; } ua;\n"
+                          "layout(binding=2) uniform B { vec4 b; } ub;\n"
+                          "void main(){ gl_Position = ua.a + ub.b + vec4(p, 1.0); }\n";
+        auto        opt = vulkanOpts();
+        auto        v   = compileUnits({ { EShLangVertex, vs } }, opt);
+        REQUIRE(v.ok);
+
+        std::vector<std::vector<unsigned int>>        codes { v.spvs[0]->spirv };
+        std::vector<wallpaper::vulkan::Uni_ShaderSpv> reflectedSpvs;
+        wallpaper::vulkan::ShaderReflected            ref;
+        CHECK_FALSE(wallpaper::vulkan::GenReflect(codes, reflectedSpvs, ref));
+    }
 }

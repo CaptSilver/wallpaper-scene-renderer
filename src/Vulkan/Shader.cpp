@@ -328,13 +328,20 @@ bool wallpaper::vulkan::GenReflect(std::span<const std::vector<uint>> codes,
                 continue;
             }
             if (b.descriptor_type == SPV_REFLECT_DESCRIPTOR_TYPE_UNIFORM_BUFFER) {
-                auto& block      = b.block;
-                auto  block_name = std::string(block.name).empty() ? bind_name : block.name;
+                auto& block = b.block;
+                // Consumers only handle one uniform block; a second distinct one would have its
+                // members collide with the first block's offsets.
+                if (! ref.blocks.empty()) {
+                    LOG_ERROR("GenReflect: second uniform block '%s' (binding %u) is not supported",
+                              bind_name,
+                              b.binding);
+                    return false;
+                }
                 ref.blocks.push_back(ShaderReflected::Block { //.index = i,
                                                               .size       = block.size,
                                                               .name       = block.name,
                                                               .member_map = {} });
-                auto& ref_block = ref.blocks.front();
+                auto& ref_block = ref.blocks.back();
 
                 vkbinding.binding         = b.binding;
                 vkbinding.descriptorCount = 1;
