@@ -9,6 +9,8 @@
 #include <utility>
 
 using wallpaper::ExHandle;
+using wallpaper::ExSwapchain;
+using wallpaper::InteropSyncControl;
 using wallpaper::vulkan::VulkanExHandle;
 using wallpaper::vulkan::VulkanExSwapchain;
 
@@ -34,6 +36,31 @@ std::array<VulkanExHandle, 3> exportedImages(std::array<int, 9>& fds) {
         handles[i].release_fd = fds[i * 3 + 2] = makeFd();
     }
     return handles;
+}
+
+VkResult VKAPI_PTR fakeCreateSemaphore(VkDevice, const VkSemaphoreCreateInfo*,
+                                       const VkAllocationCallbacks*, VkSemaphore* out) {
+    *out = reinterpret_cast<VkSemaphore>(0x5);
+    return VK_SUCCESS;
+}
+VkResult VKAPI_PTR fakeGetSemaphoreFd(VkDevice, const VkSemaphoreGetFdInfoKHR*, int* fd) {
+    *fd = makeFd();
+    return VK_SUCCESS;
+}
+void VKAPI_PTR fakeDestroySemaphore(VkDevice, VkSemaphore, const VkAllocationCallbacks*) {}
+void VKAPI_PTR fakeDestroyDevice(VkDevice, const VkAllocationCallbacks*) {}
+
+// Outlives the semaphores built through it: they call back into it on destroy.
+const vvk::DeviceDispatch& fakeDispatch() {
+    static const vvk::DeviceDispatch dld = [] {
+        vvk::DeviceDispatch d {};
+        d.vkCreateSemaphore   = fakeCreateSemaphore;
+        d.vkGetSemaphoreFdKHR = fakeGetSemaphoreFd;
+        d.vkDestroySemaphore  = fakeDestroySemaphore;
+        d.vkDestroyDevice     = fakeDestroyDevice;
+        return d;
+    }();
+    return dld;
 }
 
 } // namespace
@@ -84,6 +111,24 @@ TEST_SUITE("VulkanExSwapchain fd ownership") {
         CHECK_FALSE(chain.interopSync());
         CHECK(chain.inprogressRenderDone() == VK_NULL_HANDLE);
         CHECK(chain.inprogressRelease() == VK_NULL_HANDLE);
+    }
+
+    TEST_CASE("giving up on interop sync turns a synchronised swapchain off") {
+        std::array<int, 9> fds {};
+        auto               handles = exportedImages(fds);
+        vvk::Device        dev(reinterpret_cast<VkDevice>(0x1), fakeDispatch());
+        int                exported = -1;
+        REQUIRE(wallpaper::vulkan::CreateExportedSemaphore(dev, handles[0].render_done, exported));
+        close(exported);
+        VulkanExSwapchain chain(std::move(handles), VkExtent2D { 4, 4 });
+        ExSwapchain&      base    = chain;
+        auto*             control = dynamic_cast<InteropSyncControl*>(&base);
+        REQUIRE(control != nullptr);
+        CHECK(chain.interopSync());
+        CHECK_FALSE(control->interopSyncDisabled());
+        control->disableInteropSync();
+        CHECK(control->interopSyncDisabled());
+        CHECK_FALSE(chain.interopSync());
     }
 
     // CreateExSwapchain drops the handles it built when one semaphore fails to

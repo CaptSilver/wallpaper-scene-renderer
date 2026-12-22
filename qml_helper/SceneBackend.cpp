@@ -321,10 +321,11 @@ public slots:
         m_scene->withExSwapchain([&](wallpaper::ExSwapchain& swapchain) {
             // The image leaving the screen goes back to the renderer, which waits on
             // its release before drawing into it again.
-            wallpaper::ExHandle* exh = swapchain.eatFrame([this](wallpaper::ExHandle* outgoing) {
-                if (uint release = exSyncFor(*outgoing).release)
-                    m_glex.signalSemaphore(release, glTextureOf(*outgoing));
-            });
+            wallpaper::ExHandle* exh =
+                swapchain.eatFrame([this, &swapchain](wallpaper::ExHandle* outgoing) {
+                    if (uint release = exSyncFor(swapchain, *outgoing).release)
+                        m_glex.signalSemaphore(release, glTextureOf(*outgoing));
+                });
             if (exh == nullptr) return;
             gotFrame = true;
             int id   = exh->id();
@@ -352,7 +353,7 @@ public slots:
             auto& newtex = texs_map.at(id);
             // The renderer may still be drawing it: this frame's sampling
             // waits for its render-done.
-            if (uint render_done = exSyncFor(*exh).render_done) {
+            if (uint render_done = exSyncFor(swapchain, *exh).render_done) {
                 m_glex.waitSemaphore(render_done, newtex.gltex);
                 if (! m_logged_interop_wait) {
                     m_logged_interop_wait = true;
@@ -408,18 +409,42 @@ private:
     std::unordered_map<int, ExSync> m_ex_sync;
     bool                            m_logged_interop_wait { false };
 
-    ExSync& exSyncFor(wallpaper::ExHandle& handle) {
+    void dropSync(ExSync& sync) {
+        m_glex.deleteSemaphore(sync.render_done);
+        m_glex.deleteSemaphore(sync.release);
+        sync = {};
+    }
+
+    ExSync& exSyncFor(wallpaper::ExSwapchain& swapchain, wallpaper::ExHandle& handle) {
+        auto* control       = dynamic_cast<wallpaper::InteropSyncControl*>(&swapchain);
         auto [it, inserted] = m_ex_sync.try_emplace(handle.id());
         // The old imports signal and wait on the replaced swapchain's semaphores,
         // so the renderer would wait forever on the new release: swap them.
         if (wallpaper::ReplacesImportedSemaphores(! inserted, handle)) {
-            m_glex.deleteSemaphore(it->second.render_done);
-            m_glex.deleteSemaphore(it->second.release);
+            dropSync(it->second);
             inserted = true;
         }
+        // Sync was given up on for this swapchain: the renderer no longer waits
+        // on or signals any of its semaphores, so using one here would hang.
+        if (control != nullptr && control->interopSyncDisabled()) {
+            dropSync(it->second);
+            return it->second;
+        }
         if (inserted) {
-            it->second.render_done = m_glex.importSemaphore(handle.render_done_fd);
-            it->second.release     = m_glex.importSemaphore(handle.release_fd);
+            const bool has_render_done = wallpaper::HoldsFd(handle.render_done_fd);
+            const bool has_release     = wallpaper::HoldsFd(handle.release_fd);
+            it->second.render_done     = m_glex.importSemaphore(handle.render_done_fd);
+            it->second.release         = m_glex.importSemaphore(handle.release_fd);
+            if (! wallpaper::ExSemaphoreImportsUsable(
+                    has_render_done, it->second.render_done, has_release, it->second.release)) {
+                // Running with only one of the pair would hang the renderer or
+                // double-signal render-done, so drop sync for the whole swapchain.
+                qCWarning(wekdeScene,
+                          "interop: importing a semaphore failed, "
+                          "continuing without GL/Vulkan synchronisation");
+                dropSync(it->second);
+                if (control != nullptr) control->disableInteropSync();
+            }
         }
         return it->second;
     }

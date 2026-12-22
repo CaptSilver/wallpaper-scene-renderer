@@ -3,6 +3,7 @@
 #include "Swapchain/ExInteropSync.hpp"
 
 using wallpaper::ExInprogressWait;
+using wallpaper::ExSemaphoreImportsUsable;
 using wallpaper::InteropSyncEnabled;
 using wallpaper::PlanExSubmitSync;
 
@@ -63,5 +64,20 @@ TEST_SUITE("ExInteropSync") {
     TEST_CASE("sync stays off when GL cannot import semaphores, whatever the variable says") {
         CHECK_FALSE(InteropSyncEnabled(false, nullptr));
         CHECK_FALSE(InteropSyncEnabled(false, "1"));
+    }
+
+    TEST_CASE("imports are usable when every held fd imported to a semaphore") {
+        CHECK(ExSemaphoreImportsUsable(true, 3, true, 4));
+        CHECK(ExSemaphoreImportsUsable(false, 0, false, 0));
+        CHECK(ExSemaphoreImportsUsable(true, 3, false, 0));
+        CHECK(ExSemaphoreImportsUsable(false, 0, true, 4));
+    }
+
+    TEST_CASE("imports are unusable when a held fd failed to import") {
+        CHECK_FALSE(ExSemaphoreImportsUsable(true, 0, true, 4));
+        CHECK_FALSE(ExSemaphoreImportsUsable(true, 3, true, 0));
+        CHECK_FALSE(ExSemaphoreImportsUsable(true, 0, true, 0));
+        CHECK_FALSE(ExSemaphoreImportsUsable(true, 0, false, 0));
+        CHECK_FALSE(ExSemaphoreImportsUsable(false, 0, true, 0));
     }
 }

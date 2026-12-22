@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Swapchain/ExSwapchain.hpp"
+#include "Swapchain/ExInteropSync.hpp"
 #include "Device.hpp"
 #include <cstdio>
 #include <utility>
@@ -48,7 +49,7 @@ struct VulkanExHandle : NoCopy {
     }
 };
 
-class VulkanExSwapchain : public ExSwapchain {
+class VulkanExSwapchain : public ExSwapchain, public InteropSyncControl {
     using atomic_ = std::atomic<ExHandle*>;
 
 public:
@@ -91,9 +92,14 @@ public:
 
     ExImageParameters& GetInprogressImage() { return inprogressHandle().image; }
 
-    // Whether images are handed over with semaphores.  When false the
-    // semaphore accessors below return VK_NULL_HANDLE.
-    bool        interopSync() const { return *m_handles[0].render_done != VK_NULL_HANDLE; }
+    // Whether images are handed over with semaphores.  False when the swapchain
+    // was built without them or the consumer gave up on them (a failed import);
+    // the semaphore accessors below still return the handles in the second case.
+    bool interopSync() const {
+        return *m_handles[0].render_done != VK_NULL_HANDLE && ! interopSyncDisabled();
+    }
+    void        disableInteropSync() override { m_interop_disabled.store(true); }
+    bool        interopSyncDisabled() const override { return m_interop_disabled.load(); }
     VkSemaphore inprogressRenderDone() { return *inprogressHandle().render_done; }
     VkSemaphore inprogressRelease() { return *inprogressHandle().release; }
 
@@ -113,6 +119,7 @@ private:
     atomic_                       m_inprogress { nullptr };
     VkExtent2D                    m_extent;
     VkFormat                      m_format;
+    std::atomic<bool>             m_interop_disabled { false };
 };
 
 // Build the three exportable images the host samples as dma-bufs.  Walks the

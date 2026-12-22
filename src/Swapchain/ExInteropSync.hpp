@@ -39,4 +39,26 @@ inline bool InteropSyncEnabled(bool gl_can_import_semaphores, const char* env) {
     return gl_can_import_semaphores && ! (env && std::string_view(env) == "0");
 }
 
+// Whether an image's imported semaphores can be used.  An fd that was held
+// must have imported to a nonzero GL semaphore; an fd never exported (an
+// unsynchronised swapchain) needs nothing.  With one half missing the pair is
+// half synchronised: a missing release import leaves the renderer waiting on a
+// release nobody signals, a missing render-done import leaves it signalling
+// render-done twice with nothing consuming the first.
+inline bool ExSemaphoreImportsUsable(bool render_done_held, unsigned render_done_sem,
+                                     bool release_held, unsigned release_sem) {
+    return (! render_done_held || render_done_sem != 0) && (! release_held || release_sem != 0);
+}
+
+// How the consumer turns interop sync off for a swapchain that already handed
+// out semaphores.  Once off, the renderer stops waiting on and signalling them,
+// and the consumer must stop too: it asks interopSyncDisabled() before using
+// any of that swapchain's semaphores.
+class InteropSyncControl {
+public:
+    virtual ~InteropSyncControl()            = default;
+    virtual void disableInteropSync()        = 0;
+    virtual bool interopSyncDisabled() const = 0;
+};
+
 } // namespace wallpaper
