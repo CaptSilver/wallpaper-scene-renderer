@@ -11,6 +11,7 @@
 #include <string>
 
 #include "TextBoxLayout.hpp"
+#include "TextBoxLayoutTestHelpers.hpp"
 #include "test_data_root.hpp"
 
 using namespace wallpaper;

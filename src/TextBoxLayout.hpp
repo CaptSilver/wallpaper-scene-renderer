@@ -44,10 +44,6 @@ inline i32 TextRowPitch(FT_Face face, double emUnits) {
     return static_cast<i32>(h >> 6);
 }
 
-inline i32 TextRowPitch(FT_Face face, float pointSize) {
-    return TextRowPitch(face, TextEmUnits(pointSize));
-}
-
 // The Unicode space and zero-width codepoints most fonts leave out: how wide
 // each is, as a fraction of the em.  Returns false for any other codepoint.
 // A face lacking one of these must not draw its .notdef box between letters
@@ -94,14 +90,6 @@ inline i32 TextGlyphAdvance(FT_Face face, uint32_t cp, double emUnits) {
     return static_cast<i32>(std::floor(adv + 1e-6));
 }
 
-inline i32 TextRowWidth(FT_Face face, const std::string& row, double emUnits) {
-    const char* p   = row.data();
-    const char* end = p + row.size();
-    i32         w   = 0;
-    while (p < end) w += TextGlyphAdvance(face, WPTextRenderer::DecodeUtf8(p, end), emUnits);
-    return w;
-}
-
 // The wrapping and row rules over any width measure: rows wrap at maxwidth
 // only with limitwidth, with no padding taken off and no canvas clamp; a row
 // cap keeps the first rows and ends the last in dots when asked.
@@ -114,17 +102,6 @@ inline TextBoxLayout LayoutTextBoxWith(const std::string& text, const TextLimits
     out.rowPitch      = rowPitch;
     out.contentHeight = rowPitch * static_cast<i32>(out.rows.size());
     return out;
-}
-
-// Lays text out as Wallpaper Engine measures it: unhinted advances floored per
-// glyph, no kerning, at unitsPerPoint layer units per point.
-inline TextBoxLayout LayoutTextBox(FT_Face face, const std::string& text, float pointSize,
-                                   const TextLimits& limits,
-                                   double            unitsPerPoint = kWeUnitsPerPoint) {
-    const double em = TextEmUnits(pointSize, unitsPerPoint);
-    return LayoutTextBoxWith(text, limits, TextRowPitch(face, em), [&](const std::string& s) {
-        return TextRowWidth(face, s, em);
-    });
 }
 
 } // namespace wallpaper

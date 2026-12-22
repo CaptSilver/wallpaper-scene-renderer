@@ -93,15 +93,6 @@ inline TextCanvasPlan PlanTextCanvas(i32 contentW, i32 contentH, i32 rowPitch, d
                                 marginY);
 }
 
-// How much extra room a growth step takes.  Double suits a layer whose canvas
-// is only a texture (text can keep appending); Fit takes just what is needed,
-// for a canvas that is also the space effects are drawn in.
-enum class TextGrowth
-{
-    Double,
-    Fit,
-};
-
 struct TextCanvasGrowth {
     TextCanvasPlan plan;
     bool           grew { false };   // the box got larger on some axis
@@ -111,20 +102,19 @@ struct TextCanvasGrowth {
 // The plan after text of needW x needH layer units outgrew `cur`.  Only an
 // axis that overflowed changes, it never gets smaller, and it stops at
 // maxBoxW/maxBoxH (the caller's budget, itself at most kMaxTextGrowUnits).
-// Widths grow in whole ems and heights in whole rows so successive steps land
-// on the same grid.
+// An overflowing axis at least doubles.  Widths grow in whole ems and heights
+// in whole rows so successive steps land on the same grid.
 inline TextCanvasGrowth GrowTextCanvas(const TextCanvasPlan& cur, i32 needW, i32 needH,
-                                       i32 rowPitch, double emUnits, i32 maxBoxW, i32 maxBoxH,
-                                       TextGrowth policy) {
+                                       i32 rowPitch, double emUnits, i32 maxBoxW, i32 maxBoxH) {
     auto roundUp = [](i32 v, double step) {
         if (step < 1.0) return v;
         return static_cast<i32>(std::ceil(static_cast<double>(v) / step) * step);
     };
     auto axis = [&](i32 curBox, i32 need, double step, i32 limit, bool& capped) {
         if (need <= curBox) return curBox;
-        i32 want = need;
-        if (policy == TextGrowth::Double) want = std::max<i32>(need, 2 * curBox);
-        want = roundUp(want, step);
+        // Doubling keeps a layer whose text keeps appending from regrowing
+        // (and re-uploading its texture) on every line.
+        i32 want = roundUp(std::max<i32>(need, 2 * curBox), step);
         if (want > limit) {
             capped = true;
             want   = limit;

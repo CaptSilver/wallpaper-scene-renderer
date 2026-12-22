@@ -131,8 +131,7 @@ TEST_SUITE("TextCanvasPlan") {
     // 30 units per em, 40 per row: the unlimited floor box is 480 x 80.
     TEST_CASE("growth grows only the axis that overflowed") {
         auto base = PlanTextCanvas(100, 40, 40, 30.0, TextLimits {});
-        auto g    = GrowTextCanvas(
-            base, 100, 200, 40, 30.0, kMaxTextGrowUnits, kMaxTextGrowUnits, TextGrowth::Double);
+        auto g    = GrowTextCanvas(base, 100, 200, 40, 30.0, kMaxTextGrowUnits, kMaxTextGrowUnits);
         CHECK(g.grew);
         CHECK(g.plan.boxW == base.boxW);
         CHECK(g.plan.boxH > base.boxH);
@@ -140,38 +139,35 @@ TEST_SUITE("TextCanvasPlan") {
 
     TEST_CASE("doubling growth at least doubles the overflowing axis and holds the need") {
         auto base = PlanTextCanvas(100, 40, 40, 30.0, TextLimits {});
-        auto g    = GrowTextCanvas(
-            base, 600, 40, 40, 30.0, kMaxTextGrowUnits, kMaxTextGrowUnits, TextGrowth::Double);
+        auto g    = GrowTextCanvas(base, 600, 40, 40, 30.0, kMaxTextGrowUnits, kMaxTextGrowUnits);
         CHECK(g.plan.boxW >= 2 * base.boxW);
         CHECK(g.plan.boxW >= 600);
         // Rows are whole row pitches.
-        auto g2 = GrowTextCanvas(
-            base, 100, 100, 40, 30.0, kMaxTextGrowUnits, kMaxTextGrowUnits, TextGrowth::Double);
+        auto g2 = GrowTextCanvas(base, 100, 100, 40, 30.0, kMaxTextGrowUnits, kMaxTextGrowUnits);
         CHECK(g2.plan.boxH % 40 == 0);
         CHECK(g2.plan.boxH >= 2 * base.boxH);
     }
 
-    TEST_CASE("fit growth takes the need rounded up to a whole em, without doubling") {
+    TEST_CASE("growth at least doubles the overflowing axis, in whole ems") {
         auto base = PlanTextCanvas(100, 40, 40, 30.0, TextLimits {});
-        auto g    = GrowTextCanvas(
-            base, 500, 80, 40, 30.0, kMaxTextGrowUnits, kMaxTextGrowUnits, TextGrowth::Fit);
+        auto g    = GrowTextCanvas(base, 500, 80, 40, 30.0, kMaxTextGrowUnits, kMaxTextGrowUnits);
         CHECK(g.grew);
-        CHECK(g.plan.boxW == 510); // 17 ems
+        CHECK(g.plan.boxW >= 500);
+        CHECK(g.plan.boxW >= 2 * base.boxW);
+        CHECK(g.plan.boxW % 30 == 0);
         CHECK(g.plan.boxH == base.boxH);
     }
 
     TEST_CASE("growth never shrinks an axis") {
         auto base = PlanTextCanvas(100, 40, 40, 30.0, TextLimits {});
-        auto g    = GrowTextCanvas(
-            base, 10, 400, 40, 30.0, kMaxTextGrowUnits, kMaxTextGrowUnits, TextGrowth::Fit);
+        auto g    = GrowTextCanvas(base, 10, 400, 40, 30.0, kMaxTextGrowUnits, kMaxTextGrowUnits);
         CHECK(g.plan.boxW == base.boxW);
         CHECK(g.plan.boxH >= base.boxH);
     }
 
     TEST_CASE("growth of text that already fits changes nothing") {
         auto base = PlanTextCanvas(100, 40, 40, 30.0, TextLimits {});
-        auto g    = GrowTextCanvas(
-            base, 480, 80, 40, 30.0, kMaxTextGrowUnits, kMaxTextGrowUnits, TextGrowth::Double);
+        auto g    = GrowTextCanvas(base, 480, 80, 40, 30.0, kMaxTextGrowUnits, kMaxTextGrowUnits);
         CHECK_FALSE(g.grew);
         CHECK(g.plan.texW == base.texW);
         CHECK(g.plan.unitsH == base.unitsH);
@@ -186,8 +182,7 @@ TEST_SUITE("TextCanvasPlan") {
         for (int chars = 1; chars <= 800; ++chars) {
             const i32 need = chars * 18;
             if (TextFitsCanvas(cur, need, 40)) continue;
-            auto g = GrowTextCanvas(
-                cur, need, 40, 40, 30.0, kMaxTextGrowUnits, kMaxTextGrowUnits, TextGrowth::Double);
+            auto g = GrowTextCanvas(cur, need, 40, 40, 30.0, kMaxTextGrowUnits, kMaxTextGrowUnits);
             REQUIRE(g.grew);
             cur = g.plan;
             ++events;
@@ -198,8 +193,7 @@ TEST_SUITE("TextCanvasPlan") {
 
     TEST_CASE("past the cap the texture stays at the side limit and the scale drops") {
         auto base = PlanTextCanvas(100, 40, 40, 30.0, TextLimits {});
-        auto g    = GrowTextCanvas(
-            base, 6000, 40, 40, 30.0, kMaxTextGrowUnits, kMaxTextGrowUnits, TextGrowth::Double);
+        auto g    = GrowTextCanvas(base, 6000, 40, 40, 30.0, kMaxTextGrowUnits, kMaxTextGrowUnits);
         CHECK(g.plan.boxW >= 6000);
         CHECK(g.plan.texW == kMaxTextCanvasSide);
         CHECK(g.plan.pxPerUnit < 1.0f);
@@ -210,16 +204,14 @@ TEST_SUITE("TextCanvasPlan") {
 
     TEST_CASE("the unit limit stops growth and reports it") {
         auto base = PlanTextCanvas(100, 40, 40, 30.0, TextLimits {});
-        auto g =
-            GrowTextCanvas(base, 50000, 40, 40, 30.0, 1000, kMaxTextGrowUnits, TextGrowth::Double);
+        auto g    = GrowTextCanvas(base, 50000, 40, 40, 30.0, 1000, kMaxTextGrowUnits);
         CHECK(g.capped);
         CHECK(g.plan.boxW == 1000);
     }
 
     TEST_CASE("a limit below the current box never shrinks it") {
         auto base = PlanTextCanvas(100, 40, 40, 30.0, TextLimits {});
-        auto g =
-            GrowTextCanvas(base, 900, 40, 40, 30.0, 100, kMaxTextGrowUnits, TextGrowth::Double);
+        auto g    = GrowTextCanvas(base, 900, 40, 40, 30.0, 100, kMaxTextGrowUnits);
         CHECK(g.plan.boxW == base.boxW);
         CHECK(g.capped);
         CHECK_FALSE(g.grew);
@@ -229,8 +221,7 @@ TEST_SUITE("TextCanvasPlan") {
     TEST_CASE("a log layer that outgrows its box ends up holding all its rows") {
         auto base = PlanTextCanvas(40, 42, 42, 36.0, limitsOf(true, 600.0f, 0));
         CHECK(base.boxW == 600);
-        auto g = GrowTextCanvas(
-            base, 810, 672, 42, 36.0, kMaxTextGrowUnits, kMaxTextGrowUnits, TextGrowth::Double);
+        auto g = GrowTextCanvas(base, 810, 672, 42, 36.0, kMaxTextGrowUnits, kMaxTextGrowUnits);
         CHECK(TextFitsCanvas(g.plan, 810, 672));
         CHECK(g.plan.boxH >= 16 * 42);
     }
@@ -240,16 +231,14 @@ TEST_SUITE("TextCanvasPlan") {
         auto base = PlanTextCanvas(40, 51, 51, 40.0, limitsOf(true, 727.0f, 0));
         base.boxH = 102;
         base      = FinishTextCanvasPlan(base.boxW, base.boxH, base.marginX, base.marginY);
-        auto g    = GrowTextCanvas(
-            base, 637, 204, 51, 40.0, kMaxTextGrowUnits, kMaxTextGrowUnits, TextGrowth::Double);
+        auto g    = GrowTextCanvas(base, 637, 204, 51, 40.0, kMaxTextGrowUnits, kMaxTextGrowUnits);
         CHECK(g.plan.boxW == 727);
         CHECK(g.plan.boxH >= 204);
     }
 
     TEST_CASE("growth keeps the margin") {
         auto base = PlanTextCanvas(100, 40, 40, 30.0, TextLimits {});
-        auto g    = GrowTextCanvas(
-            base, 900, 400, 40, 30.0, kMaxTextGrowUnits, kMaxTextGrowUnits, TextGrowth::Double);
+        auto g    = GrowTextCanvas(base, 900, 400, 40, 30.0, kMaxTextGrowUnits, kMaxTextGrowUnits);
         CHECK(g.plan.marginX == base.marginX);
         CHECK(g.plan.marginY == base.marginY);
         CHECK(g.plan.unitsW == g.plan.boxW + 2 * g.plan.marginX);
@@ -341,8 +330,7 @@ TEST_SUITE("TextCanvasPlan") {
 
     TEST_CASE("growth and a pointsize re-plan keep each axis's margin") {
         auto cur = PlanTextCanvas(100, 40, 40, 30.0, TextLimits {}, { 50, 10 });
-        auto g   = GrowTextCanvas(
-            cur, 9000, 800, 40, 30.0, kMaxTextGrowUnits, kMaxTextGrowUnits, TextGrowth::Fit);
+        auto g   = GrowTextCanvas(cur, 9000, 800, 40, 30.0, kMaxTextGrowUnits, kMaxTextGrowUnits);
         CHECK(g.plan.marginX == 50);
         CHECK(g.plan.marginY == 10);
         auto r = ReplanForPointsize(cur, 200, 80, 80, 60.0, TextLimits {});

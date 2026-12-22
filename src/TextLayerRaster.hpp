@@ -118,14 +118,8 @@ inline TextRasterOutcome RasterizeTextLayerGrowing(TextLayerInfo& tl, const std:
         }
 
         if (! TextFitsCanvas(out.plan, extent.width, extent.height)) {
-            const auto g = GrowTextCanvas(out.plan,
-                                          extent.width,
-                                          extent.height,
-                                          extent.rowPitch,
-                                          em,
-                                          limW,
-                                          limH,
-                                          TextGrowth::Double);
+            const auto g = GrowTextCanvas(
+                out.plan, extent.width, extent.height, extent.rowPitch, em, limW, limH);
             if (g.grew)
                 LOG_INFO("text layer id=%d grows its canvas box %dx%d -> %dx%d (needed %dx%d%s)",
                          tl.id,
