@@ -604,9 +604,41 @@ if(WEK_THREAD_REPRO_PROVE_RACE_USERPROP)
     target_compile_definitions(backend_scene_thread_tests PRIVATE
         WEK_THREAD_REPRO_PROVE_RACE_USERPROP)
 endif()
+target_compile_options(backend_scene_thread_tests PRIVATE ${warn_opts})
 wek_apply_sanitizers(backend_scene_thread_tests)
 add_test(NAME backend_scene_thread_tests COMMAND backend_scene_thread_tests)
 set_tests_properties(backend_scene_thread_tests PROPERTIES TIMEOUT 300)
+
+# Both executables below build inside the -Werror gate, so a missing warning
+# set would let regressions in them through unchecked.  This ctest reads each
+# target's COMPILE_OPTIONS at generate time and fails if the flags are absent.
+foreach(_wek_warn_target backend_scene_thread_tests backend_scene_benches)
+    add_test(NAME ${_wek_warn_target}_warn_flags
+        COMMAND ${CMAKE_COMMAND}
+            -DTARGET_NAME=${_wek_warn_target}
+            "-DOPTS=$<JOIN:$<TARGET_PROPERTY:${_wek_warn_target},COMPILE_OPTIONS>,\,>"
+            -DWERROR=${WEK_WERROR}
+            -P ${PROJECT_SOURCE_DIR}/cmake/check_test_target_warnings.cmake)
+endforeach()
+
+# The checker must reject an incomplete flag set; each guarded flag has a
+# case where it alone is missing.  The cases are literal
+# option lists so they hold whatever WEK_WERROR is.
+add_test(NAME warn_flags_check_rejects_missing_werror
+    COMMAND ${CMAKE_COMMAND}
+        -DTARGET_NAME=literal_target "-DOPTS=-Wall,-Wextra" -DWERROR=ON
+        -P ${PROJECT_SOURCE_DIR}/cmake/check_test_target_warnings.cmake)
+add_test(NAME warn_flags_check_rejects_missing_wextra
+    COMMAND ${CMAKE_COMMAND}
+        -DTARGET_NAME=literal_target "-DOPTS=-Wall" -DWERROR=OFF
+        -P ${PROJECT_SOURCE_DIR}/cmake/check_test_target_warnings.cmake)
+add_test(NAME warn_flags_check_rejects_missing_wall
+    COMMAND ${CMAKE_COMMAND}
+        -DTARGET_NAME=literal_target "-DOPTS=-Wextra" -DWERROR=OFF
+        -P ${PROJECT_SOURCE_DIR}/cmake/check_test_target_warnings.cmake)
+set_tests_properties(warn_flags_check_rejects_missing_werror
+    warn_flags_check_rejects_missing_wextra
+    warn_flags_check_rejects_missing_wall PROPERTIES WILL_FAIL TRUE)
 
 # ── Microbenchmarks (nanobench) ──────────────────────────────────────────────
 # Separate executable from backend_scene_tests so nanobench's iteration loop
@@ -643,9 +675,11 @@ target_link_libraries(backend_scene_benches PRIVATE
     Eigen3::Eigen
     nlohmann_json
 )
-# nanobench's BENCHMARK_DONT_OPTIMIZE_AWAY uses asm volatile; warn_opts +
-# -Wpedantic doesn't object but skip -Werror on the bench TU because the
-# header drags in a couple of conversion warnings on signed-vs-unsigned.
+# warn_opts applies here and carries -Werror under WEK_WERROR.  The
+# signed/unsigned conversion family stays warning-only; what it still
+# reports comes from the first-party sources compiled into this
+# executable (WPShaderValueUpdater.cpp, WPPuppet.cpp, Type.cpp).
+target_compile_options(backend_scene_benches PRIVATE ${warn_opts})
 wek_apply_sanitizers(backend_scene_benches)
 
 # Convenience target: regenerate golden GLSL fixtures.  Use after an
