@@ -123,6 +123,7 @@ struct VulkanRender::Impl {
     void drawFrame(Scene&);
 
     bool CreateRenderingResource(RenderingResources&, vvk::CommandBuffer cmd);
+    bool CreateRenderFinishedSemaphores();
     void DestroyRenderingResource(RenderingResources&);
 
     void clearLastRenderGraph(Scene* scene);
@@ -205,7 +206,10 @@ struct VulkanRender::Impl {
 
     // Swapchain synchronization semaphores — one pair per in-flight slot.
     std::array<vvk::Semaphore, kFramesInFlight> m_sem_image_available;
-    std::array<vvk::Semaphore, kFramesInFlight> m_sem_render_finished;
+    // One per swapchain image, indexed by the acquired image: the present that
+    // waits on a semaphore is only done with it when that image comes back from
+    // acquire, which the frame-slot fence does not tell us.
+    std::vector<vvk::Semaphore> m_sem_render_finished;
 
     std::vector<VulkanPass*> m_passes;
 
@@ -1074,6 +1078,7 @@ bool VulkanRender::Impl::initRes() {
     for (uint32_t i = 0; i < kFramesInFlight; ++i) {
         if (! CreateRenderingResource(m_rendering_resources[i], m_render_cmds[i])) return false;
     }
+    if (m_with_surface && ! CreateRenderFinishedSemaphores()) return false;
 
 #if ENABLE_RENDERDOC_API
     load_renderdoc_api();
@@ -1106,13 +1111,24 @@ void VulkanRender::Impl::destroy() {
         // Release sync objects before destroying device
         for (uint32_t i = 0; i < kFramesInFlight; ++i) {
             m_sem_image_available[i].reset();
-            m_sem_render_finished[i].reset();
             m_rendering_resources[i].fence_frame.reset();
         }
+        m_sem_render_finished.clear();
 
         m_device->Destroy(idleWaitSkippableNow());
     }
     m_instance.Destroy();
+}
+
+bool VulkanRender::Impl::CreateRenderFinishedSemaphores() {
+    m_sem_render_finished.clear();
+    VkSemaphoreCreateInfo sem_ci { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
+                                   .pNext = nullptr };
+    m_sem_render_finished.resize(m_device->swapchain().images().size());
+    for (auto& sem : m_sem_render_finished) {
+        VVK_CHECK_BOOL_RE(m_device->handle().CreateSemaphore(sem_ci, sem));
+    }
+    return true;
 }
 
 bool VulkanRender::Impl::CreateRenderingResource(RenderingResources& rr, vvk::CommandBuffer cmd) {
@@ -1127,7 +1143,7 @@ bool VulkanRender::Impl::CreateRenderingResource(RenderingResources& rr, vvk::Co
         },
         rr.fence_frame));
 
-    // Which slot in m_sem_{image_available,render_finished} this RR maps
+    // Which slot in m_sem_image_available this RR maps
     // to — use address arithmetic so the mapping stays correct regardless
     // of how the array was passed in.
     const size_t slot = size_t(&rr - &m_rendering_resources[0]);
@@ -1135,7 +1151,6 @@ bool VulkanRender::Impl::CreateRenderingResource(RenderingResources& rr, vvk::Co
         VkSemaphoreCreateInfo sem_ci { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO,
                                        .pNext = nullptr };
         VVK_CHECK_BOOL_RE(m_device->handle().CreateSemaphore(sem_ci, m_sem_image_available[slot]));
-        VVK_CHECK_BOOL_RE(m_device->handle().CreateSemaphore(sem_ci, m_sem_render_finished[slot]));
     }
 
     rr.vertex_buf = m_vertex_buf.get();
@@ -1292,7 +1307,9 @@ void VulkanRender::Impl::drawFrameSwapchain() {
                         };
                         VVK_CHECK_BOOL_RE(m_device->handle().CreateSemaphore(
                             sem_ci, m_sem_image_available[slot]));
-                        return true;
+                        // The image count can change on recreate, and the
+                        // idle wait above means no present still holds these.
+                        return CreateRenderFinishedSemaphores();
                     },
             });
             // Leave the flag set on failure so the next frame retries.
@@ -1377,7 +1394,7 @@ void VulkanRender::Impl::drawFrameSwapchain() {
         .commandBufferCount   = 1,
         .pCommandBuffers      = rr.command.address(),
         .signalSemaphoreCount = 1,
-        .pSignalSemaphores    = m_sem_render_finished[slot].address(),
+        .pSignalSemaphores    = m_sem_render_finished[image_index].address(),
     };
 
     // Wait for the slot's previous in-flight submission (two frames ago)
@@ -1423,7 +1440,7 @@ void VulkanRender::Impl::drawFrameSwapchain() {
         .sType              = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
         .pNext              = nullptr,
         .waitSemaphoreCount = 1,
-        .pWaitSemaphores    = m_sem_render_finished[slot].address(),
+        .pWaitSemaphores    = m_sem_render_finished[image_index].address(),
         .swapchainCount     = 1,
         .pSwapchains        = m_device->swapchain().handle().address(),
         .pImageIndices      = &image_index,
