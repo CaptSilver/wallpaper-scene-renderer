@@ -146,6 +146,26 @@ TEST_SUITE("WPSceneInitJson.Hierarchy") {
         CHECK(j["Mirrored"]["wa"][1].get<float>() == doctest::Approx(-3.0f));
     }
 
+    TEST_CASE("world axes are serialized as wl in row-major order") {
+        Scene s;
+        auto  n                  = std::make_shared<SceneNode>();
+        n->ID()                  = 46;
+        s.nodeNameToId["Turned"] = 46;
+        s.nodeById[46]           = n.get();
+        Scene::LayerInitialState lis;
+        lis.worldAxes                  = { 1.5f, -2.0f, 3.0f, 0.5f };
+        s.layerInitialStates["Turned"] = lis;
+        s.sceneGraph->AppendChild(n);
+
+        auto j = json::parse(s.SerializeLayerInitialStates());
+        REQUIRE(j["Turned"].contains("wl"));
+        REQUIRE(j["Turned"]["wl"].size() == 4);
+        CHECK(j["Turned"]["wl"][0].get<float>() == doctest::Approx(1.5f));
+        CHECK(j["Turned"]["wl"][1].get<float>() == doctest::Approx(-2.0f));
+        CHECK(j["Turned"]["wl"][2].get<float>() == doctest::Approx(3.0f));
+        CHECK(j["Turned"]["wl"][3].get<float>() == doctest::Approx(0.5f));
+    }
+
     TEST_CASE("text layer with empty text omits the text field") {
         // An empty seed is identical to the proxy's '' default, so don't bloat
         // the JSON with it (matches the halign/valign/font non-empty gating).

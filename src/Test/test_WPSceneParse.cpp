@@ -1349,6 +1349,21 @@ TEST_SUITE("WPSceneParser::Parse (end-to-end)") {
             CHECK(p[0] == doctest::Approx(-254.0f));
         }
 
+        SUBCASE("the world axes are baked in row-major order for a rotated layer") {
+            auto scene = parse(R"JSON(
+    { "id": 115, "name": "turned", "image": "models/_wide.json",
+      "origin": "1000 538 0", "scale": "1 1 1", "angles": "0 0 0.5",
+      "visible": true })JSON");
+            REQUIRE(scene != nullptr);
+            const auto& ax = scene->layerInitialStates.at("turned").worldAxes;
+            // Row-major {m00, m01, m10, m11}: a transposed bake would mirror
+            // the rotation direction, so the off-diagonals must not be swapped.
+            CHECK(ax[0] == doctest::Approx(std::cos(0.5f)));
+            CHECK(ax[1] == doctest::Approx(-std::sin(0.5f)));
+            CHECK(ax[2] == doctest::Approx(std::sin(0.5f)));
+            CHECK(ax[3] == doctest::Approx(std::cos(0.5f)));
+        }
+
         SUBCASE("a left anchor with a small scale shifts by the scaled half width") {
             auto scene = parse(R"JSON(
     { "id": 101, "name": "audio_off", "image": "models/_bar.json",

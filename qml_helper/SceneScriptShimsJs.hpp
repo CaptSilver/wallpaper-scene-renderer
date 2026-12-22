@@ -860,13 +860,14 @@ function _makeLayerProxy(name) {
     _woBaked: init.wo ? Vec3(init.wo[0], init.wo[1], init.wo[2]) : null,
     _wsBaked: init.ws ? Vec3(init.ws[0], init.ws[1], init.ws[2]) : null,
     _waBaked: init.wa ? {x:init.wa[0], y:init.wa[1]} : null,
+    _wlBaked: init.wl ? [init.wl[0], init.wl[1], init.wl[2], init.wl[3]] : null,
     visible: init.v, alpha: 1.0,
     text: (init.text !== undefined ? init.text : ''), pointsize: init.ps || 0,
     name: name, _dirty: {}, _cmds: []
   } : { origin: Vec3(0,0,0), scale: Vec3(1,1,1),
         angles: Vec3(0,0,0), anchor: {x:0, y:0},
         parallaxDepth: {x:0, y:0},
-        _woBaked: null, _wsBaked: null, _waBaked: null,
+        _woBaked: null, _wsBaked: null, _waBaked: null, _wlBaked: null,
         visible: true, alpha: 1.0,
         text: '', pointsize: 0,
         name: name, _dirty: {}, _cmds: [] };
@@ -917,6 +918,15 @@ function _makeLayerProxy(name) {
         return {x: (+m[0])*ax + (+m[4])*ay, y: (+m[1])*ax + (+m[5])*ay};
       }
       return _s._waBaked;
+    }, enumerable: true, configurable: true });
+  // The world linear part's xy block, row-major [m00, m01, m10, m11], from the
+  // live matrix (column-major, so m[4] is the second column's x).  The cursor
+  // hit test inverts it to test in the layer's own frame.
+  Object.defineProperty(_s, 'worldAxes', {
+    get: function() {
+      var m = _liveWorldMatrix();
+      if (m) return [+m[0], +m[4], +m[1], +m[5]];
+      return _s._wlBaked;
     }, enumerable: true, configurable: true });
   // The cursor hit test reads _state.size, so it must stay live here (text
   // layers hit-test against the laid-out box, not the stale saved one).

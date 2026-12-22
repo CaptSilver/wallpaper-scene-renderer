@@ -703,6 +703,11 @@ public:
         // The card anchor pushed through the layer's world linear part, so a
         // mirrored or rotated layer's card lands on the side it is drawn.
         std::array<float, 2> worldAnchor { 0, 0 };
+        // The xy block of the world linear part, row-major {m00, m01, m10, m11}.
+        // Rotation, mirroring and scale all live here, so the cursor hit test can
+        // bring the cursor into the layer's own frame instead of using a
+        // world-aligned box.
+        std::array<float, 4> worldAxes { 1, 0, 0, 1 };
     };
     std::unordered_map<std::string, LayerInitialState> layerInitialStates;
 

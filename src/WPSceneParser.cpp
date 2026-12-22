@@ -5327,6 +5327,9 @@ void registerObjectBindings(ParseContext& context, const nlohmann::json& json,
                     lis.worldAnchor = { (float)(w(0, 0) * lis.anchor[0] + w(0, 1) * lis.anchor[1]),
                                         (float)(w(1, 0) * lis.anchor[0] +
                                                 w(1, 1) * lis.anchor[1]) };
+                    lis.worldAxes   = {
+                        (float)w(0, 0), (float)w(0, 1), (float)w(1, 0), (float)w(1, 1)
+                    };
                 }
                 context.scene->layerInitialStates[key] = lis;
             }

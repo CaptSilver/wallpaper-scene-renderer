@@ -4855,6 +4855,33 @@ TEST_SUITE("Layer Proxy") {
             doctest::Approx(-50.0));
     }
 
+    TEST_CASE("worldAxes follows the live world matrix and falls back to the baked value") {
+        ScriptEnv env;
+        env.engine.evaluate("_layerInitStates['turned'] = { o: [0,0,0], s: [1,1,1],\n"
+                            "  a: [0,0,0], sz: [100,20], wl: [1,2,3,4], v: true };\n");
+        auto at = [&](int i) {
+            return env.engine
+                .evaluate(QString("thisScene.getLayer('turned')._state.worldAxes[%1]").arg(i))
+                .toNumber();
+        };
+        CHECK(at(0) == doctest::Approx(1.0));
+        CHECK(at(1) == doctest::Approx(2.0));
+        CHECK(at(2) == doctest::Approx(3.0));
+        CHECK(at(3) == doctest::Approx(4.0));
+        // Column-major quarter turn: x axis -> +y, y axis -> -x.
+        env.engine.evaluate("var __sceneBridge = { getLayerWorldTransform: function(n) {\n"
+                            "  return [0,1,0,0, -1,0,0,0, 0,0,1,0, 10,20,0,1]; } };\n");
+        CHECK(at(0) == doctest::Approx(0.0));
+        CHECK(at(1) == doctest::Approx(-1.0));
+        CHECK(at(2) == doctest::Approx(1.0));
+        CHECK(at(3) == doctest::Approx(0.0));
+    }
+
+    TEST_CASE("worldAxes is null without a baked value or a bridge answer") {
+        ScriptEnv env;
+        CHECK(env.engine.evaluate("thisScene.getLayer('bg')._state.worldAxes == null").toBool());
+    }
+
     TEST_CASE("worldAnchor and worldOrigin fall back to the baked value while the world "
               "cache is not ready") {
         // The first read after load enables the per-frame cache, so the bridge
@@ -8573,6 +8600,77 @@ TEST_SUITE("Cursor hit-test") {
                                          " size: {x:100,y:100}, anchor: {x:50,y:0} } })");
         CHECK(hitTestLayerProxy(proxy, 540.0f, 0.0f));
         CHECK_FALSE(hitTestLayerProxy(proxy, 460.0f, 0.0f));
+    }
+
+    TEST_CASE("a quarter-turned layer hits along its rotated long axis") {
+        QJSEngine engine;
+        // 100x20 card turned 90 degrees: it covers 20 wide by 100 tall in the scene.
+        // worldAxes is the row-major world linear part: x axis -> +y, y axis -> -x.
+        QJSValue proxy = engine.evaluate("({ _state: { origin: {x:0,y:0,z:0}, scale: {x:1,y:1,z:1},"
+                                         " worldOrigin: {x:500,y:300,z:0},"
+                                         " worldScale: {x:1,y:1,z:1},"
+                                         " worldAxes: [0,-1,1,0], size: {x:100,y:20} } })");
+        CHECK(hitTestLayerProxy(proxy, 500.0f, 340.0f));
+        CHECK(hitTestLayerProxy(proxy, 500.0f, 260.0f));
+        CHECK_FALSE(hitTestLayerProxy(proxy, 540.0f, 300.0f));
+        CHECK_FALSE(hitTestLayerProxy(proxy, 500.0f, 360.0f));
+        CHECK(hitTestLayerProxy(proxy, 505.0f, 300.0f));
+        CHECK_FALSE(hitTestLayerProxy(proxy, 515.0f, 300.0f));
+    }
+
+    TEST_CASE("a layer turned 45 degrees misses the corner of its bounding box") {
+        QJSEngine engine;
+        // Unit-scale rotation by 45 degrees, 100x20 card.
+        QJSValue proxy =
+            engine.evaluate("({ _state: { origin: {x:0,y:0,z:0}, scale: {x:1,y:1,z:1},"
+                            " worldOrigin: {x:0,y:0,z:0}, worldScale: {x:1,y:1,z:1},"
+                            " worldAxes: [0.70710678,-0.70710678,0.70710678,0.70710678],"
+                            " size: {x:100,y:20} } })");
+        CHECK(hitTestLayerProxy(proxy, 30.0f, 30.0f));
+        CHECK_FALSE(hitTestLayerProxy(proxy, 30.0f, -30.0f));
+        CHECK_FALSE(hitTestLayerProxy(proxy, 49.0f, 5.0f));
+        // Past the end of the rotated long axis: a flipped inverse would read it as the centre.
+        CHECK_FALSE(hitTestLayerProxy(proxy, 45.0f, 45.0f));
+        CHECK(hitTestLayerProxy(proxy, -30.0f, -30.0f));
+    }
+
+    TEST_CASE("world axes are ignored when the layer has no world origin") {
+        QJSEngine engine;
+        QJSValue proxy = engine.evaluate("({ _state: { origin: {x:0,y:0,z:0}, scale: {x:1,y:1,z:1},"
+                                         " worldAxes: [0,-1,1,0], size: {x:100,y:20} } })");
+        CHECK(hitTestLayerProxy(proxy, 40.0f, 0.0f));
+        CHECK_FALSE(hitTestLayerProxy(proxy, 0.0f, 40.0f));
+    }
+
+    TEST_CASE("world axes carry the scale, so identity axes match the plain box") {
+        QJSEngine engine;
+        QJSValue proxy = engine.evaluate("({ _state: { origin: {x:0,y:0,z:0}, scale: {x:1,y:1,z:1},"
+                                         " worldOrigin: {x:0,y:0,z:0}, worldScale: {x:2,y:1,z:1},"
+                                         " worldAxes: [2,0,0,1], size: {x:100,y:20} } })");
+        CHECK(hitTestLayerProxy(proxy, 99.0f, 9.0f));
+        CHECK_FALSE(hitTestLayerProxy(proxy, 101.0f, 0.0f));
+        CHECK_FALSE(hitTestLayerProxy(proxy, 0.0f, 11.0f));
+        // Exactly on the local-frame edge (lx == 50, ly == 10) is a miss, like the plain box.
+        CHECK_FALSE(hitTestLayerProxy(proxy, 100.0f, 0.0f));
+        CHECK_FALSE(hitTestLayerProxy(proxy, 0.0f, 10.0f));
+    }
+
+    TEST_CASE("world axes whose determinant overflows fall back to the plain box") {
+        QJSEngine engine;
+        QJSValue proxy = engine.evaluate("({ _state: { origin: {x:0,y:0,z:0}, scale: {x:1,y:1,z:1},"
+                                         " worldOrigin: {x:0,y:0,z:0}, worldScale: {x:1,y:1,z:1},"
+                                         " worldAxes: [1e30,0,0,1e30], size: {x:100,y:20} } })");
+        CHECK(hitTestLayerProxy(proxy, 40.0f, 5.0f));
+        CHECK_FALSE(hitTestLayerProxy(proxy, 500.0f, 0.0f));
+    }
+
+    TEST_CASE("singular world axes fall back to the plain box") {
+        QJSEngine engine;
+        QJSValue proxy = engine.evaluate("({ _state: { origin: {x:0,y:0,z:0}, scale: {x:1,y:1,z:1},"
+                                         " worldOrigin: {x:0,y:0,z:0}, worldScale: {x:1,y:1,z:1},"
+                                         " worldAxes: [0,0,0,0], size: {x:100,y:20} } })");
+        CHECK(hitTestLayerProxy(proxy, 40.0f, 5.0f));
+        CHECK_FALSE(hitTestLayerProxy(proxy, 60.0f, 0.0f));
     }
 
     TEST_CASE("miss outside AABB") {

@@ -31,9 +31,10 @@ struct CursorParallax {
     float orthoH { 1080.0f };
 };
 
-// AABB hit-test against a layer proxy built by _makeLayerProxy (SceneBackend
+// Hit-test against a layer proxy built by _makeLayerProxy (SceneBackend
 // embeds its state under `_state` with origin/scale/size subobjects).
-// Centered on origin, width/height scaled by |scale|.  Returns false when
+// Centered on origin, width/height scaled by |scale|, or tested in the layer's
+// own frame when the proxy carries `worldAxes`.  Returns false when
 // size is zero or the proxy lacks the expected shape — text layers that
 // don't route through WPImageObject used to fall into that case;
 // WPSceneParser now feeds text dimensions through nameToObjState so the
@@ -114,6 +115,26 @@ inline bool hitTestLayerProxy(const QJSValue& thisLayerProxy, float sceneX, floa
     } else if (anchor.isObject()) {
         ox += (float)anchor.property("x").toNumber() * sx;
         oy += (float)anchor.property("y").toNumber() * sy;
+    }
+
+    // A rotated or sheared layer is a box in its own frame, not in the scene's.
+    // The world linear part carries scale too, so the delta from the card centre
+    // goes through its inverse and meets the local-size box.
+    QJSValue axes = state.property("worldAxes");
+    if (usedWorld && axes.isArray()) {
+        float a   = (float)axes.property(0).toNumber();
+        float b   = (float)axes.property(1).toNumber();
+        float c   = (float)axes.property(2).toNumber();
+        float d   = (float)axes.property(3).toNumber();
+        float det = a * d - b * c;
+        // A flattened layer has no inverse; the aligned box below still answers.
+        if (std::isfinite(det) && std::abs(det) > 1e-9f) {
+            float dx = sceneX - ox;
+            float dy = sceneY - oy;
+            float lx = (d * dx - b * dy) / det;
+            float ly = (-c * dx + a * dy) / det;
+            return std::abs(lx) < sw / 2.0f && std::abs(ly) < sh / 2.0f;
+        }
     }
 
     float halfW = sw * std::abs(sx) / 2.0f;
