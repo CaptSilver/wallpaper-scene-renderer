@@ -3813,7 +3813,15 @@ void ParseModelObj(ParseContext& context, wpscene::WPModelObject& model_obj) {
             continue;
         }
         wpscene::WPMaterial wpmat;
-        wpmat.FromJson(jMat);
+        // FromJson fails for a missing/empty "passes" or a missing shader; the
+        // passes[0] lookups below rely on it succeeding, so drop just this submesh.
+        if (! wpmat.FromJson(jMat)) {
+            LOG_ERROR("model id=%d submesh %zu material '%s' has no usable pass",
+                      model_obj.id,
+                      si,
+                      sub.mat_json_file.c_str());
+            continue;
+        }
 
         // 3D models default to depth enabled, but respect explicit overrides
         // from the material JSON (e.g. skybox sets depthtest/depthwrite to "disabled").

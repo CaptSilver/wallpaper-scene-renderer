@@ -6550,6 +6550,40 @@ void main() {
         CHECK_FALSE(parent->GetChildren().front()->IsVisible());
     }
 
+    // A submesh whose material file parses as JSON but has no usable pass must
+    // be dropped on its own; it used to throw out of Parse and abort the load.
+    TEST_CASE("E2E: ParseModelObj drops a submesh whose material has no usable pass") {
+        ensureGlslangInit();
+        const char* kMaterials[] = { "{}", R"({"passes":[]})", "[]", R"({"passes":[{}]})" };
+        for (const char* mat : kMaterials) {
+            CAPTURE(mat);
+            auto                   vfs        = makeAssetsVfsWith({
+                { "/materials/_tri_bad.json", mat },
+                { "/models/_tri_bad.mdl", makeTriangleModelMdl("materials/_tri_bad.json") },
+            });
+            const char*            kSceneJson = R"JSON(
+{
+  "general": { "clearcolor": "0 0 0",
+               "orthogonalprojection": { "width": 1280, "height": 720 } },
+  "objects": [
+    { "id": 960, "name": "bad_material_model", "model": "models/_tri_bad.mdl",
+      "origin": "0 0 0", "scale": "1 1 1", "angles": "0 0 0", "visible": true }
+  ]
+}
+)JSON";
+            audio::SoundManager    sm;
+            WPUserProperties       props {};
+            WPSceneParser          parser;
+            std::shared_ptr<Scene> scene;
+            CHECK_NOTHROW(
+                scene = parser.Parse("scene_bad_model_material", kSceneJson, *vfs, sm, props));
+            REQUIRE(scene != nullptr);
+            auto cit = scene->nodeById.find(960);
+            REQUIRE(cit != scene->nodeById.end());
+            CHECK(cit->second->GetChildren().empty());
+        }
+    }
+
     // ParseTextObj's placeholder-path ApplyHidePattern call: an empty font
     // takes the createPlaceholderNode() branch before rasterization is ever
     // attempted, so this is a genuinely different call site from the
