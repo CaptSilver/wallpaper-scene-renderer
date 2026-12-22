@@ -221,18 +221,33 @@ uint GlExtra::genExTexture(ExHandle& handle) {
     QSurface*       prev_surface = nullptr;
 
     // Switch to shared 4.2 context if available
+    auto restore_context = [&] {
+        if (prev_ctx && prev_surface) prev_ctx->makeCurrent(prev_surface);
+    };
     if (m_use_shared_ctx && m_shared_ctx) {
         prev_ctx     = QOpenGLContext::currentContext();
         prev_surface = prev_ctx ? prev_ctx->surface() : nullptr;
-        m_shared_ctx->makeCurrent(m_surface);
+        if (! m_shared_ctx->makeCurrent(m_surface)) {
+            LOG_ERROR("gl: cannot make the shared context current for an external texture");
+            wallpaper::CloseHeldFd(handle.fd);
+            // A failed makeCurrent can leave this thread with no current context.
+            restore_context();
+            return 0;
+        }
     }
 
+    // Only this import's error counts, not one left from earlier calls.
+    while (glGetError() != GL_NO_ERROR) {
+    }
     uint memobject, tex;
     glCreateMemoryObjectsEXT(1, &memobject);
     glImportMemoryFdEXT(memobject, handle.size, GL_HANDLE_TYPE_OPAQUE_FD_EXT, handle.fd);
-    // NVIDIA generates spurious GL_INVALID_ENUM here on both GL 3.2 and 4.x contexts.
-    // Subsequent checks after glTexParameteri/glTexStorageMem2DEXT catch real errors.
-    glGetError();
+    // NVIDIA generates a spurious GL_INVALID_ENUM here on both GL 3.2 and 4.x contexts, so
+    // the error only decides who owns the fd, not whether the import worked.
+    const GLenum import_err = glGetError();
+    if (wallpaper::ImportLeavesFdWithCaller(import_err)) wallpaper::CloseHeldFd(handle.fd);
+    // Otherwise GL took the fd, even if the driver then rejected the memory.
+    handle.fd = -1;
 
     glGenTextures(1, &tex);
     glBindTexture(GL_TEXTURE_2D, tex);
@@ -248,17 +263,21 @@ uint GlExtra::genExTexture(ExHandle& handle) {
 
     GLenum gl_fmt = handle.gl_format ? handle.gl_format : GL_RGBA8;
     glTexStorageMem2DEXT(GL_TEXTURE_2D, 1, gl_fmt, handle.width, handle.height, memobject, 0);
-    CHECK_GL_ERROR_IF_DEBUG()
-
+    const GLenum storage_err = glGetError();
     glBindTexture(GL_TEXTURE_2D, 0);
-    handle.fd = -1;
+
+    if (storage_err != GL_NO_ERROR || ! glIsTexture(tex)) {
+        LOG_ERROR("gl: importing the external texture failed (import: %s, storage: %s)",
+                  GLErrorToStr(import_err),
+                  GLErrorToStr(storage_err));
+        glDeleteTextures(1, &tex);
+        glDeleteMemoryObjectsEXT(1, &memobject);
+        restore_context();
+        return 0;
+    }
     pImpl->tex_memory[tex] = memobject;
 
-    // Switch back to Plasma context
-    if (prev_ctx && prev_surface) {
-        prev_ctx->makeCurrent(prev_surface);
-    }
-
+    restore_context();
     return tex;
 }
 

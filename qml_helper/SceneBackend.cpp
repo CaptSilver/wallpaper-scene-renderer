@@ -317,7 +317,7 @@ public slots:
         // the renderer, and with it the swapchain, on the render thread, and
         // waits for the callback to return before destroying the old one.
         // Signals are emitted after it, so a slot cannot re-enter the lock.
-        bool gotFrame = false;
+        bool shownRealFrame = false;
         m_scene->withExSwapchain([&](wallpaper::ExSwapchain& swapchain) {
             // The image leaving the screen goes back to the renderer, which waits on
             // its release before drawing into it again.
@@ -327,8 +327,7 @@ public slots:
                         m_glex.signalSemaphore(release, glTextureOf(*outgoing));
                 });
             if (exh == nullptr) return;
-            gotFrame = true;
-            int id   = exh->id();
+            int id = exh->id();
             // The mapped texture of a rebuilt swapchain's id is the old image,
             // which nothing renders into any more.
             QSGTexture* replaced = nullptr;
@@ -343,11 +342,20 @@ public slots:
                         exh->width,
                         exh->height,
                         exh->fd);
-                ExTex ex_tex;
+                ExTex ex_tex { 0, nullptr };
                 uint  gltex = m_glex.genExTexture(*exh);
-
-                ex_tex.gltex = gltex;
-                ex_tex.qsg   = createTextureFromGl(gltex, QSize(exh->width, exh->height), m_window);
+                if (gltex == 0) {
+                    // The fd is consumed by the first attempt and is not exported again, so
+                    // a retry could only fail on fd -1.  Cache the failure: this image keeps
+                    // showing the placeholder (and its render-done is still waited on, as
+                    // with any image), and a rebuilt swapchain replaces the entry.
+                    qCWarning(wekdeScene,
+                              "external texture import failed, keeping the placeholder");
+                } else {
+                    ex_tex.gltex = gltex;
+                    ex_tex.qsg =
+                        createTextureFromGl(gltex, QSize(exh->width, exh->height), m_window);
+                }
                 texs_map[id] = ex_tex;
             }
             auto& newtex = texs_map.at(id);
@@ -360,17 +368,16 @@ public slots:
                     _Q_INFO("interop: sampling waits on the renderer's render-done semaphore");
                 }
             }
-            if (newtex.qsg != nullptr)
-                m_texture = newtex.qsg;
-            else
-                m_texture = m_init_texture;
+            // A failed import shows the placeholder and is not the first real frame.
+            shownRealFrame = newtex.qsg != nullptr;
+            m_texture      = shownRealFrame ? newtex.qsg : m_init_texture;
 
             setTexture(m_texture);
             // Only once the node points at the new texture.
             delete replaced;
             markDirty(DirtyMaterial);
         });
-        if (! gotFrame) return;
+        if (! shownRealFrame) return;
 
         Q_EMIT textureInUse();
 

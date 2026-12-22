@@ -99,6 +99,18 @@ struct ExportingVulkan {
     PFN_vkGetSemaphoreFdKHR   getSemaphoreFd { nullptr };
     std::vector<VkSemaphore>  semaphores;
 
+    VkPhysicalDevice                        phys { VK_NULL_HANDLE };
+    PFN_vkCreateImage                       createImage { nullptr };
+    PFN_vkDestroyImage                      destroyImage { nullptr };
+    PFN_vkGetImageMemoryRequirements        imageReqs { nullptr };
+    PFN_vkAllocateMemory                    allocateMemory { nullptr };
+    PFN_vkFreeMemory                        freeMemory { nullptr };
+    PFN_vkBindImageMemory                   bindImageMemory { nullptr };
+    PFN_vkGetMemoryFdKHR                    getMemoryFd { nullptr };
+    PFN_vkGetPhysicalDeviceMemoryProperties memProps { nullptr };
+    std::vector<VkImage>                    images;
+    std::vector<VkDeviceMemory>             memories;
+
     template<typename F>
     F inst_fn(const char* name) {
         return reinterpret_cast<F>(gipa(inst, name));
@@ -144,11 +156,12 @@ struct ExportingVulkan {
                                           .queueFamilyIndex = 0,
                                           .queueCount       = 1,
                                           .pQueuePriorities = &prio };
-            const char*             exts[] = { VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME };
+            const char*             exts[] = { VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME,
+                                               VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME };
             VkDeviceCreateInfo      dci { .sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO,
                                           .queueCreateInfoCount    = 1,
                                           .pQueueCreateInfos       = &qci,
-                                          .enabledExtensionCount   = 1,
+                                          .enabledExtensionCount   = 2,
                                           .ppEnabledExtensionNames = exts };
             if (createDevice(gpu, &dci, nullptr, &dev) != VK_SUCCESS) return false;
             createSemaphore =
@@ -157,7 +170,21 @@ struct ExportingVulkan {
                 reinterpret_cast<PFN_vkDestroySemaphore>(gdpa(dev, "vkDestroySemaphore"));
             getSemaphoreFd =
                 reinterpret_cast<PFN_vkGetSemaphoreFdKHR>(gdpa(dev, "vkGetSemaphoreFdKHR"));
-            return createSemaphore && destroySemaphore && getSemaphoreFd;
+            phys         = gpu;
+            createImage  = reinterpret_cast<PFN_vkCreateImage>(gdpa(dev, "vkCreateImage"));
+            destroyImage = reinterpret_cast<PFN_vkDestroyImage>(gdpa(dev, "vkDestroyImage"));
+            imageReqs    = reinterpret_cast<PFN_vkGetImageMemoryRequirements>(
+                gdpa(dev, "vkGetImageMemoryRequirements"));
+            allocateMemory = reinterpret_cast<PFN_vkAllocateMemory>(gdpa(dev, "vkAllocateMemory"));
+            freeMemory     = reinterpret_cast<PFN_vkFreeMemory>(gdpa(dev, "vkFreeMemory"));
+            bindImageMemory =
+                reinterpret_cast<PFN_vkBindImageMemory>(gdpa(dev, "vkBindImageMemory"));
+            getMemoryFd = reinterpret_cast<PFN_vkGetMemoryFdKHR>(gdpa(dev, "vkGetMemoryFdKHR"));
+            memProps    = inst_fn<PFN_vkGetPhysicalDeviceMemoryProperties>(
+                "vkGetPhysicalDeviceMemoryProperties");
+            return createSemaphore && destroySemaphore && getSemaphoreFd && createImage &&
+                   destroyImage && imageReqs && allocateMemory && freeMemory && bindImageMemory &&
+                   getMemoryFd && memProps;
         }
         return false; // no Vulkan device behind this GL context
     }
@@ -181,8 +208,75 @@ struct ExportingVulkan {
         return fd;
     }
 
+    // A device-local RGBA8 image whose memory is exported as an opaque fd, the
+    // way CreateExSwapchain hands an image over.  `handle.size` is the allocation.
+    wallpaper::ExHandle exportImage(int32_t width, int32_t height) {
+        VkExternalMemoryImageCreateInfo ext {
+            .sType       = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
+            .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT,
+        };
+        VkImageCreateInfo ici {
+            .sType         = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+            .pNext         = &ext,
+            .imageType     = VK_IMAGE_TYPE_2D,
+            .format        = VK_FORMAT_R8G8B8A8_UNORM,
+            .extent        = { static_cast<uint32_t>(width), static_cast<uint32_t>(height), 1 },
+            .mipLevels     = 1,
+            .arrayLayers   = 1,
+            .samples       = VK_SAMPLE_COUNT_1_BIT,
+            .tiling        = VK_IMAGE_TILING_OPTIMAL,
+            .usage         = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+            .sharingMode   = VK_SHARING_MODE_EXCLUSIVE,
+            .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
+        };
+        VkImage image { VK_NULL_HANDLE };
+        REQUIRE(createImage(dev, &ici, nullptr, &image) == VK_SUCCESS);
+        images.push_back(image);
+        VkMemoryRequirements reqs;
+        imageReqs(dev, image, &reqs);
+        VkPhysicalDeviceMemoryProperties mp;
+        memProps(phys, &mp);
+        uint32_t type = UINT32_MAX;
+        for (uint32_t i = 0; i < mp.memoryTypeCount; ++i) {
+            if ((reqs.memoryTypeBits & (1u << i)) &&
+                (mp.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT)) {
+                type = i;
+                break;
+            }
+        }
+        REQUIRE(type != UINT32_MAX);
+        VkMemoryDedicatedAllocateInfo dedicated {
+            .sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
+            .image = image,
+        };
+        VkExportMemoryAllocateInfo exp {
+            .sType       = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
+            .pNext       = &dedicated,
+            .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT,
+        };
+        VkMemoryAllocateInfo mai { .sType           = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+                                   .pNext           = &exp,
+                                   .allocationSize  = reqs.size,
+                                   .memoryTypeIndex = type };
+        VkDeviceMemory       mem { VK_NULL_HANDLE };
+        REQUIRE(allocateMemory(dev, &mai, nullptr, &mem) == VK_SUCCESS);
+        memories.push_back(mem);
+        REQUIRE(bindImageMemory(dev, image, mem, 0) == VK_SUCCESS);
+        VkMemoryGetFdInfoKHR gfi { .sType      = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR,
+                                   .memory     = mem,
+                                   .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT };
+        wallpaper::ExHandle  h;
+        REQUIRE(getMemoryFd(dev, &gfi, &h.fd) == VK_SUCCESS);
+        h.width  = width;
+        h.height = height;
+        h.size   = static_cast<std::size_t>(reqs.size);
+        return h;
+    }
+
     ~ExportingVulkan() {
         if (dev != VK_NULL_HANDLE) {
+            for (VkImage i : images) destroyImage(dev, i, nullptr);
+            for (VkDeviceMemory m : memories) freeMemory(dev, m, nullptr);
             for (VkSemaphore s : semaphores) destroySemaphore(dev, s, nullptr);
             inst_fn<PFN_vkDestroyDevice>("vkDestroyDevice")(dev, nullptr);
         }
@@ -247,5 +341,74 @@ TEST_SUITE("GlExtra semaphore import (real GPU, WEK_GPU_TESTS=1)") {
         CHECK(sem != 0);
         CHECK(fd == -1);
         gpu.glex.deleteSemaphore(sem);
+    }
+
+    // The cases below import an image the way CreateExSwapchain exports it.
+    TEST_CASE("an exported image imports as a texture, and GL takes its fd") {
+        if (! gpuTestsEnabled()) return;
+        GpuInterop gpu;
+        REQUIRE_MESSAGE(gpu.ready, "no GPU with GL_EXT_semaphore_fd and a matching Vulkan device");
+        wallpaper::ExHandle h   = gpu.vk.exportImage(64, 64);
+        const uint          tex = gpu.glex.genExTexture(h);
+        CHECK(tex != 0);
+        CHECK(glIsTexture(tex) == GL_TRUE);
+        CHECK(h.fd == -1);
+        if (tex != 0) gpu.glex.deleteTexture(tex);
+    }
+
+    // Drivers differ on who owns the fd after a rejected import (see the
+    // semaphore case above), but the texture must never come back without
+    // storage and the fd must not stay open.
+    TEST_CASE("an fd that is not image memory yields no texture and no leaked fd") {
+        if (! gpuTestsEnabled()) return;
+        GpuInterop gpu;
+        REQUIRE_MESSAGE(gpu.ready, "no GPU with GL_EXT_semaphore_fd and a matching Vulkan device");
+        wallpaper::ExHandle h;
+        h.fd            = makePipeFd();
+        h.width         = 64;
+        h.height        = 64;
+        h.size          = 64 * 64 * 4;
+        const int  copy = h.fd;
+        const uint tex  = gpu.glex.genExTexture(h);
+        CHECK(tex == 0);
+        CHECK(h.fd == -1);
+        CHECK_FALSE(isOpen(copy));
+        if (tex != 0) gpu.glex.deleteTexture(tex);
+    }
+
+    TEST_CASE("an exported image with a garbage size never leaks its fd or returns a storage-less "
+              "texture") {
+        if (! gpuTestsEnabled()) return;
+        GpuInterop gpu;
+        REQUIRE_MESSAGE(gpu.ready, "no GPU with GL_EXT_semaphore_fd and a matching Vulkan device");
+        wallpaper::ExHandle h    = gpu.vk.exportImage(64, 64);
+        const int           copy = h.fd;
+        h.size                   = std::size_t(1) << 60;
+        const uint tex           = gpu.glex.genExTexture(h);
+        // radv ignores the size and imports anyway; a driver that checks it
+        // must not hand back a texture without storage.
+        if (tex != 0) CHECK(glIsTexture(tex) == GL_TRUE);
+        CHECK(h.fd == -1);
+        CHECK_FALSE(isOpen(copy));
+        if (tex != 0) gpu.glex.deleteTexture(tex);
+    }
+
+    TEST_CASE("a GL error left by earlier calls neither fails a good import nor closes its fd") {
+        if (! gpuTestsEnabled()) return;
+        GpuInterop gpu;
+        REQUIRE_MESSAGE(gpu.ready, "no GPU with GL_EXT_semaphore_fd and a matching Vulkan device");
+        wallpaper::ExHandle h = gpu.vk.exportImage(64, 64);
+        // GL keeps one error flag, so only the first error sticks: leave the
+        // one that would read as "the import failed and the fd is yours".
+        while (glGetError() != GL_NO_ERROR) {
+        }
+        glDeleteTextures(-1, nullptr); // GL_INVALID_VALUE
+        REQUIRE(glGetError() == GL_INVALID_VALUE);
+        glDeleteTextures(-1, nullptr); // left pending again
+        const uint tex = gpu.glex.genExTexture(h);
+        CHECK(tex != 0);
+        CHECK(glIsTexture(tex) == GL_TRUE);
+        CHECK(h.fd == -1);
+        if (tex != 0) gpu.glex.deleteTexture(tex);
     }
 }

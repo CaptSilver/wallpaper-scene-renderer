@@ -123,4 +123,18 @@ TEST_SUITE("ExFd") {
         h.fd = 3; // the image fd doesn't decide the semaphores
         CHECK_FALSE(ReplacesImportedSemaphores(true, h));
     }
+
+    TEST_CASE("a rejected import leaves the fd with the caller only for validation errors") {
+        CHECK(wallpaper::ImportLeavesFdWithCaller(0x0501)); // GL_INVALID_VALUE
+        CHECK(wallpaper::ImportLeavesFdWithCaller(0x0502)); // GL_INVALID_OPERATION
+    }
+
+    TEST_CASE("other import outcomes have already consumed the fd or never touched it") {
+        CHECK_FALSE(wallpaper::ImportLeavesFdWithCaller(0)); // GL_NO_ERROR
+        CHECK_FALSE(
+            wallpaper::ImportLeavesFdWithCaller(0x0500)); // GL_INVALID_ENUM, spurious on NVIDIA
+        CHECK_FALSE(wallpaper::ImportLeavesFdWithCaller(0x0505)); // GL_OUT_OF_MEMORY
+        CHECK_FALSE(
+            wallpaper::ImportLeavesFdWithCaller(0x0506)); // GL_INVALID_FRAMEBUFFER_OPERATION
+    }
 }
