@@ -2,7 +2,9 @@
 
 #include "../../standalone_view/arg.hpp"
 #include "../../standalone_view/screenshot_clock.hpp"
+#include "../../standalone_view/screenshot_poller.hpp"
 
+#include <atomic>
 #include <chrono>
 #include <limits>
 #include <memory>
@@ -219,5 +221,104 @@ TEST_SUITE("standalone_view::screenshot_clock") {
         CHECK(IntervalShotSuffix(0) == "_000000");
         CHECK(IntervalShotSuffix(2500) == "_002500");
         CHECK(IntervalShotSuffix(123456) == "_123456");
+    }
+}
+
+TEST_SUITE("standalone_view::screenshot_poller") {
+    using std::chrono::milliseconds;
+
+    TEST_CASE("a stopped token makes WaitFor return at once") {
+        StopToken token;
+        token.Stop();
+        auto t0 = std::chrono::steady_clock::now();
+        CHECK(token.WaitFor(milliseconds(5000)));
+        CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(2));
+    }
+
+    TEST_CASE("WaitFor times out when the token is never stopped") {
+        StopToken token;
+        CHECK_FALSE(token.WaitFor(milliseconds(20)));
+    }
+
+    TEST_CASE("a stopped token makes WaitUntil return at once") {
+        StopToken token;
+        token.Stop();
+        auto t0 = std::chrono::steady_clock::now();
+        CHECK(token.WaitUntil(t0 + std::chrono::seconds(5)));
+        CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(2));
+    }
+
+    TEST_CASE("WaitUntil times out after the deadline when the token is never stopped") {
+        StopToken token;
+        auto      deadline = std::chrono::steady_clock::now() + milliseconds(20);
+        CHECK_FALSE(token.WaitUntil(deadline));
+        CHECK(std::chrono::steady_clock::now() >= deadline);
+    }
+
+    TEST_CASE("PollUntil with a never-true predicate wakes promptly on Stop") {
+        StopToken         token;
+        std::atomic<bool> result { true };
+        auto              t0 = std::chrono::steady_clock::now();
+        std::thread       poller([&] {
+            result = PollUntil(
+                [] {
+                    return false;
+                },
+                3000,
+                milliseconds(10),
+                token);
+        });
+        std::this_thread::sleep_for(milliseconds(50));
+        token.Stop();
+        poller.join();
+        CHECK_FALSE(result.load());
+        // The uncancelled cap is 30 s.
+        CHECK(std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5));
+    }
+
+    TEST_CASE("PollUntil does not call the predicate once stopped") {
+        StopToken token;
+        token.Stop();
+        int calls = 0;
+        CHECK_FALSE(PollUntil(
+            [&] {
+                ++calls;
+                return true;
+            },
+            10,
+            milliseconds(1),
+            token));
+        CHECK(calls == 0);
+    }
+
+    TEST_CASE("PollUntil returns true when the predicate is satisfied") {
+        StopToken token;
+        int       calls = 0;
+        CHECK(PollUntil(
+            [&] {
+                return ++calls == 3;
+            },
+            10,
+            milliseconds(1),
+            token));
+        CHECK(calls == 3);
+        CHECK_FALSE(token.stopped());
+    }
+
+    TEST_CASE("PollUntil gives up after max_polls, waiting the interval between polls") {
+        StopToken token;
+        int       calls = 0;
+        auto      t0    = std::chrono::steady_clock::now();
+        CHECK_FALSE(PollUntil(
+            [&] {
+                ++calls;
+                return false;
+            },
+            4,
+            milliseconds(20),
+            token));
+        CHECK(calls == 4);
+        // Four waits of 20 ms; the bound only goes one way, so a slow box cannot flake it.
+        CHECK(std::chrono::steady_clock::now() - t0 >= milliseconds(60));
     }
 }

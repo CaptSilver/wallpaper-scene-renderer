@@ -10,6 +10,7 @@
 #include <atomic>
 #include "arg.hpp"
 #include "screenshot_clock.hpp"
+#include "screenshot_poller.hpp"
 #include "Timer/FramePacing.hpp"
 #include "Vulkan/SwapchainPolicy.hpp"
 #include "SceneWallpaper.hpp"
@@ -20,11 +21,11 @@
 
 using namespace std;
 
-atomic<bool> renderCall(false);
-GLFWwindow*  g_window = nullptr;
+atomic<bool>        renderCall(false);
+atomic<GLFWwindow*> g_window { nullptr };
 
 void sigint_handler(int) {
-    if (g_window) glfwSetWindowShouldClose(g_window, GLFW_TRUE);
+    if (GLFWwindow* win = g_window.load()) glfwSetWindowShouldClose(win, GLFW_TRUE);
 }
 
 struct UserData {
@@ -138,6 +139,9 @@ int main(int argc, char** argv) {
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
     GLFWwindow* window = glfwCreateWindow(w_width, w_height, "WP", nullptr, nullptr);
     g_window           = window;
+    // Joined by main before the wallpaper and window are destroyed.
+    auto        stop_token = std::make_shared<StopToken>();
+    std::thread screenshot_thread;
     std::signal(SIGINT, sigint_handler);
     std::signal(SIGTERM, sigint_handler);
 
@@ -276,42 +280,50 @@ int main(int argc, char** argv) {
             base = base.substr(0, base.size() - 4);
         }
 
-        std::thread([psw, first_frame, base, ext, interval_s, max_time_s]() {
-            // A slow load or an authored fade-in would otherwise be captured
-            // as black, so the clock starts at the first rendered frame.
-            if (! first_frame->WaitFor(kIntervalFirstFrameDeadlineS)) {
-                std::cerr << "no first frame within " << kIntervalFirstFrameDeadlineS
-                          << "s; giving up on interval screenshots" << std::endl;
-                if (g_window) glfwSetWindowShouldClose(g_window, GLFW_TRUE);
-                glfwPostEmptyEvent();
-                return;
-            }
-            std::cout << "interval screenshot clock started at first frame" << std::endl;
-            auto start   = std::chrono::steady_clock::now();
-            auto next_at = start;
-            while (true) {
-                double      elapsed_ms = std::chrono::duration<double, std::milli>(
-                                             std::chrono::steady_clock::now() - start)
-                                             .count();
-                std::string path       = base + IntervalShotSuffix((int64_t)elapsed_ms) + ext;
-                std::cout << "interval screenshot @ " << (elapsed_ms / 1000.0) << "s -> " << path
-                          << std::endl;
-                psw->requestScreenshot(path);
-                // Wait for the backend to write it out before scheduling the
-                // next one, so two requests never collide.
-                for (int i = 0; i < 500 && ! psw->screenshotDone(); i++) {
-                    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        screenshot_thread =
+            std::thread([psw, first_frame, stop_token, base, ext, interval_s, max_time_s]() {
+                // A slow load or an authored fade-in would otherwise be captured
+                // as black, so the clock starts at the first rendered frame.
+                if (! first_frame->WaitFor(kIntervalFirstFrameDeadlineS)) {
+                    if (stop_token->stopped()) return;
+                    std::cerr << "no first frame within " << kIntervalFirstFrameDeadlineS
+                              << "s; giving up on interval screenshots" << std::endl;
+                    if (GLFWwindow* win = g_window.load()) glfwSetWindowShouldClose(win, GLFW_TRUE);
+                    glfwPostEmptyEvent();
+                    return;
                 }
-                if (IntervalWindowDone((int64_t)elapsed_ms, max_time_s)) break;
-                next_at += std::chrono::milliseconds((int64_t)(interval_s * 1000.0));
-                std::this_thread::sleep_until(next_at);
-            }
-            if (g_window) glfwSetWindowShouldClose(g_window, GLFW_TRUE);
-            glfwPostEmptyEvent();
-        }).detach();
+                if (stop_token->stopped()) return;
+                std::cout << "interval screenshot clock started at first frame" << std::endl;
+                auto start   = std::chrono::steady_clock::now();
+                auto next_at = start;
+                while (true) {
+                    double      elapsed_ms = std::chrono::duration<double, std::milli>(
+                                                 std::chrono::steady_clock::now() - start)
+                                                 .count();
+                    std::string path       = base + IntervalShotSuffix((int64_t)elapsed_ms) + ext;
+                    std::cout << "interval screenshot @ " << (elapsed_ms / 1000.0) << "s -> "
+                              << path << std::endl;
+                    psw->requestScreenshot(path);
+                    // Wait for the backend to write it out before scheduling the
+                    // next one, so two requests never collide.
+                    PollUntil(
+                        [psw] {
+                            return psw->screenshotDone();
+                        },
+                        500,
+                        std::chrono::milliseconds(10),
+                        *stop_token);
+                    if (stop_token->stopped()) return;
+                    if (IntervalWindowDone((int64_t)elapsed_ms, max_time_s)) break;
+                    next_at += std::chrono::milliseconds((int64_t)(interval_s * 1000.0));
+                    if (stop_token->WaitUntil(next_at)) return;
+                }
+                if (GLFWwindow* win = g_window.load()) glfwSetWindowShouldClose(win, GLFW_TRUE);
+                glfwPostEmptyEvent();
+            });
     } else if (! screenshot_path.empty()) {
-        int32_t at_frame = program.get<int32_t>(OPT_SCREENSHOT_AT_FRAME);
-        std::thread([psw, screenshot_path, &program, at_frame]() {
+        int32_t at_frame  = program.get<int32_t>(OPT_SCREENSHOT_AT_FRAME);
+        screenshot_thread = std::thread([psw, stop_token, screenshot_path, &program, at_frame]() {
             if (at_frame > 0) {
                 // Frame-exact capture: the render thread fires the readback when
                 // its monotonic frame counter reaches `at_frame`.  Deterministic
@@ -329,25 +341,37 @@ int main(int argc, char** argv) {
                 int32_t fps = program.get<int32_t>(OPT_FPS);
                 if (fps < 5) fps = 60;
                 double wait_seconds = (double)frames_to_wait / (double)fps + 0.3;
-                std::this_thread::sleep_for(
-                    std::chrono::milliseconds((int64_t)(wait_seconds * 1000)));
+                if (stop_token->WaitFor(std::chrono::milliseconds((int64_t)(wait_seconds * 1000))))
+                    return;
                 psw->requestScreenshot(screenshot_path);
             }
             // Poll for completion.  Frame-exact mode may legitimately wait a
             // long time for a high target frame after a slow cold compile, so
             // give it a longer cap (30s) than the wall-clock path (5s).
             int max_polls = at_frame > 0 ? 3000 : 500; // *10ms
-            for (int i = 0; i < max_polls && ! psw->screenshotDone(); i++) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(10));
-            }
-            if (g_window) glfwSetWindowShouldClose(g_window, GLFW_TRUE);
+            PollUntil(
+                [psw] {
+                    return psw->screenshotDone();
+                },
+                max_polls,
+                std::chrono::milliseconds(10),
+                *stop_token);
+            if (stop_token->stopped()) return;
+            if (GLFWwindow* win = g_window.load()) glfwSetWindowShouldClose(win, GLFW_TRUE);
             glfwPostEmptyEvent();
-        }).detach();
+        });
     }
 
     while (! glfwWindowShouldClose(window)) {
         glfwPollEvents();
     }
+    // The screenshot thread talks to psw and the window, so it must be gone
+    // before either is destroyed.  The first-frame latch is signalled so a
+    // thread still waiting for the first frame wakes too.
+    g_window = nullptr;
+    stop_token->Stop();
+    first_frame->Signal();
+    if (screenshot_thread.joinable()) screenshot_thread.join();
     delete psw;
     // wgl.Clear();
     glfwDestroyWindow(window);
