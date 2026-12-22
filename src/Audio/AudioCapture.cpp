@@ -406,15 +406,19 @@ bool AudioCapture::Init(std::shared_ptr<AudioAnalyzer> analyzer) {
                     defaultSink, m_impl->targetSink, m_impl->boundSink, m_impl->rebindPending);
             }
         }
-        m_impl->active       = true;
-        m_impl->rebindThread = std::thread([impl = m_impl.get()] {
+        // Read the device format before the worker exists: once it runs, a
+        // rebind can uninit and reinit maDevice in place under us.
+        const unsigned boundRate     = opened ? m_impl->maDevice.sampleRate : 0;
+        const unsigned boundChannels = opened ? m_impl->maDevice.capture.channels : 0;
+        m_impl->active               = true;
+        m_impl->rebindThread         = std::thread([impl = m_impl.get()] {
             impl->RebindLoop();
         });
         if (opened) {
             LOG_INFO("AudioCapture: active on monitor of '%s' (%u Hz, %u ch) — live-rebind enabled",
                      defaultSink.c_str(),
-                     m_impl->maDevice.sampleRate,
-                     m_impl->maDevice.capture.channels);
+                     boundRate,
+                     boundChannels);
         } else {
             // Returning false here would drop the Pulse subscription too, leaving
             // nothing to recover when the sink's monitor becomes openable (a
