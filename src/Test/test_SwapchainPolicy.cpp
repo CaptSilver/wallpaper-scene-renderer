@@ -65,3 +65,50 @@ TEST_SUITE("Vulkan readback layout and usage") {
         CHECK((u & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0);
     }
 }
+
+TEST_SUITE("SwapchainPolicy::makeSwapchainCreateInfo") {
+    namespace
+    {
+    VkSwapchainCreateInfoKHR make(VkSwapchainKHR old) {
+        VkSurfaceCapabilitiesKHR caps {};
+        caps.currentTransform = VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR;
+        VkSurfaceFormatKHR format { VK_FORMAT_B8G8R8A8_UNORM, VK_COLORSPACE_SRGB_NONLINEAR_KHR };
+        return makeSwapchainCreateInfo(reinterpret_cast<VkSurfaceKHR>(0x10),
+                                       caps,
+                                       format,
+                                       VkExtent2D { 640, 480 },
+                                       VK_PRESENT_MODE_MAILBOX_KHR,
+                                       4,
+                                       old);
+    }
+    } // namespace
+
+    TEST_CASE("carries the chosen surface, format, extent, mode and image count") {
+        const auto ci = make(VK_NULL_HANDLE);
+        CHECK(ci.sType == VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR);
+        CHECK(ci.surface == reinterpret_cast<VkSurfaceKHR>(0x10));
+        CHECK(ci.minImageCount == 4);
+        CHECK(ci.imageFormat == VK_FORMAT_B8G8R8A8_UNORM);
+        CHECK(ci.imageColorSpace == VK_COLORSPACE_SRGB_NONLINEAR_KHR);
+        CHECK(ci.imageExtent.width == 640);
+        CHECK(ci.imageExtent.height == 480);
+        CHECK(ci.presentMode == VK_PRESENT_MODE_MAILBOX_KHR);
+        CHECK(ci.imageArrayLayers == 1);
+        CHECK(ci.imageSharingMode == VK_SHARING_MODE_EXCLUSIVE);
+    }
+    TEST_CASE("images are written to and blitted into") {
+        CHECK(make(VK_NULL_HANDLE).imageUsage ==
+              (VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT));
+    }
+    TEST_CASE("surface transform comes from the capabilities; alpha is opaque and clipped") {
+        const auto ci = make(VK_NULL_HANDLE);
+        CHECK(ci.preTransform == VK_SURFACE_TRANSFORM_ROTATE_90_BIT_KHR);
+        CHECK(ci.compositeAlpha == VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR);
+        CHECK(ci.clipped == VK_TRUE);
+    }
+    TEST_CASE("the old swapchain is passed through for recreation") {
+        CHECK(make(VK_NULL_HANDLE).oldSwapchain == VK_NULL_HANDLE);
+        const auto old = reinterpret_cast<VkSwapchainKHR>(0x20);
+        CHECK(make(old).oldSwapchain == old);
+    }
+}

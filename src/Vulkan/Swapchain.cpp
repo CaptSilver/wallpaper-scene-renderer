@@ -75,10 +75,11 @@ std::optional<vvk::ImageView> CreateSwapImageView(const vvk::Device& device, VkF
             },
     };
     vvk::ImageView view;
-    if (auto res = device.CreateImageView(ci, view); res == VK_SUCCESS) {
-        return view;
+    if (auto res = device.CreateImageView(ci, view); res != VK_SUCCESS) {
+        LOG_ERROR("swapchain image view creation failed: %d", static_cast<int>(res));
+        return std::nullopt;
     }
-    return std::nullopt;
+    return view;
 }
 } // namespace
 
@@ -90,71 +91,7 @@ std::span<const ImageParameters> Swapchain::images() const { return m_images; }
 
 VkPresentModeKHR Swapchain::presentMode() const { return m_present_mode; };
 
-bool Swapchain::Create(Device& device, VkSurfaceKHR surface, VkExtent2D extent, Swapchain& swap) {
-    SwapChainSupportDetails swap_details;
-    if (! querySwapChainSupport(device.gpu(), surface, swap_details)) return false;
-
-    swap.m_format = chooseSwapSurfaceFormat(swap_details.formats);
-
-    const auto& surfaceCapabilities = swap_details.capabilities;
-
-    const uint32_t image_count = chooseSwapchainImageCount(surfaceCapabilities);
-    swap.m_extent              = chooseSwapchainExtent(surfaceCapabilities, extent);
-
-    swap.m_present_mode = pickPresentMode(swap_details.presentModes,
-                                          swap.m_present_policy,
-                                          swap.m_target_fps,
-                                          swap.m_output_refresh_hz);
-    // Diagnostic: log the picked mode so a user bug report indicates which
-    // mode the surface ended up on (the Auto policy fall-backs are not
-    // observable in the QML config, only here).
-    LOG_NOTICE("swapchain present mode = %s on %dHz output for fps %d (policy=%d)",
-               present_mode_name(swap.m_present_mode),
-               swap.m_output_refresh_hz,
-               swap.m_target_fps,
-               static_cast<int>(swap.m_present_policy));
-    VkSurfaceTransformFlagBitsKHR preTransform   = surfaceCapabilities.currentTransform;
-    VkCompositeAlphaFlagBitsKHR   compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
-
-    VkSwapchainCreateInfoKHR sci {
-        .sType            = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
-        .pNext            = nullptr,
-        .surface          = surface,
-        .minImageCount    = image_count,
-        .imageFormat      = swap.m_format.format,
-        .imageColorSpace  = swap.m_format.colorSpace,
-        .imageExtent      = swap.m_extent,
-        .imageArrayLayers = 1,
-        .imageUsage       = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
-        .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
-        .preTransform     = preTransform,
-        .compositeAlpha   = compositeAlpha,
-        .presentMode      = swap.m_present_mode,
-        .clipped          = true,
-        .oldSwapchain     = nullptr,
-    };
-
-    VVK_CHECK_BOOL_RE(device.device().CreateSwapchainKHR(sci, swap.m_handle));
-    {
-        std::vector<VkImage> images;
-        VVK_CHECK_BOOL_RE(swap.m_handle.GetImages(images));
-        std::transform(
-            images.begin(), images.end(), std::back_inserter(swap.m_images), [&](auto image) {
-                ImageParameters image_paras {};
-                image_paras.handle = image;
-                image_paras.extent = { swap.m_extent.width, swap.m_extent.height, 1 };
-                if (auto opt = CreateSwapImageView(device.device(), swap.m_format.format, image);
-                    opt.has_value()) {
-                    swap.m_imageviews.emplace_back(std::move(opt.value()));
-                    image_paras.view = *swap.m_imageviews.back();
-                }
-                return image_paras;
-            });
-    }
-    return true;
-}
-
-bool Swapchain::Recreate(Device& device, VkSurfaceKHR surface, VkExtent2D extent) {
+bool Swapchain::build(Device& device, VkSurfaceKHR surface, VkExtent2D extent, VkSwapchainKHR old) {
     SwapChainSupportDetails swap_details;
     if (! querySwapChainSupport(device.gpu(), surface, swap_details)) return false;
 
@@ -166,49 +103,52 @@ bool Swapchain::Recreate(Device& device, VkSurfaceKHR surface, VkExtent2D extent
     m_extent                   = chooseSwapchainExtent(surfaceCapabilities, extent);
     m_present_mode             = pickPresentMode(
         swap_details.presentModes, m_present_policy, m_target_fps, m_output_refresh_hz);
-    // No LOG_INFO at the Recreate site — would spam on Wayland resize.
-    // The Create-site log suffices for first-frame diagnostics.
 
+    const auto sci = makeSwapchainCreateInfo(
+        surface, surfaceCapabilities, m_format, m_extent, m_present_mode, image_count, old);
+
+    VVK_CHECK_BOOL_RE(device.device().CreateSwapchainKHR(sci, m_handle));
+
+    std::vector<VkImage> images;
+    VVK_CHECK_BOOL_RE(m_handle.GetImages(images));
+    m_images.reserve(images.size());
+    m_imageviews.reserve(images.size());
+    for (VkImage image : images) {
+        auto view = CreateSwapImageView(device.device(), m_format.format, image);
+        // A null view would reach the framebuffer attachment; fail the build
+        // instead so the caller sees it.
+        if (! view.has_value()) return false;
+        ImageParameters image_paras {};
+        image_paras.handle = image;
+        image_paras.extent = { m_extent.width, m_extent.height, 1 };
+        m_imageviews.emplace_back(std::move(view.value()));
+        image_paras.view = *m_imageviews.back();
+        m_images.push_back(image_paras);
+    }
+    return true;
+}
+
+bool Swapchain::Create(Device& device, VkSurfaceKHR surface, VkExtent2D extent, Swapchain& swap) {
+    if (! swap.build(device, surface, extent, VK_NULL_HANDLE)) return false;
+    // Diagnostic: log the picked mode so a user bug report indicates which
+    // mode the surface ended up on (the Auto policy fall-backs are not
+    // observable in the QML config, only here).  Not logged on Recreate,
+    // which would spam on Wayland resize.
+    LOG_NOTICE("swapchain present mode = %s on %dHz output for fps %d (policy=%d)",
+               present_mode_name(swap.m_present_mode),
+               swap.m_output_refresh_hz,
+               swap.m_target_fps,
+               static_cast<int>(swap.m_present_policy));
+    return true;
+}
+
+bool Swapchain::Recreate(Device& device, VkSurfaceKHR surface, VkExtent2D extent) {
     // Hand the driver the old swapchain so it can recycle pool memory.
     // The image views referencing the old swapchain's images must be
-    // dropped before the old handle is destroyed (Vulkan validation).
+    // dropped before the old handle is destroyed (Vulkan validation); the
+    // handle itself must outlive the create call.
     vvk::SwapchainKHR old_handle = std::move(m_handle);
     m_images.clear();
     m_imageviews.clear();
-
-    VkSwapchainCreateInfoKHR sci {
-        .sType            = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
-        .pNext            = nullptr,
-        .surface          = surface,
-        .minImageCount    = image_count,
-        .imageFormat      = m_format.format,
-        .imageColorSpace  = m_format.colorSpace,
-        .imageExtent      = m_extent,
-        .imageArrayLayers = 1,
-        .imageUsage       = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
-        .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
-        .preTransform     = surfaceCapabilities.currentTransform,
-        .compositeAlpha   = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
-        .presentMode      = m_present_mode,
-        .clipped          = true,
-        .oldSwapchain     = *old_handle,
-    };
-
-    VVK_CHECK_BOOL_RE(device.device().CreateSwapchainKHR(sci, m_handle));
-    {
-        std::vector<VkImage> images;
-        VVK_CHECK_BOOL_RE(m_handle.GetImages(images));
-        std::transform(images.begin(), images.end(), std::back_inserter(m_images), [&](auto image) {
-            ImageParameters image_paras {};
-            image_paras.handle = image;
-            image_paras.extent = { m_extent.width, m_extent.height, 1 };
-            if (auto opt = CreateSwapImageView(device.device(), m_format.format, image);
-                opt.has_value()) {
-                m_imageviews.emplace_back(std::move(opt.value()));
-                image_paras.view = *m_imageviews.back();
-            }
-            return image_paras;
-        });
-    }
-    return true;
+    return build(device, surface, extent, *old_handle);
 }

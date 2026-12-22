@@ -41,6 +41,9 @@ public:
     int               targetFps() const { return m_target_fps; }
 
 private:
+    // Shared body of Create and Recreate; `old` is the swapchain being replaced, or null.
+    bool build(Device&, VkSurfaceKHR, VkExtent2D, VkSwapchainKHR old);
+
     // Device holds a Swapchain by value and its own constructor is
     // user-provided, so these are default-initialized, never zeroed.  The
     // accessors are reachable before Create() runs (and stay reachable when

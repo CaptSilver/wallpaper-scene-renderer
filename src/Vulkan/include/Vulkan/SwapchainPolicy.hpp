@@ -82,6 +82,36 @@ constexpr PresentTarget classifyPresentTarget(bool with_surface,
     return ex_swapchain_created ? PresentTarget::ExportedOffscreen : PresentTarget::None;
 }
 
+// The one place the on-screen swapchain's create info is spelled out, so a
+// first create and a recreate after OUT_OF_DATE cannot drift apart (a usage
+// flag added to one and not the other only shows up after a window resize).
+// `old` is VK_NULL_HANDLE for the first create.
+inline VkSwapchainCreateInfoKHR
+makeSwapchainCreateInfo(VkSurfaceKHR surface, const VkSurfaceCapabilitiesKHR& caps,
+                        const VkSurfaceFormatKHR& format, VkExtent2D extent, VkPresentModeKHR mode,
+                        uint32_t image_count, VkSwapchainKHR old) noexcept {
+    return VkSwapchainCreateInfoKHR {
+        .sType            = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
+        .pNext            = nullptr,
+        .flags            = 0,
+        .surface          = surface,
+        .minImageCount    = image_count,
+        .imageFormat      = format.format,
+        .imageColorSpace  = format.colorSpace,
+        .imageExtent      = extent,
+        .imageArrayLayers = 1,
+        .imageUsage       = VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT,
+        .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
+        .queueFamilyIndexCount = 0,
+        .pQueueFamilyIndices   = nullptr,
+        .preTransform          = caps.currentTransform,
+        .compositeAlpha        = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR,
+        .presentMode           = mode,
+        .clipped               = VK_TRUE,
+        .oldSwapchain          = old,
+    };
+}
+
 // Layout the screenshot readback transitions an image out of and back into.
 // PRESENT_SRC_KHR needs VK_KHR_swapchain, which the offscreen path does not
 // enable; its exported images are handed to the host in GENERAL (the final
