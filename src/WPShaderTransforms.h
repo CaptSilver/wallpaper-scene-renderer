@@ -434,6 +434,33 @@ inline std::string ReplaceStandaloneMatches(const std::string& src, const std::r
     return result;
 }
 
+// Names declared as vec2/vec3/vec4 anywhere in `src` (locals, parameters, arrays, lists).
+inline std::set<std::string> CollectVecDeclNames(const std::string& src) {
+    thread_local const std::regex re_vec2(R"(\bvec2\s+(\w+)\s*[;=,)\[])");
+    thread_local const std::regex re_vec3(R"(\bvec3\s+(\w+)\s*[;=,)\[])");
+    thread_local const std::regex re_vec4(R"(\bvec4\s+(\w+)\s*[;=,)\[])");
+    std::set<std::string>         names;
+    for (const std::regex* re : { &re_vec2, &re_vec3, &re_vec4 })
+        for (auto it = std::sregex_iterator(src.begin(), src.end(), *re);
+             it != std::sregex_iterator();
+             ++it)
+            names.insert((*it)[1].str());
+    return names;
+}
+
+// Drops every name that `src` also declares as a plain `float NAME` from `widerByName`.
+// A local float shadows a same-named wider varying (Lens Flare Sun ships
+// `varying vec4 timer; float timer = sin(...);`): bare `timer` resolves to the float, so
+// truncating or swizzling it produces a scalar-swizzle error.
+template<typename Map>
+inline void EraseFloatShadowed(const std::string& src, Map& widerByName) {
+    thread_local const std::regex re_float(R"(\bfloat\s+(\w+)\s*[=;])");
+    for (auto it = std::sregex_iterator(src.begin(), src.end(), re_float);
+         it != std::sregex_iterator();
+         ++it)
+        widerByName.erase((*it)[1].str());
+}
+
 // ---------------------------------------------------------------------------
 // FixImplicitConversions
 // ---------------------------------------------------------------------------
@@ -487,7 +514,6 @@ inline std::string FixImplicitConversions(const std::string& src) {
     {
         auto upgradeIfOutOfRange = [&result](const char* small_type,
                                              const char* big_type,
-                                             const char* /*oob_pattern*/,
                                              const char* bare_swizzle) {
             thread_local const std::regex re_decl_vec2(R"(\bvec2\s+(\w+)\s*;)");
             thread_local const std::regex re_decl_vec3(R"(\bvec3\s+(\w+)\s*;)");
@@ -503,8 +529,8 @@ inline std::string FixImplicitConversions(const std::string& src) {
                 decl_names.insert((*it)[1].str());
 
             // Scan result once for OOB-accessed names (constant pattern, no per-name NFA).
-            // vec2 oob_pattern = \.[zwba]  →  captures any identifier accessed via .z/.w/.b/.a
-            // vec3 oob_pattern = \.[wa]    →  captures any identifier accessed via .w/.a
+            // vec2: \.[zwba] captures any identifier accessed via .z/.w/.b/.a
+            // vec3: \.[wa]   captures any identifier accessed via .w/.a
             thread_local const std::regex re_oob_vec2(R"(\b(\w+)\.[zwba])");
             thread_local const std::regex re_oob_vec3(R"(\b(\w+)\.[wa])");
             const std::regex&       re_oob = (small_type[3] == '2') ? re_oob_vec2 : re_oob_vec3;
@@ -540,8 +566,8 @@ inline std::string FixImplicitConversions(const std::string& src) {
                 return "texture(" + m[1].str() + ", " + coord + "." + bare_swizzle + ")";
             });
         };
-        upgradeIfOutOfRange("vec2", "vec4", R"(\.[zwba])", "xy");
-        upgradeIfOutOfRange("vec3", "vec4", R"(\.[wa])", "xyz");
+        upgradeIfOutOfRange("vec2", "vec4", "xy");
+        upgradeIfOutOfRange("vec3", "vec4", "xyz");
     }
 
     // Fix: HLSL implicit vector truncation (vec4->vec2, vec4->vec3, vec3->vec2).
@@ -2066,7 +2092,8 @@ inline std::string FixImplicitConversions(const std::string& src) {
         const auto vec3_named = collectByQual(3);
         const auto vec4_named = collectByQual(4);
 
-        auto rewriteAssign = [&](int lhsW, int rhsW, const char* swizzle,
+        auto rewriteAssign = [&](int                          lhsW,
+                                 const char*                  swizzle,
                                  const std::set<std::string>& rhsNames) {
             const std::string lhsT = "vec" + std::to_string(lhsW);
             for (const auto& rname : rhsNames) {
@@ -2075,13 +2102,12 @@ inline std::string FixImplicitConversions(const std::string& src) {
                 result = std::regex_replace(result, re,
                                             lhsT + " $1 = " + rname + "." + swizzle + ";");
             }
-            (void)rhsW;
         };
         // vec2 X = vec3_var; → .xy ; vec2 X = vec4_var; → .xy
-        rewriteAssign(2, 3, "xy",  vec3_named);
-        rewriteAssign(2, 4, "xy",  vec4_named);
+        rewriteAssign(2, "xy", vec3_named);
+        rewriteAssign(2, "xy", vec4_named);
         // vec3 X = vec4_var; → .xyz
-        rewriteAssign(3, 4, "xyz", vec4_named);
+        rewriteAssign(3, "xyz", vec4_named);
 
         // Belt-and-braces: same pattern via string-find rather than regex.
         // Some shader contents trigger std::regex backtracking pathologies on
@@ -2458,18 +2484,8 @@ inline std::string FixImplicitConversions(const std::string& src) {
              it != std::sregex_iterator(); ++it)
             wider_named[(*it)[2].str()] = std::stoi((*it)[1].str());
 
-        // Drop varyings that are SHADOWED by a local float — bare `name`
-        // resolves to the float, so swizzling produces scalar-swizzle errors.
-        // Mirrors the existing wider-varying transform.  Driver: Lens Flare
-        // Sun (`varying vec4 timer; float timer = sin(...);`).
-        {
-            std::set<std::string> shadowed;
-            thread_local const std::regex re_float(R"(\bfloat\s+(\w+)\s*[=;])");
-            for (auto it = std::sregex_iterator(result.begin(), result.end(), re_float);
-                 it != std::sregex_iterator(); ++it)
-                shadowed.insert((*it)[1].str());
-            for (const auto& s : shadowed) wider_named.erase(s);
-        }
+        // Locals that shadow a varying need no swizzle.
+        EraseFloatShadowed(result, wider_named);
 
         // For each `vec[23] VAR = RHS;` declaration, scan RHS for wider names.
         thread_local const std::regex re_narrow_decl(R"(\bvec([23])\s+\w+\s*=\s*([^;]+);)");
@@ -2575,20 +2591,8 @@ inline std::string FixImplicitConversions(const std::string& src) {
                  ++it)
                 wider_varyings[(*it)[2].str()] = std::stoi((*it)[1].str());
         }
-        // Skip varyings whose name is also declared as a local float — the
-        // local shadows the varying so adding a swizzle to bare uses
-        // produces "scalar swizzle: not supported" (Lens Flare Sun ships
-        // `varying vec4 timer; float timer = sin(...);`).  In that case the
-        // bare `timer` resolves to the float local, not the varying — no
-        // truncation needed.
-        {
-            std::set<std::string> shadowed;
-            thread_local const std::regex re_float(R"(\bfloat\s+(\w+)\s*[=;])");
-            for (auto it = std::sregex_iterator(result.begin(), result.end(), re_float);
-                 it != std::sregex_iterator(); ++it)
-                shadowed.insert((*it)[1].str());
-            for (const auto& s : shadowed) wider_varyings.erase(s);
-        }
+        // Locals that shadow a varying need no truncation.
+        EraseFloatShadowed(result, wider_varyings);
         auto collectByWidth = [&](int width) {
             std::set<std::string> names;
             std::regex re(std::string(R"(\b(?:uniform|in|varying)\s+vec)") + std::to_string(width) +
@@ -2667,18 +2671,8 @@ inline std::string FixImplicitConversions(const std::string& src) {
                  ++it)
                 varying_widths[(*it)[2].str()] = std::stoi((*it)[1].str());
         }
-        // Skip varyings shadowed by a local float — see comment on the
-        // earlier wider-varying transform.  Lens Flare Sun ships
-        // `varying vec4 timer; float timer = sin(...);` — bare `timer`
-        // resolves to the float local, swizzling it errors.
-        {
-            std::set<std::string> shadowed;
-            thread_local const std::regex re_float(R"(\bfloat\s+(\w+)\s*[=;])");
-            for (auto it = std::sregex_iterator(result.begin(), result.end(), re_float);
-                 it != std::sregex_iterator(); ++it)
-                shadowed.insert((*it)[1].str());
-            for (const auto& s : shadowed) varying_widths.erase(s);
-        }
+        // Locals that shadow a varying need no swizzle.
+        EraseFloatShadowed(result, varying_widths);
 
         auto processAssign =
             [&](const char* targetType, int targetWidth, const char* targetSwizzle) {
@@ -2870,19 +2864,7 @@ inline std::string FixImplicitConversions(const std::string& src) {
     {
         // Re-collect vec[234] vars at this point (declarations may have been
         // rewritten by earlier passes).
-        auto collectV = [&](const char* type) {
-            std::set<std::string> v;
-            std::regex re(std::string(R"(\b)") + type + R"(\s+(\w+)\s*[;=,)\[])");
-            for (auto it = std::sregex_iterator(result.begin(), result.end(), re);
-                 it != std::sregex_iterator(); ++it)
-                v.insert((*it)[1].str());
-            return v;
-        };
-        std::set<std::string> vec_vars;
-        for (const char* t : { "vec2", "vec3", "vec4" }) {
-            auto s = collectV(t);
-            vec_vars.insert(s.begin(), s.end());
-        }
+        const std::set<std::string> vec_vars = CollectVecDeclNames(result);
         for (const char* fn : { "step", "_westep" }) {
             std::regex re(std::string(R"(\bfloat\s+(\w+)\s*=\s*)") + fn +
                           R"(\s*\(([^()]+),\s*([^()]+)\)\s*;)");
@@ -2972,20 +2954,7 @@ inline std::string FixImplicitConversions(const std::string& src) {
     // to `.x` so smoothstep(float, float, float) → float.
     {
         // Collect vec[234] vars from declarations (any scope).
-        auto collectV2 = [&](const char* type) {
-            std::set<std::string> v;
-            std::regex re(std::string(R"(\b)") + type +
-                          R"(\s+(\w+)\s*[;=,)\[])");
-            for (auto it = std::sregex_iterator(result.begin(), result.end(), re);
-                 it != std::sregex_iterator(); ++it)
-                v.insert((*it)[1].str());
-            return v;
-        };
-        std::set<std::string> vec_vars;
-        for (const char* t : { "vec2", "vec3", "vec4" }) {
-            auto s = collectV2(t);
-            vec_vars.insert(s.begin(), s.end());
-        }
+        const std::set<std::string> vec_vars = CollectVecDeclNames(result);
         if (! vec_vars.empty()) {
             thread_local const std::regex re(R"(\bsmoothstep\s*\(\s*(\w+)\s*,\s*(\w+)\s*([+\-*/])\s*(\w+)\s*,\s*(\w+)\s*\))");
             regexTransformAll(result, re, [&](const std::smatch& m) -> std::string {
