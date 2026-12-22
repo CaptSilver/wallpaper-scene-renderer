@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 namespace scenebackend
@@ -80,6 +81,39 @@ inline bool propertyTickShouldEval(bool highRate, uint64_t curFrameIdx, uint64_t
 // all callers to one actual rebuild per drawn frame.
 inline bool audioRefreshShouldRun(uint64_t curFrameIdx, uint64_t lastRefreshedFrameIdx) {
     return curFrameIdx == 0 || curFrameIdx != lastRefreshedFrameIdx;
+}
+
+// True when engine._audioRegs has gained its first entry while the FFT gate is
+// still off.  A scene whose only registrations come after setup (update(), a
+// timer, an event handler) never turns the gate on at load, so the analyzer
+// produces no data and the refresh has to flip it when it first sees one.
+inline bool scriptAudioGateShouldEnable(bool gateOn, int regCount) {
+    return ! gateOn && regCount > 0;
+}
+
+// Bring the cached audio-buffer handles up to date with engine._audioRegs.
+// Registrations only ever append, so the cache extends from its current size to
+// `regCount` (limited to `maxRegs`) and existing handles stay valid.  A script
+// may call registerAudioBuffers() after the first refresh; filling the cache
+// only while it was empty left those later buffers at zero forever.
+// `make(i)` builds the handle for registration i.
+//
+// Returns true exactly once: on the first call that has to drop registrations
+// because of the cap.  `capWarned` is the caller's latch for that, so the
+// warning fires even when the cache was already full before the overflowing
+// registration arrived.
+template<class Cache, class MakeReg>
+bool syncAudioBufferRegs(Cache& cache, int regCount, size_t maxRegs, bool& capWarned,
+                         MakeReg make) {
+    size_t want   = regCount > 0 ? static_cast<size_t>(regCount) : 0;
+    bool   report = false;
+    if (want > maxRegs) {
+        report    = ! capWarned;
+        capWarned = true;
+        want      = maxRegs;
+    }
+    for (size_t i = cache.size(); i < want; i++) cache.push_back(make(static_cast<int>(i)));
+    return report;
 }
 
 } // namespace scenebackend

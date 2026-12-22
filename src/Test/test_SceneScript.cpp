@@ -9298,6 +9298,79 @@ TEST_SUITE("Audio buffer refresh de-dup") {
     }
 } // TEST_SUITE Audio buffer refresh de-dup
 
+TEST_SUITE("Audio buffer registration sync") {
+    using scenebackend::scriptAudioGateShouldEnable;
+    using scenebackend::syncAudioBufferRegs;
+
+    TEST_CASE("a registration made after the first sync is appended") {
+        std::vector<int> cache;
+        int              next   = 0;
+        bool             warned = false;
+        auto             make   = [&](int) {
+            return ++next;
+        };
+
+        syncAudioBufferRegs(cache, 1, 8, warned, make);
+        REQUIRE(cache.size() == 1);
+        int firstHandle = cache[0];
+
+        syncAudioBufferRegs(cache, 2, 8, warned, make);
+        REQUIRE(cache.size() == 2);
+        CHECK(cache[0] == firstHandle); // existing handle is not rebuilt
+        CHECK(cache[1] != firstHandle);
+    }
+    TEST_CASE("a sync with nothing new builds nothing") {
+        std::vector<int> cache;
+        int              built  = 0;
+        bool             warned = false;
+        auto             make   = [&](int) {
+            return ++built;
+        };
+        syncAudioBufferRegs(cache, 3, 8, warned, make);
+        bool again = syncAudioBufferRegs(cache, 3, 8, warned, make);
+        CHECK(built == 3);
+        CHECK_FALSE(again);
+    }
+    TEST_CASE("registrations exactly at the cap are all kept and not reported") {
+        std::vector<int> cache;
+        bool             warned = false;
+        auto             make   = [](int i) {
+            return i;
+        };
+        CHECK_FALSE(syncAudioBufferRegs(cache, 8, 8, warned, make));
+        CHECK(cache.size() == 8);
+        CHECK_FALSE(warned);
+    }
+    TEST_CASE("runaway registration is capped and reported once") {
+        std::vector<int> cache;
+        bool             warned = false;
+        auto             make   = [](int i) {
+            return i;
+        };
+        CHECK(syncAudioBufferRegs(cache, 100, 8, warned, make));
+        CHECK(cache.size() == 8);
+        CHECK_FALSE(syncAudioBufferRegs(cache, 200, 8, warned, make));
+        CHECK(cache.size() == 8);
+    }
+    TEST_CASE("an overflow after the cache filled exactly to the cap is still reported") {
+        std::vector<int> cache;
+        bool             warned = false;
+        auto             make   = [](int i) {
+            return i;
+        };
+        CHECK_FALSE(syncAudioBufferRegs(cache, 8, 8, warned, make));
+        CHECK(syncAudioBufferRegs(cache, 9, 8, warned, make));
+        CHECK(cache.size() == 8);
+        CHECK_FALSE(syncAudioBufferRegs(cache, 10, 8, warned, make));
+    }
+    TEST_CASE("the FFT gate turns on at the first registration only") {
+        CHECK_FALSE(scriptAudioGateShouldEnable(false, 0));
+        CHECK(scriptAudioGateShouldEnable(false, 1));
+        CHECK_FALSE(scriptAudioGateShouldEnable(true, 1));
+        CHECK_FALSE(scriptAudioGateShouldEnable(true, 0));
+    }
+} // TEST_SUITE Audio buffer registration sync
+
 // ------------------------------------------------------------------
 // A3-T2 — QJSEngine watchdog interrupt back-off policy.  The watchdog's
 // monitor-thread machinery is timing-dependent and hard to unit-test, so (as

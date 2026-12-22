@@ -3970,6 +3970,7 @@ void SceneObject::setupTextScripts() {
         QJSValue   regs           = engineObj.property("_audioRegs");
         const bool hasScriptAudio = regs.isArray() && regs.property("length").toInt() > 0;
         if (m_scene) m_scene->setHasScriptAudio(hasScriptAudio);
+        m_scriptAudioGateOn = hasScriptAudio;
         if (hasScriptAudio) LOG_INFO("SceneScript registered audio buffers -> FFT gate enabled");
     }
 }
@@ -4968,13 +4969,6 @@ void SceneObject::refreshAudioBuffers() {
     // Headless test path (WEKDE_TEST_NO_SCENE): no scene, no audio analyzer.
     if (! m_scene) return;
 
-    auto analyzer = m_scene->audioAnalyzer();
-    if (! analyzer || ! analyzer->HasData()) return;
-
-    QJSValue engineObj = m_jsEngine->globalObject().property("engine");
-    QJSValue audioRegs = engineObj.property("_audioRegs");
-    if (! audioRegs.isArray()) return;
-
     // render-frame de-dup.  refreshAudioBuffers() is called from the
     // property loop (render-gated), the text loop (render-gated), and
     // the color loop (33Hz).  The analyzer only produces new spectrum data per
@@ -4986,26 +4980,50 @@ void SceneObject::refreshAudioBuffers() {
     // allocated arrays would add allocations + an extra structured store per
     // array AND break any script holding a `buf.left` reference, for zero
     // boundary-crossing reduction.  This de-dup gate is the real, dominant win.)
+    // It also bounds the registration lookup below to one per drawn frame, so
+    // scenes without script audio do not pay JS property fetches on every tick.
     {
         uint64_t f = m_scene->getFrameIdx();
         if (! audioRefreshShouldRun(f, m_lastAudioBufFrameIdx)) return;
         m_lastAudioBufFrameIdx = f;
     }
 
-    // Lazy first-run populate: grab and cache the JS array handles so subsequent
-    // calls skip the buf.property("left"/"right"/"average") fetch.
-    if (m_audioBufferRegs.empty()) {
-        int len = audioRegs.property("length").toInt();
-        m_audioBufferRegs.reserve(static_cast<size_t>(len));
-        for (int r = 0; r < len; r++) {
-            QJSValue       buf = audioRegs.property(r);
-            AudioBufferReg reg;
-            reg.resolution   = buf.property("resolution").toInt();
-            reg.leftArray    = buf.property("left");
-            reg.rightArray   = buf.property("right");
-            reg.averageArray = buf.property("average");
-            m_audioBufferRegs.push_back(std::move(reg));
-        }
+    QJSValue engineObj =
+        m_engineObj.isObject() ? m_engineObj : m_jsEngine->globalObject().property("engine");
+    QJSValue audioRegs = engineObj.property("_audioRegs");
+    if (! audioRegs.isArray()) return;
+    const int regCount = audioRegs.property("length").toInt();
+
+    // A scene whose only registrations come after setup has the FFT gate off, so
+    // the analyzer never produces data and the HasData check below would keep it
+    // off forever.  Turn it on at the first registration we see.
+    if (scenebackend::scriptAudioGateShouldEnable(m_scriptAudioGateOn, regCount)) {
+        m_scriptAudioGateOn = true;
+        m_scene->setHasScriptAudio(true);
+        LOG_INFO("SceneScript registered audio buffers -> FFT gate enabled");
+    }
+
+    auto analyzer = m_scene->audioAnalyzer();
+    if (! analyzer || ! analyzer->HasData()) return;
+
+    // Cache the JS array handles so the hot loop skips the buf.property("left"/...)
+    // fetch.  Registrations append, so this runs every refresh and picks up
+    // buffers a script registered after the first one.
+    {
+        constexpr size_t kMaxAudioBuffers = 64;
+        const bool       capped           = scenebackend::syncAudioBufferRegs(
+            m_audioBufferRegs, regCount, kMaxAudioBuffers, m_audioRegCapWarned, [&](int r) {
+                QJSValue       buf = audioRegs.property(static_cast<quint32>(r));
+                AudioBufferReg reg;
+                reg.resolution   = buf.property("resolution").toInt();
+                reg.leftArray    = buf.property("left");
+                reg.rightArray   = buf.property("right");
+                reg.averageArray = buf.property("average");
+                return reg;
+            });
+        if (capped)
+            LOG_ERROR("SceneScript registered more than %zu audio buffers; ignoring the rest",
+                      kMaxAudioBuffers);
     }
 
     // Hot path: iterate cached handles — no JS property fetch per buffer per call.
@@ -6399,6 +6417,8 @@ void SceneObject::cleanupTextScripts() {
     m_soundLayerNameToIndex.clear();
     m_collectDirtySoundLayersFn = QJSValue();
     m_audioBufferRegs.clear();
+    m_scriptAudioGateOn = false;
+    m_audioRegCapWarned = false;
     m_cursorTargets.clear();
     m_hoveredLayers.clear();
     m_dragTarget.clear();

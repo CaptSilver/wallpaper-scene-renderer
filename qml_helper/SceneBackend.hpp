@@ -1003,7 +1003,11 @@ private:
         QJSValue averageArray;
     };
     std::vector<AudioBufferReg> m_audioBufferRegs;
-    void                        refreshAudioBuffers();
+    // FFT gate already switched on for script audio (setup or a late registration).
+    bool m_scriptAudioGateOn = false;
+    // The audio-buffer cap warning has been logged.
+    bool m_audioRegCapWarned = false;
+    void refreshAudioBuffers();
 
     // Cursor event targets (deduplicated by layer name)
     struct CursorTarget {
