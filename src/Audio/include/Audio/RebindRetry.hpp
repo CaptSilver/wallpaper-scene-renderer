@@ -97,6 +97,20 @@ inline void RecordInitialBind(const std::string& openedSink, std::string& target
     if (targetSink.empty()) targetSink = openedSink;
 }
 
+// Record Init's first open having failed (or no default sink being reported
+// yet) while the event subscription is live.  Nothing is bound; the rebind
+// worker, started right after, gets the target and runs it through the
+// backoff schedule.  An event may already have set a newer target, which is
+// kept.  With no target at all there is nothing to queue, and the first sink
+// event sets one (ShouldScheduleRebind is true for any sink against an empty
+// target).  Call under the rebind mutex.
+inline void RecordDeferredInitialBind(const std::string& defaultSink, std::string& targetSink,
+                                      std::string& boundSink, std::atomic<bool>& rebindPending) {
+    boundSink = {};
+    if (targetSink.empty()) targetSink = defaultSink;
+    rebindPending = ! targetSink.empty();
+}
+
 // One rebind of a target claimed with ClaimRebindTarget: open it and record
 // what is bound afterwards.  A failed open has already torn the old device
 // down, so nothing is bound then; keeping the old name would make switching

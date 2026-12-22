@@ -394,25 +394,37 @@ bool AudioCapture::Init(std::shared_ptr<AudioAnalyzer> analyzer) {
         std::string defaultSink;
         if (! m_impl->QueryDefaultSinkBlocking(defaultSink) || defaultSink.empty()) {
             LOG_INFO("AudioCapture: no default sink reported by PulseAudio");
-            return false;
+            defaultSink.clear();
         }
-        if (! m_impl->OpenMaDevice(defaultSink)) {
-            LOG_INFO("AudioCapture: failed to open monitor of default sink '%s'",
-                     defaultSink.c_str());
-            return false;
-        }
+        const bool opened = ! defaultSink.empty() && m_impl->OpenMaDevice(defaultSink);
         {
             std::lock_guard<std::mutex> lk(m_impl->rebindMutex);
-            RecordInitialBind(defaultSink, m_impl->targetSink, m_impl->boundSink);
+            if (opened) {
+                RecordInitialBind(defaultSink, m_impl->targetSink, m_impl->boundSink);
+            } else {
+                RecordDeferredInitialBind(
+                    defaultSink, m_impl->targetSink, m_impl->boundSink, m_impl->rebindPending);
+            }
         }
         m_impl->active       = true;
         m_impl->rebindThread = std::thread([impl = m_impl.get()] {
             impl->RebindLoop();
         });
-        LOG_INFO("AudioCapture: active on monitor of '%s' (%u Hz, %u ch) — live-rebind enabled",
-                 defaultSink.c_str(),
-                 m_impl->maDevice.sampleRate,
-                 m_impl->maDevice.capture.channels);
+        if (opened) {
+            LOG_INFO("AudioCapture: active on monitor of '%s' (%u Hz, %u ch) — live-rebind enabled",
+                     defaultSink.c_str(),
+                     m_impl->maDevice.sampleRate,
+                     m_impl->maDevice.capture.channels);
+        } else {
+            // Returning false here would drop the Pulse subscription too, leaving
+            // nothing to recover when the sink's monitor becomes openable (a
+            // Bluetooth headset still coming up) or the server names a default
+            // sink.  Stay alive and let the rebind worker retry.
+            LOG_INFO("AudioCapture: monitor of default sink '%s' not open yet; "
+                     "rebind worker will retry",
+                     defaultSink.c_str());
+            m_impl->rebindCV.notify_one();
+        }
         return true;
     }
     LOG_INFO("AudioCapture: libpulse unavailable, falling back to one-shot enumeration");

@@ -285,6 +285,79 @@ TEST_SUITE("AudioCapture.RecordInitialBind") {
     }
 }
 
+TEST_SUITE("AudioCapture.RecordDeferredInitialBind") {
+    TEST_CASE("known default sink, first open failed: target set, nothing bound, rebind queued") {
+        std::string       target;
+        std::string       bound = "stale";
+        std::atomic<bool> pending { false };
+        RecordDeferredInitialBind("headset", target, bound, pending);
+        CHECK(target == "headset");
+        CHECK(bound.empty());
+        CHECK(pending.load());
+
+        // The worker clears the flag, claims the target, and the backoff
+        // schedule binds it once the monitor becomes openable.
+        pending = false;
+        std::string claimed;
+        bool        inProgress = false;
+        REQUIRE(ClaimRebindTarget(target, bound, inProgress, claimed));
+        CHECK(claimed == "headset");
+
+        std::mutex               mu;
+        std::condition_variable  cv;
+        std::atomic<bool>        shutdown { false };
+        int                      calls = 0;
+        const std::array<int, 3> noWait { 0, 0, 0 };
+        RebindTo(claimed, bound, inProgress, mu, [&](const std::string& s) {
+            return RetryOpenWithBackoff(
+                s,
+                shutdown,
+                pending,
+                cv,
+                mu,
+                [&](const std::string&) {
+                    return ++calls == 3;
+                },
+                noWait);
+        });
+        CHECK(calls == 3);
+        CHECK(bound == "headset");
+        CHECK_FALSE(inProgress);
+    }
+
+    // No default sink was reported: there is nothing to retry yet, but the
+    // first sink event must still be able to start a bind.
+    TEST_CASE("no default sink: nothing queued, the first sink event schedules a bind") {
+        std::string       target;
+        std::string       bound;
+        std::atomic<bool> pending { false };
+        RecordDeferredInitialBind("", target, bound, pending);
+        CHECK(target.empty());
+        CHECK(bound.empty());
+        CHECK_FALSE(pending.load());
+        CHECK(ShouldScheduleRebind("speakers", target, bound, false));
+    }
+
+    TEST_CASE("a newer default sink reported during the failed open is kept") {
+        std::string       target = "headset";
+        std::string       bound;
+        std::atomic<bool> pending { true };
+        RecordDeferredInitialBind("speakers", target, bound, pending);
+        CHECK(target == "headset");
+        CHECK(bound.empty());
+        CHECK(pending.load());
+    }
+
+    TEST_CASE("an event sink with no default sink reported still leaves the rebind queued") {
+        std::string       target = "headset";
+        std::string       bound;
+        std::atomic<bool> pending { true };
+        RecordDeferredInitialBind("", target, bound, pending);
+        CHECK(target == "headset");
+        CHECK(pending.load());
+    }
+}
+
 TEST_SUITE("AudioCapture.RebindTo") {
     TEST_CASE("successful open records the new sink as bound and ends the rebind") {
         std::mutex  mu;
