@@ -264,17 +264,28 @@ VkResult Instance::Create(Instance& inst, const VkApplicationInfo& app_info,
 }
 
 std::vector<PhysicalDevice> Instance::EnumeratePhysicalDevices() const noexcept {
-    uint32_t num;
-    VVK_CHECK(dld->vkEnumeratePhysicalDevices(handle, &num, nullptr));
+    // A failed query is reported as "no devices", which the caller already
+    // handles; going on would size the vectors from an unwritten count.
+    uint32_t num = 0;
+    VkResult res = dld->vkEnumeratePhysicalDevices(handle, &num, nullptr);
+    if (res != VK_SUCCESS) {
+        LOG_ERROR("vkEnumeratePhysicalDevices count query: \"%s\"", vvk::ToString(res));
+        return {};
+    }
     std::vector<VkPhysicalDevice> vkphysical_devices(num);
-    std::vector<PhysicalDevice>   physical_devices(num);
-    VVK_CHECK(dld->vkEnumeratePhysicalDevices(handle, &num, vkphysical_devices.data()));
-    std::transform(vkphysical_devices.begin(),
-                   vkphysical_devices.end(),
-                   physical_devices.begin(),
-                   [this](const VkPhysicalDevice& vkphy) {
-                       return PhysicalDevice(vkphy, *dld);
-                   });
+    res = dld->vkEnumeratePhysicalDevices(handle, &num, vkphysical_devices.data());
+    // VK_INCOMPLETE means a device appeared after the count query; the handles
+    // that were written are still valid.
+    if (res != VK_SUCCESS && res != VK_INCOMPLETE) {
+        LOG_ERROR("vkEnumeratePhysicalDevices: \"%s\"", vvk::ToString(res));
+        return {};
+    }
+    // num is now the number of handles actually written.
+    vkphysical_devices.resize(std::min<size_t>(num, vkphysical_devices.size()));
+    std::vector<PhysicalDevice> physical_devices;
+    physical_devices.reserve(vkphysical_devices.size());
+    for (const VkPhysicalDevice& vkphy : vkphysical_devices)
+        physical_devices.emplace_back(vkphy, *dld);
     return physical_devices;
 }
 
