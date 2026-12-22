@@ -15,14 +15,9 @@ find_package(Freetype REQUIRED)
 pkg_check_modules(MPV REQUIRED IMPORTED_TARGET mpv)
 # Sibling scope of src/: liblz4 has to be probed here as well.
 pkg_check_modules(LZ4 REQUIRED IMPORTED_TARGET liblz4)
-# EGL + GBM for the HWVideoTextureDecoder test.  These are SIBLINGS of src/
-# (which detects them in src/CMakeLists.txt) — that scope isn't visible here,
-# so re-probe.  When absent we skip the HW test sources; the SW test still
-# builds (it's the bulk of test_VideoTextureDecoder.cpp coverage).  Mirrors
-# the gate in src/CMakeLists.txt:91.
-pkg_check_modules(EGL egl)
-pkg_check_modules(GBM gbm)
-pkg_check_modules(GL gl)
+# EGL + GBM + GL are probed at the submodule root, which also decides
+# WEK_HAVE_EGL_HWDEC.  When it is off we skip the HW test sources; the SW test
+# still builds (it's the bulk of test_VideoTextureDecoder.cpp coverage).
 
 # PROJECT_SOURCE_DIR, not CMAKE_SOURCE_DIR: this file is only ever configured
 # as a descendant of the submodule's own project(wescene-renderer) (declared
@@ -281,11 +276,11 @@ add_executable(backend_scene_tests
     # added via PkgConfig::MPV below.
     ${SRC_DIR}/VideoTextureDecoder.cpp
     # HWVideoTextureDecoder: only included when EGL+GBM+GL are available
-    # (same gate as src/CMakeLists.txt for the production lib).  Otherwise
+    # (WEK_HAVE_EGL_HWDEC, the same gate as the production lib).  Otherwise
     # we skip the cpp + test_HWVideoTextureDecoder.cpp entirely on systems
     # without EGL/GBM/GL dev libs.
-    $<$<AND:$<BOOL:${EGL_FOUND}>,$<BOOL:${GBM_FOUND}>,$<BOOL:${GL_FOUND}>>:test_HWVideoTextureDecoder.cpp>
-    $<$<AND:$<BOOL:${EGL_FOUND}>,$<BOOL:${GBM_FOUND}>,$<BOOL:${GL_FOUND}>>:${SRC_DIR}/HWVideoTextureDecoder.cpp>
+    $<$<BOOL:${WEK_HAVE_EGL_HWDEC}>:test_HWVideoTextureDecoder.cpp>
+    $<$<BOOL:${WEK_HAVE_EGL_HWDEC}>:${SRC_DIR}/HWVideoTextureDecoder.cpp>
     # Compile specific source files to avoid pulling in Vulkan
     ${SRC_DIR}/wpscene/WPScene.cpp
     ${SRC_DIR}/wpscene/WPImageObject.cpp
@@ -430,11 +425,11 @@ target_compile_definitions(backend_scene_tests PRIVATE
     WEK_FIXTURES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/../../tests/fixtures"
 )
 
-# HAVE_EGL_HWDEC matches the production gate (src/CMakeLists.txt:92); without
+# HAVE_EGL_HWDEC matches the production gate (WEK_HAVE_EGL_HWDEC); without
 # it the HWVideoTextureDecoder.hpp/.cpp pieces are referenced but no callers
 # in tests depend on the symbol — this define is informational here, but kept
 # parallel with production so a future test-side HW path activation is one-step.
-if(EGL_FOUND AND GBM_FOUND AND GL_FOUND)
+if(WEK_HAVE_EGL_HWDEC)
     target_compile_definitions(backend_scene_tests PRIVATE HAVE_EGL_HWDEC=1)
 endif()
 

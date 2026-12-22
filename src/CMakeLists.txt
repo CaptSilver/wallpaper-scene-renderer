@@ -5,24 +5,7 @@ find_package(Freetype REQUIRED)
 # against mpv/lz4 in a non-default prefix (found via PKG_CONFIG_PATH) works.
 pkg_check_modules(LZ4 REQUIRED IMPORTED_TARGET liblz4)
 pkg_check_modules(MPV REQUIRED IMPORTED_TARGET mpv)
-pkg_check_modules(EGL egl)
-pkg_check_modules(GL gl)
-pkg_check_modules(GBM gbm)
 pkg_check_modules(LIBPULSE libpulse)
-
-# HWVideoTextureDecoder.cpp includes EGL/egl.h, GL/gl.h and gbm.h unconditionally,
-# so all three must be present or the translation unit will not compile.  Guarding
-# on any single one of them breaks the configurations missing the others: EGL alone
-# fails on a box with the proprietary NVIDIA stack and no mesa-libgbm-devel, GBM
-# alone fails wherever gbm.pc is installed without egl.pc.  They are independent
-# pkg-config probes, so one does not imply the others.  Decide once here and use
-# the result for both the source guard and the feature macro, so the two can never
-# disagree.
-if(EGL_FOUND AND GL_FOUND AND GBM_FOUND)
-    set(WEK_HAVE_EGL_HWDEC ON)
-else()
-    set(WEK_HAVE_EGL_HWDEC OFF)
-endif()
 
 option(ENABLE_RENDERDOC "Build with renderdoc api" OFF)
 

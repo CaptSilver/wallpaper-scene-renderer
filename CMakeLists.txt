@@ -11,6 +11,26 @@ find_package(PkgConfig REQUIRED)
 # compiles SystemFontFallback.cpp directly so it needs its own link.
 pkg_check_modules(FONTCONFIG REQUIRED fontconfig)
 
+# Probed here for the same reason: src/ and src/Test are sibling scopes, and both
+# need the answer (src/ for the library, src/Test for the test target).
+pkg_check_modules(EGL egl)
+pkg_check_modules(GL gl)
+pkg_check_modules(GBM gbm)
+
+# HWVideoTextureDecoder.cpp includes EGL/egl.h, GL/gl.h and gbm.h unconditionally,
+# so all three must be present or the translation unit will not compile.  Guarding
+# on any single one of them breaks the configurations missing the others: EGL alone
+# fails on a box with the proprietary NVIDIA stack and no mesa-libgbm-devel, GBM
+# alone fails wherever gbm.pc is installed without egl.pc.  They are independent
+# pkg-config probes, so one does not imply the others.  Decide once here and use
+# the result for the source guard, the feature macro and the test target, so they
+# can never disagree.
+if(EGL_FOUND AND GL_FOUND AND GBM_FOUND)
+    set(WEK_HAVE_EGL_HWDEC ON)
+else()
+    set(WEK_HAVE_EGL_HWDEC OFF)
+endif()
+
 
 option(BUILD_TESTS "Build backend_scene unit tests" OFF)
 option(BUILD_TOOLS "Build pkg inspection / extraction tools (wp-pkg)" OFF)
