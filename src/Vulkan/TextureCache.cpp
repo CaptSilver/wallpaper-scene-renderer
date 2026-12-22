@@ -442,9 +442,8 @@ CreateImage(const Device& device, VkExtent3D extent, u32 miplevel, VkFormat form
 }
 
 // MEM4: copy mip levels from a single packed staging buffer to the
-// destination image.  Mirrors CopyImageData's shape (begin/barrier-in/N
-// CopyBufferToImage/barrier-out/end/submit) but takes one staging buffer
-// + per-mip bufferOffset instead of N independent buffers.  The
+// destination image (begin/barrier-in/N CopyBufferToImage/barrier-out/
+// end/submit, via SubmitOneShot).  The
 // VkBufferImageCopy::bufferOffset values must be multiples of the
 // format's texel block size — see bytesPerBlockForFormat() in
 // Vulkan/TextureCacheDetail.hpp.
@@ -453,15 +452,7 @@ inline VkResult CopyImageDataWithOffsets(const BufferParameters&      staging,
                                          std::span<const VkExtent3D>  in_exts,
                                          const vvk::Queue& queue, vvk::CommandBuffer& cmd,
                                          const ImageParameters& image) {
-    VkResult result;
-    do {
-        result = cmd.Begin(VkCommandBufferBeginInfo {
-            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-            .pNext = nullptr,
-            .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-        });
-        if (result != VK_SUCCESS) break;
-
+    return SubmitOneShot(queue, cmd, [&](vvk::CommandBuffer& rec_cmd) {
         VkImageSubresourceRange subresourceRange {
             .aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
             .baseMipLevel   = 0,
@@ -469,22 +460,20 @@ inline VkResult CopyImageDataWithOffsets(const BufferParameters&      staging,
             .baseArrayLayer = 0,
             .layerCount     = 1,
         };
-        {
-            VkImageMemoryBarrier in_bar {
-                .sType            = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-                .pNext            = nullptr,
-                .srcAccessMask    = VK_ACCESS_MEMORY_WRITE_BIT,
-                .dstAccessMask    = VK_ACCESS_TRANSFER_WRITE_BIT,
-                .oldLayout        = VK_IMAGE_LAYOUT_UNDEFINED,
-                .newLayout        = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                .image            = image.handle,
-                .subresourceRange = subresourceRange,
-            };
-            cmd.PipelineBarrier(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+        VkImageMemoryBarrier in_bar {
+            .sType            = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .pNext            = nullptr,
+            .srcAccessMask    = VK_ACCESS_MEMORY_WRITE_BIT,
+            .dstAccessMask    = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .oldLayout        = VK_IMAGE_LAYOUT_UNDEFINED,
+            .newLayout        = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            .image            = image.handle,
+            .subresourceRange = subresourceRange,
+        };
+        rec_cmd.PipelineBarrier(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                                 VK_PIPELINE_STAGE_TRANSFER_BIT,
                                 VK_DEPENDENCY_BY_REGION_BIT,
                                 in_bar);
-        }
         VkBufferImageCopy copy {
             .imageSubresource =
                 VkImageSubresourceLayers {
@@ -497,117 +486,24 @@ inline VkResult CopyImageDataWithOffsets(const BufferParameters&      staging,
             copy.bufferOffset              = (VkDeviceSize)mip_offsets[i];
             copy.imageSubresource.mipLevel = (u32)i;
             copy.imageExtent               = in_exts[i];
-            cmd.CopyBufferToImage(
+            rec_cmd.CopyBufferToImage(
                 staging.handle, image.handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, copy);
         }
-        {
-            VkImageMemoryBarrier out_bar {
-                .sType            = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-                .pNext            = nullptr,
-                .srcAccessMask    = VK_ACCESS_TRANSFER_WRITE_BIT,
-                .dstAccessMask    = VK_ACCESS_SHADER_READ_BIT,
-                .oldLayout        = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                .newLayout        = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                .image            = image.handle,
-                .subresourceRange = subresourceRange,
-            };
-            cmd.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
+        VkImageMemoryBarrier out_bar {
+            .sType            = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .pNext            = nullptr,
+            .srcAccessMask    = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask    = VK_ACCESS_SHADER_READ_BIT,
+            .oldLayout        = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+            .newLayout        = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            .image            = image.handle,
+            .subresourceRange = subresourceRange,
+        };
+        rec_cmd.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
                                 VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
                                 VK_DEPENDENCY_BY_REGION_BIT,
                                 out_bar);
-        }
-        result = cmd.End();
-        if (result != VK_SUCCESS) break;
-
-        VkSubmitInfo sub_info {
-            .sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-            .pNext              = nullptr,
-            .commandBufferCount = 1,
-            .pCommandBuffers    = cmd.address(),
-        };
-        result = queue.Submit(sub_info);
-    } while (false);
-    return result;
-}
-
-[[maybe_unused]] inline VkResult CopyImageData(std::span<const BufferParameters> in_bufs,
-                                               std::span<const VkExtent3D>       in_exts,
-                                               const vvk::Queue& queue, vvk::CommandBuffer& cmd,
-                                               const ImageParameters& image) {
-    VkResult result;
-    do {
-        result = cmd.Begin(VkCommandBufferBeginInfo {
-            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-            .pNext = nullptr,
-            .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-        });
-        if (result != VK_SUCCESS) break;
-
-        VkImageSubresourceRange subresourceRange {
-            .aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
-            .baseMipLevel   = 0,
-            .levelCount     = (uint32_t)in_bufs.size(),
-            .baseArrayLayer = 0,
-            .layerCount     = 1,
-        };
-        {
-            VkImageMemoryBarrier in_bar {
-                .sType            = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-                .pNext            = nullptr,
-                .srcAccessMask    = VK_ACCESS_MEMORY_WRITE_BIT,
-                .dstAccessMask    = VK_ACCESS_TRANSFER_WRITE_BIT,
-                .oldLayout        = VK_IMAGE_LAYOUT_UNDEFINED,
-                .newLayout        = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                .image            = image.handle,
-                .subresourceRange = subresourceRange,
-            };
-            cmd.PipelineBarrier(VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                                VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                VK_DEPENDENCY_BY_REGION_BIT,
-                                in_bar);
-        }
-        VkBufferImageCopy copy {
-            .imageSubresource =
-                VkImageSubresourceLayers {
-                    .aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT,
-                    .baseArrayLayer = 0,
-                    .layerCount     = 1,
-                },
-        };
-        for (usize i = 0; i < in_bufs.size(); i++) {
-            copy.imageSubresource.mipLevel = (u32)i;
-            copy.imageExtent               = in_exts[i];
-            cmd.CopyBufferToImage(
-                in_bufs[i].handle, image.handle, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, copy);
-        }
-        {
-            VkImageMemoryBarrier out_bar {
-                .sType            = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
-                .pNext            = nullptr,
-                .srcAccessMask    = VK_ACCESS_TRANSFER_WRITE_BIT,
-                .dstAccessMask    = VK_ACCESS_SHADER_READ_BIT,
-                .oldLayout        = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                .newLayout        = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                .image            = image.handle,
-                .subresourceRange = subresourceRange,
-            };
-            cmd.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                                VK_DEPENDENCY_BY_REGION_BIT,
-                                out_bar);
-        }
-        result = cmd.End();
-        if (result != VK_SUCCESS) break;
-
-        VkSubmitInfo sub_info {
-            .sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-            .pNext              = nullptr,
-            .commandBufferCount = 1,
-            .pCommandBuffers    = cmd.address(),
-        };
-        result = queue.Submit(sub_info);
-    } while (false);
-    return result;
+    });
 }
 } // namespace
 
