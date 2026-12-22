@@ -14,6 +14,22 @@ namespace wallpaper
 namespace vulkan
 {
 
+namespace detail
+{
+// Depth-as-sampled-image gate: optimal tiling is the predicate because
+// linear tiling is rarely populated for depth formats, so testing it would
+// turn the sampled-depth path off on every real GPU.
+inline bool d32Sampleable(const VkFormatProperties& props) {
+    return (props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0;
+}
+
+// VMA only reads driver-reported heap budgets when told the extension is on;
+// without the flag it falls back to its own bookkeeping.
+inline VmaAllocatorCreateFlags memoryBudgetVmaFlags(bool memory_budget_supported) {
+    return memory_budget_supported ? VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT : 0;
+}
+} // namespace detail
+
 namespace queue_selection
 {
 // First family that appears in BOTH lists, else UINT32_MAX.  Used by

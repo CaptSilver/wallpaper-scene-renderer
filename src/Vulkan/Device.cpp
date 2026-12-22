@@ -209,8 +209,7 @@ bool Device::Create(Instance& inst, std::span<const Extension> exts, VkExtent2D 
     // gets the 1x1 fallback texture in place of a sampleable depth image.
     {
         const VkFormatProperties fmt_props = inst.gpu().GetFormatProperties(VK_FORMAT_D32_SFLOAT);
-        device.m_d32_sampleable =
-            (fmt_props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0;
+        device.m_d32_sampleable            = detail::d32Sampleable(fmt_props);
         LOG_INFO("D32_SFLOAT optimal-tiling sampled-image support: %s",
                  device.m_d32_sampleable ? "yes" : "no");
     }
@@ -251,8 +250,9 @@ bool Device::Create(Instance& inst, std::span<const Extension> exts, VkExtent2D 
         allocatorInfo.physicalDevice         = *device.m_gpu;
         allocatorInfo.device                 = *device.m_device;
         allocatorInfo.instance               = *inst.inst();
-        if (device.supportExt(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME)) {
-            allocatorInfo.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
+        const bool budget_ext = device.supportExt(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+        allocatorInfo.flags |= detail::memoryBudgetVmaFlags(budget_ext);
+        if (budget_ext) {
             LOG_INFO("VMA: VK_EXT_memory_budget enabled (driver-reported VRAM pressure)");
         } else {
             LOG_INFO("VMA: VK_EXT_memory_budget not supported "

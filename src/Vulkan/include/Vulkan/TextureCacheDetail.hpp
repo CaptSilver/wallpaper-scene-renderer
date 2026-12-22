@@ -85,9 +85,8 @@ inline std::size_t bytesPerBlockForFormat(VkFormat fmt) {
 }
 
 // Pack a sequence of mip-source byte arrays into a destination buffer at
-// the offsets computed by mipOffsets().  Mirrors the memcpy loop in
-// TextureCache::CreateTex(Image&) so the loop can be exercised without a
-// Vulkan device.
+// the offsets computed by mipOffsets().  TextureCache::buildImageSlots packs
+// each slot through this, so it can be exercised without a Vulkan device.
 //
 // Callers pass dst as a pre-sized buffer (at least packedTotalBytes() bytes).
 inline void packMipsIntoBuffer(std::span<const std::pair<const std::uint8_t*, std::size_t>> mips,

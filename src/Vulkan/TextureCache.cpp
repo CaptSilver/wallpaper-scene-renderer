@@ -673,10 +673,13 @@ void TextureCache::buildImageSlots(Image& image, ImageSlots& img_slots, usize& s
         }
         {
             auto* dst = static_cast<std::uint8_t*>(mapped.data);
-            for (usize j = 0; j < image_slot.mipmaps.size(); j++) {
-                const auto& image_data = image_slot.mipmaps[j];
-                memcpy(dst + offsets[j], image_data.data.get(), (u32)image_data.size);
+            std::vector<std::pair<const std::uint8_t*, std::size_t>> mips;
+            mips.reserve(image_slot.mipmaps.size());
+            for (const auto& image_data : image_slot.mipmaps) {
+                mips.emplace_back(reinterpret_cast<const std::uint8_t*>(image_data.data.get()),
+                                  static_cast<std::size_t>(image_data.size));
             }
+            detail::packMipsIntoBuffer(mips, offsets, dst);
             staging.handle.UnMapMemory();
         }
 

@@ -49,13 +49,9 @@ TEST_SUITE("Device::HeapBudget contract") {
             "GetHeapBudgets must return std::array sized to VK_MAX_MEMORY_HEAPS");
     }
 
-    TEST_CASE("VK_EXT_memory_budget is the gate string for VMA flag") {
-        // Pin the predicate that Device::Create uses: the VMA
-        // VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT must only be set when
-        // supportExt(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME) is true.  A typo
-        // here would silently regress us to allocator-internal bookkeeping
-        // even on drivers that advertise the extension.
-        const char* name = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
-        CHECK(std::string_view { name } == "VK_EXT_memory_budget");
+    TEST_CASE("memory budget flag is set only when the extension is supported") {
+        using wallpaper::vulkan::detail::memoryBudgetVmaFlags;
+        CHECK(memoryBudgetVmaFlags(true) == VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT);
+        CHECK(memoryBudgetVmaFlags(false) == 0);
     }
 }

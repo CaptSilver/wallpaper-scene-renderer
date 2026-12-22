@@ -22,50 +22,6 @@ using wallpaper::vulkan::detail::planUploadPublish;
 using wallpaper::vulkan::detail::shouldLogUploadFailure;
 using wallpaper::vulkan::detail::StagingMapStatus;
 
-namespace
-{
-
-// Counts the staging-buffer allocations a CreateTex-shaped loop performs,
-// given an injected "allocate" callback.  The OLD per-mip-allocation shape
-// records N allocations (one per mip).  The packed-single-buffer shape
-// records exactly 1.  The body deliberately matches the production shape
-// in shape (loop over mips, write each into staging) so a refactor of the
-// real code that regresses to per-mip allocation would also regress this
-// simulator if it were updated in lock-step.
-struct AllocCounter {
-    std::size_t calls { 0 };
-    std::size_t total_bytes { 0 };
-};
-
-// Packed-buffer simulator: one allocation sized to the sum of mip sizes,
-// then per-mip memcpy at the computed offset.  This is the shape
-// CreateTex(Image&) takes post-MEM4.
-inline std::size_t simulatePackedAllocCount(
-    std::span<const std::size_t> mip_sizes,
-    std::size_t                  blockSize,
-    AllocCounter&                counter) {
-    const auto        offsets = mipOffsets(mip_sizes, blockSize);
-    const std::size_t total   = packedTotalBytes(mip_sizes, offsets);
-    if (total > 0) {
-        counter.calls += 1;
-        counter.total_bytes += total;
-    }
-    return offsets.size();
-}
-
-// Per-mip simulator: one allocation per mip (the legacy shape).
-inline std::size_t simulatePerMipAllocCount(
-    std::span<const std::size_t> mip_sizes,
-    AllocCounter&                counter) {
-    for (auto size : mip_sizes) {
-        counter.calls += 1;
-        counter.total_bytes += size;
-    }
-    return mip_sizes.size();
-}
-
-} // namespace
-
 TEST_SUITE("TextureCache per-mip staging") {
 
     TEST_CASE("mipOffsets: empty input -> empty offsets") {
@@ -191,79 +147,6 @@ TEST_SUITE("TextureCache per-mip staging") {
         CHECK(total == 32u);
         for (std::size_t i = 0; i < 16; ++i) CHECK(dst[i] == 0x11);
         for (std::size_t i = 16; i < 32; ++i) CHECK(dst[i] == 0x22);
-    }
-
-    // -- The load-time allocation-count invariant --------------------------
-    //
-    // These cases pin the *invariant* MEM4 changes: a CreateTex(Image&)
-    // call that uploads a texture with N mip levels must allocate exactly
-    // ONE staging buffer, not N.  The harness mirrors the production
-    // shape (loop over mips, copy each into staging) and counts the
-    // staging-buffer allocations the loop would issue.
-    TEST_CASE(
-        "load-time staging allocations: packed shape allocates exactly 1 buffer per "
-        "texture with N=8 mips") {
-        std::vector<std::size_t> sizes = {
-            1024 * 1024 * 4, 512 * 512 * 4, 256 * 256 * 4, 128 * 128 * 4,
-            64 * 64 * 4,     32 * 32 * 4,   16 * 16 * 4,   8 * 8 * 4,
-        };
-        REQUIRE(sizes.size() == 8u);
-        AllocCounter counter {};
-        const auto   mip_count = simulatePackedAllocCount(sizes, /*blockSize=*/1, counter);
-        CHECK(mip_count == 8u);
-        CHECK(counter.calls == 1u);
-        // total_bytes equals the sum of all mip sizes (no per-mip overhead).
-        std::size_t expected = 0;
-        for (auto s : sizes) expected += s;
-        CHECK(counter.total_bytes == expected);
-    }
-
-    TEST_CASE(
-        "load-time staging allocations: legacy per-mip shape allocates N times (regression "
-        "characterisation)") {
-        std::vector<std::size_t> sizes = {
-            1024 * 1024 * 4, 512 * 512 * 4, 256 * 256 * 4, 128 * 128 * 4,
-            64 * 64 * 4,     32 * 32 * 4,   16 * 16 * 4,   8 * 8 * 4,
-        };
-        AllocCounter counter {};
-        const auto   mip_count = simulatePerMipAllocCount(sizes, counter);
-        CHECK(mip_count == 8u);
-        // The PRE-MEM4 shape would allocate once per mip; this case
-        // documents that pre-existing behaviour for completeness.
-        CHECK(counter.calls == 8u);
-    }
-
-    TEST_CASE(
-        "load-time staging allocations: empty mip list does not allocate") {
-        std::vector<std::size_t> sizes;
-        AllocCounter             counter {};
-        const auto               mip_count = simulatePackedAllocCount(sizes, 1, counter);
-        CHECK(mip_count == 0u);
-        CHECK(counter.calls == 0u);
-        CHECK(counter.total_bytes == 0u);
-    }
-
-    TEST_CASE(
-        "load-time staging allocations: BC3 13-mip chain still allocates exactly 1 buffer") {
-        // BC3 (block size 16): a 4K texture mip chain.  Sizes here are
-        // already block-multiples so no per-mip round-up consumes bytes.
-        std::vector<std::size_t> sizes;
-        for (int dim = 4096; dim >= 4; dim /= 2) {
-            // BC3 stores one byte per pixel after block compression
-            // (16 bytes per 4x4 block = 1 byte/pixel effective).
-            sizes.push_back(static_cast<std::size_t>(dim) * dim);
-        }
-        // include the smallest mips (compressed formats keep one block
-        // minimum even below 4x4)
-        sizes.push_back(16);
-        sizes.push_back(16);
-        AllocCounter counter {};
-        const auto   mip_count = simulatePackedAllocCount(
-            sizes,
-            bytesPerBlockForFormat(VK_FORMAT_BC3_UNORM_BLOCK),
-            counter);
-        CHECK(mip_count == sizes.size());
-        CHECK(counter.calls == 1u);
     }
 }
 

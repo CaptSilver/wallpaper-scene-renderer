@@ -16,28 +16,17 @@ TEST_SUITE("Device::d32_sampleable") {
         CHECK(dev.d32_sampleable() == false);
     }
 
-    // Pin the probe semantics: m_d32_sampleable must be true iff the
-    // optimalTilingFeatures bitfield contains VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT.
-    // This is a contract test, not a behaviour test — the live probe in
-    // Device::Create is exercised by the integration test in preflight.sh.
-    TEST_CASE("probe predicate uses SAMPLED_IMAGE_BIT on optimalTilingFeatures") {
+    TEST_CASE("d32Sampleable follows optimalTilingFeatures SAMPLED_IMAGE_BIT") {
         VkFormatProperties props {};
         props.optimalTilingFeatures = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
-        // The probe we will write in Device.cpp must use this exact test.
-        bool sampleable = (props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0;
-        CHECK(sampleable == true);
+        CHECK(wallpaper::vulkan::detail::d32Sampleable(props));
 
         props.optimalTilingFeatures = 0;
-        sampleable = (props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0;
-        CHECK(sampleable == false);
+        CHECK_FALSE(wallpaper::vulkan::detail::d32Sampleable(props));
 
-        // linearTilingFeatures must NOT be the predicate (linear tiling is
-        // rarely populated for depth formats; using it would gate path A off
-        // on every real GPU).
-        props.optimalTilingFeatures = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
-        props.linearTilingFeatures  = 0;
-        sampleable = (props.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT) != 0;
-        CHECK(sampleable == true);
+        // Linear tiling alone must not enable the path.
+        props.linearTilingFeatures = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
+        CHECK_FALSE(wallpaper::vulkan::detail::d32Sampleable(props));
     }
 }
 
