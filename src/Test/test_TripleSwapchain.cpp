@@ -391,14 +391,30 @@ struct AsyncHandoff {
         return vulkan.empty() && gl.empty() && ! signalled_twice;
     }
 
-    // As drawFrameOffscreen: submit, wait for the GPU if the plan says so, publish.
+    // Waits for the renderer's queue to run dry, which is what waiting for the
+    // drain's fence amounts to; Qt's queue keeps going alongside.  False if the
+    // renderer's queue is stuck.
+    bool settleVulkan() {
+        for (bool moved = true; moved && ! vulkan.empty();) {
+            const bool gl_moved = advance(gl);
+            moved               = advance(vulkan) || gl_moved;
+        }
+        return vulkan.empty() && ! signalled_twice;
+    }
+
+    // As drawFrameOffscreen: drain in a submit of its own and wait for just that
+    // on the CPU, then submit the frame, which only signals, and publish without
+    // waiting for it.  The drain's wait is the only thing the CPU waits for, so
+    // the frame's GPU work overlaps with the next CPU frame.
     bool produce() {
         Image*     img  = chain.getInprogress();
         const auto sync = wallpaper::PlanExSubmitSync(chain.inprogressWait(), true);
+        if (sync.drain_submit) {
+            vulkan.push_back({ &of(render_done, img), false });
+            if (! settleVulkan()) return false;
+        }
         if (sync.wait_release) vulkan.push_back({ &of(release, img), false });
-        if (sync.wait_render_done) vulkan.push_back({ &of(render_done, img), false });
         if (sync.signal_render_done) vulkan.push_back({ &of(render_done, img), true });
-        if (sync.finish_before_publish && ! settle()) return false;
         chain.renderFrame();
         return true;
     }

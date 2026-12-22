@@ -7,27 +7,32 @@ namespace wallpaper
 {
 
 // The semaphore traffic of one submit that renders into an exported
-// ex-swapchain image.  See TripleSwapchain for what each semaphore orders.
+// ex-swapchain image: what the frame's own submit waits on and signals, and
+// whether a separate submit drains render-done first.  See TripleSwapchain for what each semaphore
+// orders.
 struct ExSubmitSync {
     bool wait_release { false };
-    bool wait_render_done { false };
     bool signal_render_done { false };
-    // Publish the image only once this submit has finished on the GPU.  A submit
-    // that drains render-done also signals it again.  The consumer waits on that
-    // same semaphore as soon as it gets the image, and nothing orders its wait
-    // behind the drain: if it runs first it takes the signal the drain is waiting
-    // for, the submit never finishes, and everything behind it on either side
-    // hangs (a binary semaphore may have only one queue waiting on it at a time).
-    bool finish_before_publish { false };
+    // Drain a dropped frame's render-done in a submit of its own, ahead of the
+    // frame's.  The drain only waits.  The frame's own submit then signals
+    // render-done again, and the consumer waits on that same semaphore as soon
+    // as it gets the image.
+    // Nothing orders its wait behind the drain: if it ran first it would take
+    // the signal the drain is waiting for, the drain would never finish, and
+    // everything behind it on either side would hang (a binary semaphore may
+    // have only one queue waiting on it at a time).  So the renderer waits for
+    // the drain submit on the CPU before it submits the signal and publishes.
+    // That wait is short, since the frame that signalled render-done retired
+    // long ago, and the frame itself then overlaps with the CPU as usual.
+    bool drain_submit { false };
 };
 
 inline ExSubmitSync PlanExSubmitSync(ExInprogressWait wait, bool interop_sync) {
     if (! interop_sync) return {};
     return ExSubmitSync {
-        .wait_release          = wait == ExInprogressWait::Release,
-        .wait_render_done      = wait == ExInprogressWait::DrainRenderDone,
-        .signal_render_done    = true,
-        .finish_before_publish = wait == ExInprogressWait::DrainRenderDone,
+        .wait_release       = wait == ExInprogressWait::Release,
+        .signal_render_done = true,
+        .drain_submit       = wait == ExInprogressWait::DrainRenderDone,
     };
 }
 

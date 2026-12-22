@@ -141,10 +141,11 @@ struct VulkanRender::Impl {
     void compileRenderGraph(Scene&, rg::RenderGraph&);
     void UpdateCameraFillMode(Scene&, wallpaper::FillMode);
 
-    bool initRes();
-    void drawFrameSwapchain();
-    void drawFrameOffscreen();
-    void setRenderTargetSize(Scene&, rg::RenderGraph&);
+    bool     initRes();
+    void     drawFrameSwapchain();
+    void     drawFrameOffscreen();
+    VkResult drainRenderDone(size_t slot);
+    void     setRenderTargetSize(Scene&, rg::RenderGraph&);
 
     // Routes a failed frame cycle into the device-lost recovery.  A submit
     // failure other than DEVICE_LOST (e.g. out of memory) leaves the slot's
@@ -203,6 +204,10 @@ struct VulkanRender::Impl {
     std::unique_ptr<VulkanExSwapchain>              m_ex_swapchain;
     std::array<RenderingResources, kFramesInFlight> m_rendering_resources;
     uint64_t                                        m_frame_index { 0 };
+
+    // Per slot, for the submit that drains a dropped frame's render-done.  Made
+    // on first use, unsignalled, and reset after every wait.
+    std::array<vvk::Fence, kFramesInFlight> m_fence_drain;
 
     // Swapchain synchronization semaphores — one pair per in-flight slot.
     std::array<vvk::Semaphore, kFramesInFlight> m_sem_image_available;
@@ -1113,6 +1118,7 @@ void VulkanRender::Impl::destroy() {
         for (uint32_t i = 0; i < kFramesInFlight; ++i) {
             m_sem_image_available[i].reset();
             m_rendering_resources[i].fence_frame.reset();
+            m_fence_drain[i].reset();
         }
         m_sem_render_finished.clear();
 
@@ -1489,6 +1495,39 @@ void VulkanRender::Impl::drawFrameSwapchain() {
         dumpPassesIfRequested();
     }
 }
+// Consumes a dropped frame's render-done in a submit that does nothing else,
+// and returns once the GPU has run it.  The consumer can then take the image
+// without racing the drain for the signal.  The frame that signalled
+// render-done has retired by now, so the wait is short and the frame's own
+// submit still overlaps with the CPU.
+VkResult VulkanRender::Impl::drainRenderDone(size_t slot) {
+    auto& fence = m_fence_drain[slot];
+    if (! fence) {
+        const VkResult made = m_device->handle().CreateFence(
+            VkFenceCreateInfo { .sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO, .pNext = nullptr },
+            fence);
+        if (made != VK_SUCCESS) return made;
+    }
+    const VkSemaphore          wait_sem   = m_ex_swapchain->inprogressRenderDone();
+    const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+    VkSubmitInfo               drain {
+        .sType              = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+        .pNext              = nullptr,
+        .waitSemaphoreCount = 1,
+        .pWaitSemaphores    = &wait_sem,
+        .pWaitDstStageMask  = &wait_stage,
+    };
+    if (const VkResult r = m_device->graphics_queue().handle.Submit(drain, *fence); r != VK_SUCCESS)
+        return r;
+    const VkResult waited = waitFenceWithRetry(
+        [&fence](uint64_t wait_ns) {
+            return fence.Wait(wait_ns);
+        },
+        vk_wait_time);
+    if (waited != VK_SUCCESS) return waited;
+    return fence.Reset();
+}
+
 void VulkanRender::Impl::drawFrameOffscreen() {
     WEK_PROFILE_SCOPE("VulkanRender::drawFrameOffscreen");
     const size_t        slot  = m_frame_index % kFramesInFlight;
@@ -1574,19 +1613,20 @@ void VulkanRender::Impl::drawFrameOffscreen() {
                 },
             .submit =
                 [&]() {
-                    const VkSemaphore wait_sem = sync.wait_release
-                                                     ? m_ex_swapchain->inprogressRelease()
-                                                     : m_ex_swapchain->inprogressRenderDone();
+                    if (sync.drain_submit) {
+                        const VkResult drained = drainRenderDone(slot);
+                        if (drained != VK_SUCCESS) return drained;
+                    }
+                    const VkSemaphore          wait_sem   = m_ex_swapchain->inprogressRelease();
                     const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
                     const VkSemaphore          signal_sem = m_ex_swapchain->inprogressRenderDone();
-                    const bool                 waits = sync.wait_release || sync.wait_render_done;
 
                     VkSubmitInfo sub_info {
                         .sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO,
                         .pNext                = nullptr,
-                        .waitSemaphoreCount   = waits ? 1u : 0u,
-                        .pWaitSemaphores      = waits ? &wait_sem : nullptr,
-                        .pWaitDstStageMask    = waits ? &wait_stage : nullptr,
+                        .waitSemaphoreCount   = sync.wait_release ? 1u : 0u,
+                        .pWaitSemaphores      = sync.wait_release ? &wait_sem : nullptr,
+                        .pWaitDstStageMask    = sync.wait_release ? &wait_stage : nullptr,
                         .commandBufferCount   = 1,
                         .pCommandBuffers      = rr.command.address(),
                         .signalSemaphoreCount = sync.signal_render_done ? 1u : 0u,
@@ -1601,11 +1641,11 @@ void VulkanRender::Impl::drawFrameOffscreen() {
     if (! checkFrameCycle(cycle, stranded) || ! submitted) return;
     m_rt_ts_pending[slot] = m_rt_ts_recorded;
 
-    // Wait for this slot's work before publishing in two cases: a
-    // screenshot/pass-dump reads the output image, or the submit drained a
-    // dropped frame's render-done (see ExSubmitSync::finish_before_publish).
-    // Same per-slot fence wait as the swapchain path.  Every other frame is
-    // published straight after the submit.
+    // Wait for this slot's work before publishing only when a screenshot or
+    // pass-dump reads the output image.  Same per-slot fence wait as the
+    // swapchain path.  Every other frame is published straight after the submit;
+    // a dropped frame's render-done was already drained and waited for in
+    // drainRenderDone (see ExSubmitSync::drain_submit).
     bool need_readback = false;
     {
         std::lock_guard<std::mutex> lock(m_screenshot_mutex);
@@ -1615,7 +1655,7 @@ void VulkanRender::Impl::drawFrameOffscreen() {
         std::lock_guard<std::mutex> lock(m_pass_dump_mutex);
         need_readback |= ! m_pending_pass_dump_dir.empty();
     }
-    if (need_readback || sync.finish_before_publish) {
+    if (need_readback) {
         VVK_CHECK_DEVICE_LOST(waitFenceWithRetry(
             [&rr](uint64_t wait_ns) {
                 return rr.fence_frame.Wait(wait_ns);

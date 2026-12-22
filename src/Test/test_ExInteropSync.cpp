@@ -14,7 +14,7 @@ TEST_SUITE("ExInteropSync") {
                            ExInprogressWait::DrainRenderDone }) {
             auto plan = PlanExSubmitSync(wait, false);
             CHECK_FALSE(plan.wait_release);
-            CHECK_FALSE(plan.wait_render_done);
+            CHECK_FALSE(plan.drain_submit);
             CHECK_FALSE(plan.signal_render_done);
         }
     }
@@ -30,27 +30,27 @@ TEST_SUITE("ExInteropSync") {
     TEST_CASE("an image that was never presented is rendered without waiting") {
         auto plan = PlanExSubmitSync(ExInprogressWait::None, true);
         CHECK_FALSE(plan.wait_release);
-        CHECK_FALSE(plan.wait_render_done);
+        CHECK_FALSE(plan.drain_submit);
     }
 
     TEST_CASE("an image the consumer retired waits for its release only") {
         auto plan = PlanExSubmitSync(ExInprogressWait::Release, true);
         CHECK(plan.wait_release);
-        CHECK_FALSE(plan.wait_render_done);
+        CHECK_FALSE(plan.drain_submit);
     }
 
-    TEST_CASE("a dropped frame's image consumes its own render-done before signalling it again") {
+    TEST_CASE("a dropped frame's render-done is drained in its own submit ahead of the frame") {
         auto plan = PlanExSubmitSync(ExInprogressWait::DrainRenderDone, true);
-        CHECK(plan.wait_render_done);
+        CHECK(plan.drain_submit);
         CHECK_FALSE(plan.wait_release);
+        // The frame itself only signals, so it is not held up behind the drain.
+        CHECK(plan.signal_render_done);
     }
 
-    TEST_CASE("only a submit that drains render-done has to finish before its image is published") {
-        CHECK(PlanExSubmitSync(ExInprogressWait::DrainRenderDone, true).finish_before_publish);
-        CHECK_FALSE(PlanExSubmitSync(ExInprogressWait::Release, true).finish_before_publish);
-        CHECK_FALSE(PlanExSubmitSync(ExInprogressWait::None, true).finish_before_publish);
-        CHECK_FALSE(
-            PlanExSubmitSync(ExInprogressWait::DrainRenderDone, false).finish_before_publish);
+    TEST_CASE("only a dropped frame's image needs a drain submit") {
+        CHECK_FALSE(PlanExSubmitSync(ExInprogressWait::Release, true).drain_submit);
+        CHECK_FALSE(PlanExSubmitSync(ExInprogressWait::None, true).drain_submit);
+        CHECK_FALSE(PlanExSubmitSync(ExInprogressWait::DrainRenderDone, false).drain_submit);
     }
 
     TEST_CASE("sync is on when GL can import semaphores and nothing turns it off") {
