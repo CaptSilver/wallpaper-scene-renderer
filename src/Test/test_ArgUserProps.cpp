@@ -8,6 +8,7 @@
 #include <chrono>
 #include <limits>
 #include <memory>
+#include <sstream>
 #include <thread>
 
 TEST_SUITE("standalone_view::arg user-props JSON") {
@@ -34,6 +35,23 @@ TEST_SUITE("standalone_view::arg user-props JSON") {
 
     TEST_CASE("BuildRuntimeUserPropsJson wraps a delta -- no base merge") {
         CHECK(BuildRuntimeUserPropsJson({ "blurfront=false" }) == R"({"blurfront":false})");
+    }
+}
+
+TEST_SUITE("standalone_view::arg help text") {
+    TEST_CASE("the cache-path help names the on-disk default, not an in-memory one") {
+        argparse::ArgumentParser arg("viewer");
+        char                     prog[]   = "viewer";
+        char                     assets[] = "assets";
+        char                     scene[]  = "scene.pkg";
+        char*                    argv[]   = { prog, assets, scene };
+        setAndParseArg(arg, 3, argv);
+
+        std::ostringstream help;
+        help << arg;
+        const std::string text = help.str();
+        CHECK(text.find("in-memory") == std::string::npos);
+        CHECK(text.find("wescene-renderer") != std::string::npos);
     }
 }
 

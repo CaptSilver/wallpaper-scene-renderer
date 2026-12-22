@@ -95,8 +95,9 @@ void setAndParseArg(argparse::ArgumentParser& arg, int argc, char** argv) {
         .append();
 
     arg.add_argument("-C", OPT_CACHE_PATH)
-        .help("directory for the SPIR-V shader cache (defaults to in-memory; "
-              "persisting it across runs avoids re-compiling shaders)")
+        .help("directory for the SPIR-V shader cache (default: "
+              "$XDG_CACHE_HOME/wescene-renderer, shared with the installed plugin; "
+              "point it at an empty directory for a cold shader compile)")
         .default_value(std::string())
         .nargs(1)
         .append();
