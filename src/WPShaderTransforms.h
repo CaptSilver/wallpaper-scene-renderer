@@ -7,6 +7,7 @@
 #include <cctype>
 #include <fstream>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <regex>
 #include <set>
@@ -361,6 +362,29 @@ inline std::string TranslateGeometryShader(const std::string& src) {
     return result;
 }
 
+// regex_replace that skips a match whose first character continues a longer token
+// (preceded by '.' or a word character). std::regex has no lookbehind, so when the operand's
+// base can't take part in a match ("p[0].x % 2", "f(a).x % 2", ".5 % 2") the search retries
+// from the member or digits after it and would rewrite "p[0].x % 2" to "p[0].int(x) % 2".
+inline std::string ReplaceStandaloneMatches(const std::string& src, const std::regex& re,
+                                            const char* fmt) {
+    std::string result;
+    auto        last = src.cbegin();
+    for (std::sregex_iterator it(src.cbegin(), src.cend(), re), end; it != end; ++it) {
+        const std::smatch& m = *it;
+        if (m[0].first != src.cbegin()) {
+            const char prev = *std::prev(m[0].first);
+            if (prev == '.' || std::isalnum(static_cast<unsigned char>(prev)) || prev == '_')
+                continue;
+        }
+        result.append(last, m[0].first);
+        result += m.format(fmt);
+        last = m[0].second;
+    }
+    result.append(last, src.cend());
+    return result;
+}
+
 // ---------------------------------------------------------------------------
 // FixImplicitConversions
 // ---------------------------------------------------------------------------
@@ -386,18 +410,20 @@ inline std::string FixImplicitConversions(const std::string& src) {
         // where WORD is uint: "uint + int" and "uint % int" are both GLSL errors.
         // Fix: uint VAR = uint((int(WORD) OP int_lit) % N)
         {
-            thread_local const std::regex re(R"(\buint\s+(\w+)\s*=\s*\((\w+)\s*([\+\-])\s*(\d+)\)\s*%\s*(\d+\b))");
-            result = std::regex_replace(result, re, "uint $1 = uint((int($2) $3 $4) % $5)");
+            thread_local const std::regex re(
+                R"(\buint\s+(\w+)\s*=\s*\(((?:\d+\.\d*|\w+)(?:\.\w+)*)\s*([\+\-])\s*(\d+)\)\s*%\s*(\d+\b))");
+            result = ReplaceStandaloneMatches(result, re, "uint $1 = uint((int($2) $3 $4) % $5)");
         }
         // Special case: uint VAR = EXPR % N;  →  uint VAR = uint(int(EXPR) % N);
         {
-            thread_local const std::regex re(R"(\buint\s+(\w+)\s*=\s*\b(\w+)\s*%\s*(\d+\b))");
-            result = std::regex_replace(result, re, "uint $1 = uint(int($2) % $3)");
+            thread_local const std::regex re(
+                R"(\buint\s+(\w+)\s*=\s*\b((?:\d+\.\d*|\w+)(?:\.\w+)*)\s*%\s*(\d+\b))");
+            result = ReplaceStandaloneMatches(result, re, "uint $1 = uint(int($2) % $3)");
         }
         // General case: EXPR % N  →  int(EXPR) % N
         {
-            thread_local const std::regex re(R"(\b(\w+)\s*%\s*(\d+\b))");
-            result = std::regex_replace(result, re, "int($1) % $2");
+            thread_local const std::regex re(R"(\b((?:\d+\.\d*|\w+)(?:\.\w+)*)\s*%\s*(\d+\b))");
+            result = ReplaceStandaloneMatches(result, re, "int($1) % $2");
         }
     }
 

@@ -451,6 +451,41 @@ TEST_SUITE("FixImplicitConversions") {
         CHECK_EQ(FixImplicitConversions(in), out);
     }
 
+    TEST_CASE("general modulo keeps a member access intact") {
+        CHECK_EQ(FixImplicitConversions("x = p.x % 2;"), "x = int(p.x) % 2;");
+        CHECK_EQ(FixImplicitConversions("x = a.b.c % 4;"), "x = int(a.b.c) % 4;");
+    }
+
+    TEST_CASE("general modulo keeps a float literal intact") {
+        CHECK_EQ(FixImplicitConversions("x = 1.5 % 2;"), "x = int(1.5) % 2;");
+    }
+
+    TEST_CASE("general modulo at the start of the source is rewritten") {
+        CHECK_EQ(FixImplicitConversions("p.x % 2"), "int(p.x) % 2");
+    }
+
+    TEST_CASE("general modulo leaves an operand it cannot take whole untouched") {
+        // The base token ("p[0]", "f(a)", ".5") cannot start a match, but the member or
+        // digits after it can. Those must not be rewritten to "p[0].int(x) % 2".
+        CHECK_EQ(FixImplicitConversions("x = p[0].x % 2;"), "x = p[0].x % 2;");
+        CHECK_EQ(FixImplicitConversions("x = f(a).x % 2;"), "x = f(a).x % 2;");
+        CHECK_EQ(FixImplicitConversions("x = .5 % 2;"), "x = .5 % 2;");
+    }
+
+    TEST_CASE("uint = member % N") {
+        CHECK_EQ(FixImplicitConversions("uint i = v.x % 8;"), "uint i = uint(int(v.x) % 8);");
+    }
+
+    TEST_CASE("uint = (member + lit) % N") {
+        CHECK_EQ(FixImplicitConversions("uint b = (a.x + 1) % 32;"),
+                 "uint b = uint((int(a.x) + 1) % 32);");
+    }
+
+    TEST_CASE("modulo already wrapped in int() is not wrapped again") {
+        std::string in = "x = int(p.x) % 2;";
+        CHECK_EQ(FixImplicitConversions(in), in);
+    }
+
     // --- Pattern 3: vec2→vec4 upgrade for out-of-range swizzle ---
 
     TEST_CASE("vec2 upgraded to vec4 when .z accessed") {
