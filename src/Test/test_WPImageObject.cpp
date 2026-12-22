@@ -819,3 +819,117 @@ TEST_SUITE("WPImageObject - skybox panorama tex key") {
         CHECK(wpscene::resolveSkyboxTexKey(obj).empty());
     }
 }
+
+TEST_SUITE("WPImageEffect load failure") {
+    TEST_CASE("an effect whose file is missing is marked loadFailed and never builds") {
+        auto vfs = makeAssetsVfs({});
+        auto j   = nlohmann::json::parse(
+            R"({"file": "effects/gone/effect.json", "id": 1, "visible": true})");
+        wpscene::WPImageEffect e;
+        CHECK_FALSE(e.FromJson(j, *vfs));
+        std::vector<wpscene::WPImageEffect> out;
+        wpscene::AppendParsedEffects(nlohmann::json::array({ j }), *vfs, out, 7);
+        REQUIRE(out.size() == 1);
+        CHECK(out[0].loadFailed);
+        CHECK_FALSE(out[0].visible);
+        CHECK(out[0].materials.empty());
+        CHECK(out[0].passes.empty());
+        CHECK_FALSE(wpscene::EffectWouldBuild(out[0], false));
+        // a script-targeted layer builds every effect, but not one with nothing to build
+        CHECK_FALSE(wpscene::EffectWouldBuild(out[0], true));
+    }
+
+    TEST_CASE("a failed effect keeps its slot so later effects keep their JSON index") {
+        auto                                vfs  = makeAssetsVfs({
+            { "effects/ok/effect.json", R"({"passes": [{ "material": "materials/ok.json" }]})" },
+            { "materials/ok.json", R"({"passes": [{ "shader": "flat" }]})" },
+        });
+        auto                                effs = nlohmann::json::parse(R"([
+            {"file": "effects/gone/effect.json", "id": 1, "visible": true},
+            {"file": "effects/ok/effect.json", "id": 2, "visible": true}
+        ])");
+        std::vector<wpscene::WPImageEffect> out;
+        wpscene::AppendParsedEffects(effs, *vfs, out, 7);
+        REQUIRE(out.size() == 2);
+        CHECK(out[0].loadFailed);
+        CHECK_FALSE(wpscene::EffectWouldBuild(out[0], true));
+        CHECK_FALSE(out[1].loadFailed);
+        CHECK(wpscene::EffectWouldBuild(out[1], false));
+        CHECK(out[1].materials.size() == 1);
+    }
+
+    TEST_CASE("an effect with more passes than its file defines is marked loadFailed") {
+        auto                                vfs  = makeAssetsVfs({
+            { "effects/ok/effect.json", R"({"passes": [{ "material": "materials/ok.json" }]})" },
+            { "materials/ok.json", R"({"passes": [{ "shader": "flat" }]})" },
+        });
+        auto                                effs = nlohmann::json::parse(R"([
+            {"file": "effects/ok/effect.json", "id": 1, "visible": true,
+             "passes": [{}, {}]}
+        ])");
+        std::vector<wpscene::WPImageEffect> out;
+        wpscene::AppendParsedEffects(effs, *vfs, out, 7);
+        REQUIRE(out.size() == 1);
+        CHECK(out[0].loadFailed);
+        CHECK(out[0].materials.empty());
+        CHECK(out[0].passes.empty());
+        CHECK_FALSE(wpscene::EffectWouldBuild(out[0], true));
+    }
+
+    TEST_CASE("a failed effect drops its user and script visibility bindings") {
+        auto                                vfs  = makeAssetsVfs({});
+        auto                                effs = nlohmann::json::parse(R"([
+            {"file": "effects/gone/effect.json", "id": 1,
+             "visible": {"script": "return true;", "value": true}}
+        ])");
+        std::vector<wpscene::WPImageEffect> out;
+        wpscene::AppendParsedEffects(effs, *vfs, out, 7);
+        REQUIRE(out.size() == 1);
+        CHECK(out[0].visibleScript.empty());
+        CHECK_FALSE(wpscene::EffectWouldBuild(out[0], false));
+    }
+
+    TEST_CASE("shape-quad object parse keeps a failed effect in place") {
+        auto                   vfs = makeAssetsVfs({});
+        auto                   j   = nlohmann::json::parse(R"({
+            "id": 5, "name": "q", "shape": "quad",
+            "origin": "0 0 0", "scale": "1 1 1", "angles": "0 0 0", "size": "100 100",
+            "effects": [{"file": "effects/gone/effect.json", "id": 6, "visible": true}]
+        })");
+        wpscene::WPImageObject obj;
+        REQUIRE(obj.FromJson(j, *vfs));
+        REQUIRE(obj.effects.size() == 1);
+        CHECK(obj.effects[0].loadFailed);
+        CHECK_FALSE(wpscene::EffectWouldBuild(obj.effects[0], true));
+    }
+
+    TEST_CASE("image object parse keeps a failed effect in place") {
+        auto                   vfs = makeAssetsVfs({
+            { "models/img.json", R"({ "material": "materials/img.json" })" },
+            { "materials/img.json", kFlatMaterial },
+        });
+        auto                   j   = nlohmann::json::parse(R"({
+            "id": 5, "name": "img", "image": "models/img.json",
+            "origin": "0 0 0", "scale": "1 1 1", "angles": "0 0 0", "size": "100 100",
+            "effects": [{"file": "effects/gone/effect.json", "id": 6, "visible": true}]
+        })");
+        wpscene::WPImageObject obj;
+        REQUIRE(obj.FromJson(j, *vfs));
+        REQUIRE(obj.effects.size() == 1);
+        CHECK(obj.effects[0].loadFailed);
+        CHECK_FALSE(wpscene::EffectWouldBuild(obj.effects[0], true));
+    }
+
+    TEST_CASE("text object parse keeps a failed effect in place") {
+        auto                  vfs = makeAssetsVfs({});
+        auto                  j   = nlohmann::json::parse(R"({
+            "id": 5, "name": "t",
+            "effects": [{"file": "effects/gone/effect.json", "id": 6, "visible": true}]
+        })");
+        wpscene::WPTextObject obj;
+        REQUIRE(obj.FromJson(j, *vfs));
+        REQUIRE(obj.effects.size() == 1);
+        CHECK(obj.effects[0].loadFailed);
+        CHECK_FALSE(wpscene::EffectWouldBuild(obj.effects[0], true));
+    }
+}

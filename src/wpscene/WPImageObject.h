@@ -72,7 +72,20 @@ public:
     // layer keeps drawing itself on screen while readers sample an isolated
     // copy of its chain output.  Not a scene.json field.
     bool synthesized_passthrough { false };
+    // The effect file (or one of its materials) failed to load or did not match
+    // the scene's pass overrides.  The entry stays in the layer's effect list so
+    // later effects keep their scene.json index, but it carries nothing and never
+    // builds: an empty built effect would leave the layer's output unwritten.
+    bool loadFailed { false };
+
+    // Drop everything the load produced and mark the effect as not buildable.
+    void MarkLoadFailed();
 };
+
+// Parse each entry of a scene.json "effects" array and append it to `out`,
+// failed ones included (see WPImageEffect::loadFailed).  `objId` is for logging.
+void AppendParsedEffects(const nlohmann::json& effectsArray, fs::VFS& vfs,
+                         std::vector<WPImageEffect>& out, int32_t objId);
 
 class WPImageObject {
 public:
@@ -221,6 +234,7 @@ inline std::string EffectUserPropName(const WPImageEffect& effect) {
 // toggle can show it without a reload.  On a layer a SceneScript reaches with
 // getEffect(...).visible every effect builds.
 inline bool EffectWouldBuild(const WPImageEffect& e, bool layerScriptTargeted) {
+    if (e.loadFailed) return false;
     return e.visible || layerScriptTargeted || ! EffectUserPropName(e).empty() ||
            ! e.visibleScript.empty();
 }

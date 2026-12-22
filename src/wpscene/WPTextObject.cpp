@@ -94,11 +94,7 @@ bool WPTextObject::FromJson(const nlohmann::json& json, fs::VFS& vfs) {
     }
 
     if (json.contains("effects")) {
-        for (const auto& jE : json.at("effects")) {
-            WPImageEffect wpeff;
-            wpeff.FromJson(jE, vfs);
-            effects.push_back(std::move(wpeff));
-        }
+        AppendParsedEffects(json.at("effects"), vfs, effects, id);
     }
 
     LOG_INFO("WPTextObject: id=%d name='%s' font='%s' pointsize=%.1f text='%s'",

@@ -124,6 +124,35 @@ bool WPImageEffect::FromJson(const nlohmann::json& json, fs::VFS& vfs) {
     return true;
 }
 
+void WPImageEffect::MarkLoadFailed() {
+    loadFailed = true;
+    visible    = false;
+    userVisibleRawJson.clear();
+    visibleScript.clear();
+    visibleScriptProperties.clear();
+    materials.clear();
+    passes.clear();
+    commands.clear();
+    fbos.clear();
+}
+
+void wallpaper::wpscene::AppendParsedEffects(const nlohmann::json&       effectsArray,
+                                             wallpaper::fs::VFS&         vfs,
+                                             std::vector<WPImageEffect>& out, int32_t objId) {
+    for (const auto& jE : effectsArray) {
+        WPImageEffect eff;
+        if (! eff.FromJson(jE, vfs)) {
+            std::string file;
+            GET_JSON_NAME_VALUE_NOWARN(jE, "file", file);
+            LOG_ERROR("object %d: effect '%s' failed to load, drawing the layer without it",
+                      objId,
+                      file.c_str());
+            eff.MarkLoadFailed();
+        }
+        out.push_back(std::move(eff));
+    }
+}
+
 bool WPImageEffect::FromFileJson(const nlohmann::json& json, fs::VFS& vfs) {
     GET_JSON_NAME_VALUE(json, "name", name);
     if (json.contains("fbos")) {
@@ -268,11 +297,7 @@ bool WPImageObject::FromJson(const nlohmann::json& json, fs::VFS& vfs, const Mod
         LOG_INFO("shape-quad object id=%d name='%s'", id, name.c_str());
 
         if (json.contains("effects")) {
-            for (const auto& jE : json.at("effects")) {
-                WPImageEffect wpeff;
-                wpeff.FromJson(jE, vfs);
-                effects.push_back(std::move(wpeff));
-            }
+            AppendParsedEffects(json.at("effects"), vfs, effects, id);
         }
         // Shape-quad effects with DIRECTDRAW=1 (e.g. effects/lightshafts in
         // 3287715210) have shaders that already premultiply the output RGB
@@ -395,11 +420,7 @@ bool WPImageObject::FromJson(const nlohmann::json& json, fs::VFS& vfs, const Mod
         material.MergePass(instanceOverride);
     }
     if (json.contains("effects")) {
-        for (const auto& jE : json.at("effects")) {
-            WPImageEffect wpeff;
-            wpeff.FromJson(jE, vfs);
-            effects.push_back(std::move(wpeff));
-        }
+        AppendParsedEffects(json.at("effects"), vfs, effects, id);
     }
     if (json.contains("animationlayers")) {
         for (const auto& jLayer : json.at("animationlayers")) {
