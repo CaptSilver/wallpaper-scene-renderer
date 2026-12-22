@@ -53,6 +53,7 @@
 #include "RenderGraph/RenderGraph.hpp"
 
 #include "VulkanRender/RecoveryBackoff.hpp"
+#include "Vulkan/FenceWaitRetry.hpp"
 #include "VulkanRender/SceneToRenderGraph.hpp"
 #include "VulkanRender/VolumetricChain.hpp"
 #include "VulkanRender/VulkanRender.hpp"
@@ -1826,6 +1827,13 @@ private:
 
             if (main_handler.isGenGraphviz()) m_rg->ToGraphviz("graph.dot");
             m_render->compileRenderGraph(*scene, *m_rg);
+            // A compile that bailed out without flagging the device leaves the
+            // scene undrawn; owe a rebuild so DRAW recovers (with backoff) and
+            // reloads instead of showing nothing until the next scene change.
+            if (vulkan::sceneLoadNeedsRecovery(m_render->passLoaded(), m_render->deviceLost())) {
+                LOG_ERROR("Scene compile did not complete; will rebuild the renderer and reload");
+                m_recovery_backoff.rebuildFailed();
+            }
             m_render->logMemoryStats("compiled");
             m_render->UpdateCameraFillMode(*scene, m_fillmode);
 

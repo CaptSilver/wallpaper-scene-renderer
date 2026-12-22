@@ -773,6 +773,7 @@ VulkanRender::~VulkanRender() {};
 
 bool VulkanRender::inited() const { return pImpl->m_inited; }
 bool VulkanRender::deviceLost() const { return pImpl->m_device_lost; }
+bool VulkanRender::passLoaded() const { return pImpl->m_pass_loaded; }
 bool VulkanRender::deviceLostFromStrandedFence() const {
     return pImpl->m_device_lost && pImpl->m_fence_stranded;
 }

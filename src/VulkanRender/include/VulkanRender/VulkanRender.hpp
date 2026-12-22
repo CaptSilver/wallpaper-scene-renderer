@@ -56,6 +56,9 @@ public:
     ExSwapchain* exSwapchain() const;
     bool         inited() const;
     bool         deviceLost() const;
+    // False after a compileRenderGraph that bailed out before the scene was
+    // uploaded; drawFrame skips every frame until a later compile succeeds.
+    bool passLoaded() const;
     // True when deviceLost() was raised by a submit that failed after its fence
     // was reset (nothing will signal it), rather than by VK_ERROR_DEVICE_LOST.
     bool deviceLostFromStrandedFence() const;

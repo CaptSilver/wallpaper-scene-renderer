@@ -68,4 +68,14 @@ inline VkResult waitUploadFenceOrIdle(const std::function<VkResult(uint64_t)>& w
     return r;
 }
 
+// Whether a scene compile that has just returned left the renderer with nothing
+// to draw and no recovery on its way.  compileRenderGraph returns early on a
+// failed command-buffer Begin/End, fence creation, or a Submit that fails
+// without DEVICE_LOST; none of those flag the device, and drawFrame skips every
+// frame while the pass is unloaded.  A device loss is excluded because the
+// loss recovery already rebuilds and reloads.
+inline bool sceneLoadNeedsRecovery(bool pass_loaded, bool device_lost) {
+    return ! pass_loaded && ! device_lost;
+}
+
 } // namespace wallpaper::vulkan

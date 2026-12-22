@@ -3,6 +3,7 @@
 #include "Vulkan/FenceWaitRetry.hpp"
 #include <vulkan/vulkan.h>
 
+using wallpaper::vulkan::sceneLoadNeedsRecovery;
 using wallpaper::vulkan::waitFenceWithRetry;
 
 TEST_SUITE("VulkanRender fence wait retry") {
@@ -200,5 +201,20 @@ TEST_SUITE("VulkanRender upload fence wait") {
                 return VK_ERROR_OUT_OF_HOST_MEMORY;
             });
         CHECK(r == VK_ERROR_OUT_OF_DEVICE_MEMORY);
+    }
+
+    TEST_CASE("a scene whose compile left no pass loaded needs recovery") {
+        // Begin/End/CreateFence failures and a non-lost Submit failure return
+        // early with neither flag set; nothing else would ever retry.
+        CHECK(sceneLoadNeedsRecovery(false, false));
+    }
+
+    TEST_CASE("a loaded scene needs no recovery") {
+        CHECK_FALSE(sceneLoadNeedsRecovery(true, false));
+    }
+
+    TEST_CASE("a device loss is left to the loss recovery path") {
+        CHECK_FALSE(sceneLoadNeedsRecovery(false, true));
+        CHECK_FALSE(sceneLoadNeedsRecovery(true, true));
     }
 }
