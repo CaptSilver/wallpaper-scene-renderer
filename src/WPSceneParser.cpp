@@ -4865,6 +4865,17 @@ void initShaderAndTextSubsystems() {
     WPTextRenderer::Init();
 }
 
+// AddWPObject for an image whose model and material json are already parsed.
+void addPoolImageObject(std::vector<WPObjectVar>& objs, const nlohmann::json& json_obj,
+                        fs::VFS& vfs, const wpscene::WPImageObject::ModelJson& model) {
+    wpscene::WPImageObject wpobj;
+    if (! wpobj.FromJson(json_obj, vfs, &model)) {
+        LOG_ERROR("parse scene object failed, name: %s", wpobj.name.c_str());
+        return;
+    }
+    objs.push_back(wpobj);
+}
+
 // Pre-allocate dynamic-asset pool nodes.  SceneScript calls
 // engine.registerAsset(path) to declare a dynamic image, then creates
 // instances at runtime via thisScene.createLayer(asset).  Since our
@@ -4920,6 +4931,11 @@ void allocateAssetPools(ParseContext& context, fs::VFS& vfs, std::vector<WPObjec
         auto hint     = context.asset_pool_size_hints.find(assetPath);
         int kPoolSize = hint != context.asset_pool_size_hints.end() ? static_cast<int>(hint->second)
                                                                     : kDefaultPoolSize;
+        // Every slot of an image asset reads the same model and material
+        // files, so parse them once instead of once per slot.
+        wpscene::WPImageObject::ModelJson model;
+        if (! isParticle && ! wpscene::WPImageObject::LoadModelJson(resolvedPath, vfs, model))
+            continue;
         for (int i = 0; i < kPoolSize; i++) {
             std::string poolName = safePrefix + "_" + std::to_string(i);
             i32         thisId   = synthId++;
@@ -4940,7 +4956,7 @@ void allocateAssetPools(ParseContext& context, fs::VFS& vfs, std::vector<WPObjec
             if (isParticle)
                 AddWPObject<wpscene::WPParticleObject>(wp_objs, poolObj, vfs);
             else
-                AddWPObject<wpscene::WPImageObject>(wp_objs, poolObj, vfs);
+                addPoolImageObject(wp_objs, poolObj, vfs, model);
             if (wp_objs.size() > beforeSize) {
                 context.script_referenced_layers.insert(poolName);
                 context.scene->assetPools[assetPath].push_back(poolName);

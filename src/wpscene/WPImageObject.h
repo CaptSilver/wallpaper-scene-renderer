@@ -79,7 +79,20 @@ public:
     struct Config {
         bool passthrough { false };
     };
-    bool                 FromJson(const nlohmann::json&, fs::VFS&);
+    // The image-model JSON and the material JSON it names, parsed once so
+    // many objects built from the same asset do not re-read them.
+    struct ModelJson {
+        nlohmann::json image;
+        nlohmann::json material;
+    };
+    // Reads and parses the model and material files for `imagePath`. False
+    // for a font-as-image reference, an unreadable file, or a model without
+    // a material (the same cases FromJson rejects).
+    static bool LoadModelJson(const std::string& imagePath, fs::VFS&, ModelJson& out);
+    bool        FromJson(const nlohmann::json&, fs::VFS&);
+    // `model` null: load it from the object's own `image` field.
+    bool FromJson(const nlohmann::json&, fs::VFS&, const ModelJson* model);
+
     int32_t              id { 0 };
     int32_t              parent_id { -1 };
     std::string          name;

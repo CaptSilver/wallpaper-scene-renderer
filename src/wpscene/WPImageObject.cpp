@@ -185,6 +185,47 @@ bool WPImageEffect::FromFileJson(const nlohmann::json& json, fs::VFS& vfs) {
 }
 
 bool WPImageObject::FromJson(const nlohmann::json& json, fs::VFS& vfs) {
+    return FromJson(json, vfs, nullptr);
+}
+
+bool WPImageObject::LoadModelJson(const std::string& imagePath, fs::VFS& vfs, ModelJson& out) {
+    // Font-extension files (.ttf / .otf) referenced via the `image` slot
+    // are an author-side schema bug — fonts should be referenced as text-
+    // layer attributes, not image-object materials.  Driver: Uncle Panda
+    // (3544533690) ships 20+ such mis-references.  Skip silently before
+    // PARSE_JSON so its own ERROR log doesn't fire either; the wallpaper
+    // stays renderable for everything that ISN'T a stray font object.
+    {
+        auto is_font_path = [](const std::string& p) {
+            for (const char* ext : { ".ttf", ".otf", ".TTF", ".OTF" })
+                if (p.size() >= 4 && p.compare(p.size() - 4, 4, ext) == 0) return true;
+            return false;
+        };
+        if (is_font_path(imagePath)) {
+            LOG_INFO("skipping font-as-image reference: %s (author schema bug)", imagePath.c_str());
+            return false;
+        }
+    }
+    if (! PARSE_JSON(fs::GetFileContentBounded(vfs, "/assets/" + imagePath, kMaxJsonBytes),
+                     out.image)) {
+        LOG_ERROR("Can't load image json: %s", imagePath.c_str());
+        return false;
+    }
+    if (! out.image.contains("material")) {
+        LOG_INFO("image object no material");
+        return false;
+    }
+    std::string matPath;
+    GET_JSON_NAME_VALUE(out.image, "material", matPath);
+    if (! PARSE_JSON(fs::GetFileContentBounded(vfs, "/assets/" + matPath, kMaxJsonBytes),
+                     out.material)) {
+        LOG_ERROR("Can't load material json: %s", matPath.c_str());
+        return false;
+    }
+    return true;
+}
+
+bool WPImageObject::FromJson(const nlohmann::json& json, fs::VFS& vfs, const ModelJson* model) {
     // Shape-quad objects: procedural effect quads with no image file
     if (json.contains("shape") && ! json.contains("image")) {
         std::string shape;
@@ -288,28 +329,12 @@ bool WPImageObject::FromJson(const nlohmann::json& json, fs::VFS& vfs) {
     GET_JSON_NAME_VALUE_NOWARN(json, "perspective", perspective);
     GET_JSON_NAME_VALUE_NOWARN(json, "alignment", alignment);
     GET_JSON_NAME_VALUE_NOWARN(json, "attachment", attachment);
-    // Font-extension files (.ttf / .otf) referenced via the `image` slot
-    // are an author-side schema bug — fonts should be referenced as text-
-    // layer attributes, not image-object materials.  Driver: Uncle Panda
-    // (3544533690) ships 20+ such mis-references.  Skip silently before
-    // PARSE_JSON so its own ERROR log doesn't fire either; the wallpaper
-    // stays renderable for everything that ISN'T a stray font object.
-    {
-        auto is_font_path = [](const std::string& p) {
-            for (const char* ext : { ".ttf", ".otf", ".TTF", ".OTF" })
-                if (p.size() >= 4 && p.compare(p.size() - 4, 4, ext) == 0) return true;
-            return false;
-        };
-        if (is_font_path(image)) {
-            LOG_INFO("skipping font-as-image reference: %s (author schema bug)", image.c_str());
-            return false;
-        }
+    ModelJson localModel;
+    if (model == nullptr) {
+        if (! LoadModelJson(image, vfs, localModel)) return false;
+        model = &localModel;
     }
-    nlohmann::json jImage;
-    if (! PARSE_JSON(fs::GetFileContentBounded(vfs, "/assets/" + image, kMaxJsonBytes), jImage)) {
-        LOG_ERROR("Can't load image json: %s", image.c_str());
-        return false;
-    }
+    const nlohmann::json& jImage = model->image;
     GET_JSON_NAME_VALUE_NOWARN(jImage, "fullscreen", fullscreen);
     GET_JSON_NAME_VALUE_NOWARN(jImage, "projectlayer", projectlayer);
     GET_JSON_NAME_VALUE_NOWARN(jImage, "autosize", autosize);
@@ -356,20 +381,7 @@ bool WPImageObject::FromJson(const nlohmann::json& json, fs::VFS& vfs) {
     GET_JSON_NAME_VALUE_NOWARN(json, "brightness", brightness);
 
     GET_JSON_NAME_VALUE_NOWARN(jImage, "puppet", puppet);
-    if (jImage.contains("material")) {
-        std::string matPath;
-        GET_JSON_NAME_VALUE(jImage, "material", matPath);
-        nlohmann::json jMat;
-        if (! PARSE_JSON(fs::GetFileContentBounded(vfs, "/assets/" + matPath, kMaxJsonBytes),
-                         jMat)) {
-            LOG_ERROR("Can't load material json: %s", matPath.c_str());
-            return false;
-        }
-        material.FromJson(jMat);
-    } else {
-        LOG_INFO("image object no material");
-        return false;
-    }
+    material.FromJson(model->material);
     // Per-object "instance" override: 24 app-launcher icons in a single
     // wallpaper all point at the same model file and differ ONLY through
     // this block (each names its own icon via usertextures) -- without it

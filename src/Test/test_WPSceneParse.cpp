@@ -7404,6 +7404,70 @@ TEST_SUITE("WPSceneParser asset pools and parent links") {
         CHECK_FALSE(scene->assetPools.at("models/coin.json").empty());
     }
 
+    // Counts how often each path is opened, so a test can see repeated reads.
+    class OpenCountingFs : public MemFs {
+    public:
+        std::shared_ptr<fs::IBinaryStream> Open(std::string_view path) override {
+            ++m_opens[std::string(path)];
+            return MemFs::Open(path);
+        }
+        int opens(const std::string& path) const {
+            auto it = m_opens.find(path);
+            return it == m_opens.end() ? 0 : it->second;
+        }
+
+    private:
+        std::map<std::string, int> m_opens;
+    };
+
+    TEST_CASE("a pooled asset's image and material json are read once for all its slots") {
+        auto  owned = std::make_unique<OpenCountingFs>();
+        auto* fsPtr = owned.get();
+        owned->add("/shaders/_t.vert", wek::test::kTrivialVert);
+        owned->add("/shaders/_t.frag", wek::test::kTrivialFrag);
+        owned->add("/models/_plain.json", wek::test::kPlainImageJson);
+        owned->add("/materials/_plain.json", wek::test::kPlainMaterialJson);
+        owned->add("/models/coin.json", R"({"material": "materials/coin.json",
+            "width": 64, "height": 32})");
+        owned->add("/materials/coin.json", wek::test::kPlainMaterialJson);
+        fs::VFS vfs;
+        REQUIRE(vfs.Mount("/assets", std::move(owned)));
+
+        auto scene = parseScene(vfs, poolHost("models/coin.json", ""));
+        REQUIRE(scene != nullptr);
+        REQUIRE(scene->assetPools.count("models/coin.json") == 1u);
+        const auto& slots = scene->assetPools.at("models/coin.json");
+        REQUIRE(slots.size() > 1u);
+        CHECK(fsPtr->opens("/models/coin.json") == 1);
+        CHECK(fsPtr->opens("/materials/coin.json") == 1);
+
+        // Every slot still builds its own scene node from the shared model.
+        for (size_t i = 0; i < slots.size(); i++)
+            CHECK(scene->nodeById.count(2'000'000 + static_cast<i32>(i)) == 1u);
+    }
+
+    TEST_CASE("a particle asset is pooled from its particle file, never read as an image model") {
+        auto  owned = std::make_unique<OpenCountingFs>();
+        auto* fsPtr = owned.get();
+        owned->add("/shaders/_t.vert", wek::test::kTrivialVert);
+        owned->add("/shaders/_t.frag", wek::test::kTrivialFrag);
+        owned->add("/models/_plain.json", wek::test::kPlainImageJson);
+        owned->add("/materials/_plain.json", wek::test::kPlainMaterialJson);
+        owned->add("/particles/x.json", R"({"emitter":[{}],"renderer":[{"name":"sprite"}],
+            "maxcount":4,"material":"materials/_plain.json"})");
+        fs::VFS vfs;
+        REQUIRE(vfs.Mount("/assets", std::move(owned)));
+
+        auto scene = parseScene(vfs, poolHost("particles/x.json", ""));
+        REQUIRE(scene != nullptr);
+        REQUIRE(scene->assetPools.count("particles/x.json") == 1u);
+        const auto& slots = scene->assetPools.at("particles/x.json");
+        REQUIRE_FALSE(slots.empty());
+        // Each slot parses the particle file once; an extra open means the file was also
+        // loaded as an image model.
+        CHECK(fsPtr->opens("/particles/x.json") == static_cast<int>(slots.size()));
+    }
+
     std::string imageWithEffect(int id, int parent, const char* origin, const char* scale) {
         return R"({"id": )" + std::to_string(id) + R"(, "name": "img)" + std::to_string(id) +
                R"(", "image": "models/_plain.json", "parent": )" + std::to_string(parent) +
