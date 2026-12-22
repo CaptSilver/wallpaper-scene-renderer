@@ -906,6 +906,25 @@ void CustomShaderPass::prepare(Scene& scene, const Device& device, RenderingReso
             m_desc.msaaSamples = VK_SAMPLE_COUNT_1_BIT;
         }
 
+        // MSAA: create multisampled color image for this RT
+        std::shared_ptr<VmaImageParameters> msaaColorImg;
+        if (m_desc.msaaSamples > VK_SAMPLE_COUNT_1_BIT) {
+            VkExtent3D extent { (u32)m_desc.out_slot->key.width,
+                                (u32)m_desc.out_slot->key.height,
+                                1 };
+            auto&      msaaStorage = scene.msaaColorImages[m_desc.output];
+            msaaColorImg           = GetOrCreateMSAAColorImage(
+                msaaStorage, device, extent, m_desc.msaaSamples, output_vk_format);
+            if (! msaaColorImg) {
+                LOG_ERROR("MSAA color image creation failed, falling back to 1x");
+            }
+        }
+        // Settle the sample count before the depth image is chosen, so depth
+        // and colour agree with the render pass built below.
+        const MsaaPassPlan msaaPlan =
+            ResolveMsaaPassSamples(m_desc.msaaSamples, msaaColorImg != nullptr);
+        m_desc.msaaSamples = msaaPlan.samples;
+
         // Depth buffer for 3D models
         bool useDepth =
             ! m_desc.disableDepth && (mesh.Material()->depthTest || mesh.Material()->depthWrite);
@@ -914,7 +933,7 @@ void CustomShaderPass::prepare(Scene& scene, const Device& device, RenderingReso
             VkExtent3D depthExtent { (u32)m_desc.out_slot->key.width,
                                      (u32)m_desc.out_slot->key.height,
                                      1 };
-            if (m_desc.msaaSamples > VK_SAMPLE_COUNT_1_BIT) {
+            if (msaaPlan.multisampledDepth) {
                 // MSAA: depth buffer must be multisampled
                 auto& depthStorage = m_desc.useReflectionDepth ? scene.msaaReflectionDepthBuffer
                                                                : scene.msaaDepthBuffer;
@@ -929,21 +948,6 @@ void CustomShaderPass::prepare(Scene& scene, const Device& device, RenderingReso
                 LOG_ERROR("depth buffer creation failed for shader '%s'",
                           mesh.Material()->customShader.shader->name.c_str());
                 useDepth = false;
-            }
-        }
-
-        // MSAA: create multisampled color image for this RT
-        std::shared_ptr<VmaImageParameters> msaaColorImg;
-        if (m_desc.msaaSamples > VK_SAMPLE_COUNT_1_BIT) {
-            VkExtent3D extent { (u32)m_desc.out_slot->key.width,
-                                (u32)m_desc.out_slot->key.height,
-                                1 };
-            auto&      msaaStorage = scene.msaaColorImages[m_desc.output];
-            msaaColorImg           = GetOrCreateMSAAColorImage(
-                msaaStorage, device, extent, m_desc.msaaSamples, output_vk_format);
-            if (! msaaColorImg) {
-                LOG_ERROR("MSAA color image creation failed, falling back to 1x");
-                m_desc.msaaSamples = VK_SAMPLE_COUNT_1_BIT;
             }
         }
 

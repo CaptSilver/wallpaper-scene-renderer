@@ -12,6 +12,7 @@ using wallpaper::vulkan::DepthAliasPathAEligible;
 using wallpaper::vulkan::DepthAliasResolution;
 using wallpaper::vulkan::DepthSampleFeedsBackIntoPass;
 using wallpaper::vulkan::EnsureSceneDepthTextureIfNeeded;
+using wallpaper::vulkan::ResolveMsaaPassSamples;
 
 // Binding the depth attachment needs a live device, so these cases take the
 // part of the path that does not: the WE_SCENE_DEPTH key itself (its spelling,
@@ -159,5 +160,22 @@ TEST_SUITE("CustomShaderPass::depth-binding") {
         // No depth attachment, no loop, whatever handle the pass carries.
         CHECK_FALSE(DepthSampleFeedsBackIntoPass(false, depth, depth));
         CHECK_FALSE(DepthSampleFeedsBackIntoPass(true, VK_NULL_HANDLE, VK_NULL_HANDLE));
+    }
+    TEST_CASE("failed MSAA colour image drops the depth attachment to 1x with the pass") {
+        auto plan = ResolveMsaaPassSamples(VK_SAMPLE_COUNT_4_BIT, false);
+        CHECK(plan.samples == VK_SAMPLE_COUNT_1_BIT);
+        CHECK_FALSE(plan.multisampledDepth);
+    }
+    TEST_CASE("MSAA colour success keeps the requested samples and multisampled depth") {
+        auto plan = ResolveMsaaPassSamples(VK_SAMPLE_COUNT_4_BIT, true);
+        CHECK(plan.samples == VK_SAMPLE_COUNT_4_BIT);
+        CHECK(plan.multisampledDepth);
+    }
+    TEST_CASE("a 1x request stays 1x whatever the colour result") {
+        for (bool created : { true, false }) {
+            auto plan = ResolveMsaaPassSamples(VK_SAMPLE_COUNT_1_BIT, created);
+            CHECK(plan.samples == VK_SAMPLE_COUNT_1_BIT);
+            CHECK_FALSE(plan.multisampledDepth);
+        }
     }
 }

@@ -340,6 +340,21 @@ inline bool DepthAliasPathAEligible(bool is_depth_alias, bool d32_sampleable, ui
     return is_depth_alias && d32_sampleable && msaaSamples <= 1 && ! useReflectionDepth;
 }
 
+// Sample count a pass really renders at, once its multisampled colour image
+// has been tried.  A failed colour allocation drops the pass to 1x, and the
+// depth attachment has to follow: the render pass declares one sample count
+// for every attachment, so a 4x depth view in a 1x pass is invalid.  The
+// depth storage choice (multisampled vs plain) is derived from the result.
+struct MsaaPassPlan {
+    VkSampleCountFlagBits samples;
+    bool                  multisampledDepth;
+};
+inline MsaaPassPlan ResolveMsaaPassSamples(VkSampleCountFlagBits requested, bool colorCreated) {
+    const VkSampleCountFlagBits samples =
+        (requested > VK_SAMPLE_COUNT_1_BIT && ! colorCreated) ? VK_SAMPLE_COUNT_1_BIT : requested;
+    return { samples, samples > VK_SAMPLE_COUNT_1_BIT };
+}
+
 // A pass that attaches the depth image it also samples reads and writes one
 // image at once, which Vulkan does not allow; such a pass samples a stand-in.
 inline bool DepthSampleFeedsBackIntoPass(bool hasDepth, VkImage passDepth, VkImage sampled) {
