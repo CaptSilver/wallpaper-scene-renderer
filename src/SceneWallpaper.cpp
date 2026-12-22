@@ -2989,6 +2989,11 @@ MHANDLER_CMD_IMPL(MainHandler, SET_PROPERTY) {
                     CALL_MHANDLER_CMD(LOAD_SCENE, msg);
                 }
             }
+        } else if (isKnownProperty(property)) {
+            LOG_ERROR("SET_PROPERTY: '%s' is listed in KNOWN_PROPERTIES but has no handler branch",
+                      property.c_str());
+        } else {
+            LOG_ERROR("SET_PROPERTY: unknown property '%s'", property.c_str());
         }
     }
 }

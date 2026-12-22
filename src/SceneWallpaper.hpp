@@ -138,9 +138,7 @@ constexpr std::string_view PROPERTY_VIDEO_DECODE_FAILED_CALLBACK = "video_decode
 constexpr std::string_view PROPERTY_SCENE_LOAD_FAILED_CALLBACK   = "scene_load_failed_callback";
 constexpr std::string_view PROPERTY_USER_PROPS                   = "user_props";
 constexpr std::string_view PROPERTY_HDR_OUTPUT                   = "hdr_output";
-constexpr std::string_view PROPERTY_HDR_CONTENT                  = "hdr_content";
 constexpr std::string_view PROPERTY_SYSTEM_AUDIO_CAPTURE         = "system_audio_capture";
-constexpr std::string_view PROPERTY_SCREENSHOT_PATH              = "screenshot_path";
 constexpr std::string_view PROPERTY_POSTPROCESSING_OVERRIDE      = "postprocessing_override";
 constexpr std::string_view PROPERTY_MSAA_MODE                    = "msaa_mode";
 // Swapchain present-mode policy (Auto / Fifo / FifoRelaxed / Mailbox / Immediate).
@@ -153,6 +151,40 @@ constexpr std::string_view PROPERTY_PRESENT_MODE = "present_mode";
 // 0 = unknown (plasmoid not mapped yet) — the timer falls back to the exact
 // fps period.
 constexpr std::string_view PROPERTY_OUTPUT_REFRESH_MHZ = "output_refresh_mhz";
+
+// Every name MainHandler's SET_PROPERTY handler has a branch for. The list
+// exists because tests cannot reach MainHandler. The handler's final else
+// consults it, so a name listed here without a branch logs a distinct error.
+// test_ScenePropertyNames.cpp scans the handler's branches in SceneWallpaper.cpp
+// and fails if they differ from this list in either direction, so adding or
+// removing a branch means editing this list too.
+constexpr std::array<std::string_view, 19> KNOWN_PROPERTIES {
+    PROPERTY_SOURCE,
+    PROPERTY_ASSETS,
+    PROPERTY_FPS,
+    PROPERTY_FILLMODE,
+    PROPERTY_SPEED,
+    PROPERTY_MUTED,
+    PROPERTY_GRAPHIVZ,
+    PROPERTY_VOLUME,
+    PROPERTY_CACHE_PATH,
+    PROPERTY_FIRST_FRAME_CALLBACK,
+    PROPERTY_VIDEO_DECODE_FAILED_CALLBACK,
+    PROPERTY_SCENE_LOAD_FAILED_CALLBACK,
+    PROPERTY_USER_PROPS,
+    PROPERTY_HDR_OUTPUT,
+    PROPERTY_SYSTEM_AUDIO_CAPTURE,
+    PROPERTY_POSTPROCESSING_OVERRIDE,
+    PROPERTY_MSAA_MODE,
+    PROPERTY_PRESENT_MODE,
+    PROPERTY_OUTPUT_REFRESH_MHZ,
+};
+
+constexpr bool isKnownProperty(std::string_view name) {
+    for (std::string_view known : KNOWN_PROPERTIES)
+        if (known == name) return true;
+    return false;
+}
 
 #include "Core/NoCopyMove.hpp"
 class MainHandler;
