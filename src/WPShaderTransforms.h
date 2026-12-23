@@ -1978,29 +1978,8 @@ inline std::string FixImplicitConversions(const std::string& src) {
             }
         }
         // Returns the function name whose call we're inside at `pos`, if any.
-        auto enclosing_call = [&](size_t pos) -> std::string {
-            // Walk backwards: track depth, find `name(` whose depth at pos is 1.
-            // For simplicity, find the nearest preceding `(` that's not yet
-            // closed at pos, then read the identifier before it.
-            int    depth = 0;
-            ssize_t open = -1;
-            for (ssize_t i = (ssize_t)pos - 1; i >= 0; --i) {
-                char c = result[i];
-                if (c == ')') ++depth;
-                else if (c == '(') {
-                    if (depth == 0) { open = i; break; }
-                    --depth;
-                }
-            }
-            if (open < 0) return {};
-            ssize_t e = open;
-            while (e > 0 && std::isspace((unsigned char)result[e - 1])) --e;
-            ssize_t s = e;
-            while (s > 0 && (std::isalnum((unsigned char)result[s - 1]) ||
-                             result[s - 1] == '_'))
-                --s;
-            if (s == e) return {};
-            return result.substr((size_t)s, (size_t)(e - s));
+        auto enclosing_call = [&](size_t pos) {
+            return findEnclosingCallInfo(result, pos).funcName;
         };
 
         for (const auto& vname : vec2_names) {

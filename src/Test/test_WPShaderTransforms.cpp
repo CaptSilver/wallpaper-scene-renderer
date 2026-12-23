@@ -2533,6 +2533,37 @@ TEST_SUITE("FixImplicitConversions.scalarBroadcast") {
         CHECK(ok);
     }
 
+    // A vec3 `p` elsewhere in the file makes `p` a shadowed name, which keeps the
+    // earlier truncation pass away and leaves the scope-aware broadcast pass to
+    // decide, using the enclosing call's declared first-parameter width.
+    TEST_CASE("shadowed vec2 operand in a call to a vec2-taking function truncates the swizzle") {
+        std::string pre = "vec3 shade(vec3 c) { vec3 p = c; return p; }\n"
+                          "float tn(vec2 q){return q.x;}\n"
+                          "void main(){\n"
+                          " vec2 p = vec2(0.0);\n"
+                          " vec3 e = vec3(0.0);\n";
+        auto        lhs = FixImplicitConversions(pre + " float r = tn(p + e.xyy);\n}\n");
+        CHECK(lhs.find("tn(p + e.xy)") != std::string::npos);
+        CHECK(lhs.find("vec3(p, 0.0)") == std::string::npos);
+        auto rhs = FixImplicitConversions(pre + " float r = tn(e.xyy + p);\n}\n");
+        CHECK(rhs.find("tn(e.xy + p)") != std::string::npos);
+        CHECK(rhs.find("vec3(p, 0.0)") == std::string::npos);
+    }
+
+    TEST_CASE("shadowed vec2 operand in a call to a vec3-taking function is broadcast") {
+        std::string in     = "vec3 shade(vec3 c) { vec3 p = c; return p; }\n"
+                             "float tn(vec3 q){return q.x;}\n"
+                             "void main(){\n"
+                             " vec2 p = vec2(0.0);\n"
+                             " vec3 e = vec3(0.0);\n"
+                             " float a = tn(p + e.xyy);\n"
+                             " float b = tn(e.xyy + p);\n"
+                             "}\n";
+        auto        result = FixImplicitConversions(in);
+        CHECK(result.find("tn(vec3(p, 0.0) + e.xyy)") != std::string::npos);
+        CHECK(result.find("tn(e.xyy + vec3(p, 0.0))") != std::string::npos);
+    }
+
     TEST_CASE("shadowed-name vec2+3-swizzle is handled by scope-aware broadcast") {
         // Daisies (3501635854) and Bush family share workshop effect
         // 2892816289 which declares `vec3 p` inside hsv2rgb AND `vec2 p` in
