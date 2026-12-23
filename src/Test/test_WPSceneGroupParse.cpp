@@ -12,13 +12,34 @@
 //     is parented to a hidden group.
 
 #include <doctest.h>
+#include <stdexcept>
 
 #include "WPSceneGroupParse.hpp"
+#include "WPSceneParser.hpp"
+#include "WPUserProperties.hpp"
+#include "Audio/SoundManager.h"
+#include "Fs/VFS.h"
+
+#include "WPSceneParserTestSeam.hpp"
 
 #include <nlohmann/json.hpp>
 
 using nlohmann::json;
 using namespace wallpaper;
+
+namespace
+{
+struct SeamReset {
+    static void reset() {
+        wallpaper::g_parseTestSeam.afterSubsystemsUp = nullptr;
+        wallpaper::g_parseTestSeam.afterRelease      = nullptr;
+        wallpaper::g_parseTestSeam.releaseCount      = 0;
+    }
+    SeamReset() { reset(); }
+    ~SeamReset() { reset(); }
+};
+void throwFromHook() { throw std::runtime_error("injected"); }
+} // namespace
 
 TEST_SUITE("WPSceneGroupParse") {
     TEST_CASE("minimal group: id only, defaults populate the rest") {
@@ -143,5 +164,96 @@ TEST_SUITE("WPSceneGroupParse") {
         CHECK(g.hasParallaxDepth);
         CHECK(g.parallaxDepth[0] == doctest::Approx(-0.52f));
         CHECK(g.parallaxDepth[1] == doctest::Approx(-0.16f));
+    }
+
+    // A scene.json that is valid JSON but the wrong shape makes nlohmann throw
+    // from inside the parse.  Parse is the boundary: it has to turn that into
+    // nullptr so the host reports the load as failed instead of the exception
+    // unwinding through its caller.
+    TEST_CASE("Parse returns nullptr, not an exception, for a misshapen scene.json") {
+        fs::VFS             vfs;
+        audio::SoundManager sm;
+        WPUserProperties    props {};
+        WPSceneParser       parser;
+
+        CHECK_NOTHROW(
+            CHECK(parser.Parse("no_objects", R"({"general": {}})", vfs, sm, props) == nullptr));
+        CHECK_NOTHROW(
+            CHECK(parser.Parse("null_shape",
+                               R"({"general": {}, "objects": [{"id": 1, "shape": null}]})",
+                               vfs,
+                               sm,
+                               props) == nullptr));
+        CHECK_NOTHROW(CHECK(parser.Parse("number_shape",
+                                         R"({"general": {}, "objects": [{"id": 1, "shape": 5}]})",
+                                         vfs,
+                                         sm,
+                                         props) == nullptr));
+    }
+
+    TEST_CASE("Parse still succeeds after an earlier misshapen scene.json") {
+        fs::VFS             vfs;
+        audio::SoundManager sm;
+        WPUserProperties    props {};
+        WPSceneParser       parser;
+
+        CHECK_NOTHROW(CHECK(parser.Parse("bad", R"({"general": {}})", vfs, sm, props) == nullptr));
+        auto scene = parser.Parse(
+            "ok", R"({"general": {}, "objects": [{"id": 1, "origin": "0 0 0"}]})", vfs, sm, props);
+        CHECK(scene != nullptr);
+    }
+
+    // A throw after the compiler and text subsystems came up must release them
+    // exactly once.  glslang's init count is shared by every screen's parse, so
+    // a missed release leaks it and an extra one tears the compiler down under
+    // another screen's parse.
+    TEST_CASE("Parse releases the subsystems once when it throws after they are up") {
+        SeamReset           reset;
+        fs::VFS             vfs;
+        audio::SoundManager sm;
+        WPUserProperties    props {};
+        WPSceneParser       parser;
+
+        wallpaper::g_parseTestSeam.afterSubsystemsUp = throwFromHook;
+        CHECK_NOTHROW(
+            CHECK(parser.Parse("late_throw", R"({"general": {}, "objects": []})", vfs, sm, props) ==
+                  nullptr));
+        CHECK(wallpaper::g_parseTestSeam.releaseCount == 1);
+    }
+
+    TEST_CASE("Parse does not release a second time when it throws after the release") {
+        SeamReset           reset;
+        fs::VFS             vfs;
+        audio::SoundManager sm;
+        WPUserProperties    props {};
+        WPSceneParser       parser;
+
+        wallpaper::g_parseTestSeam.afterRelease = throwFromHook;
+        CHECK_NOTHROW(
+            CHECK(parser.Parse("tail_throw", R"({"general": {}, "objects": []})", vfs, sm, props) ==
+                  nullptr));
+        CHECK(wallpaper::g_parseTestSeam.releaseCount == 1);
+    }
+
+    TEST_CASE("Parse never releases subsystems that were not initialised") {
+        SeamReset           reset;
+        fs::VFS             vfs;
+        audio::SoundManager sm;
+        WPUserProperties    props {};
+        WPSceneParser       parser;
+
+        CHECK(parser.Parse("early_throw", R"({"general": {}})", vfs, sm, props) == nullptr);
+        CHECK(wallpaper::g_parseTestSeam.releaseCount == 0);
+    }
+
+    TEST_CASE("A successful Parse releases the subsystems once") {
+        SeamReset           reset;
+        fs::VFS             vfs;
+        audio::SoundManager sm;
+        WPUserProperties    props {};
+        WPSceneParser       parser;
+
+        CHECK(parser.Parse("ok", R"({"general": {}, "objects": []})", vfs, sm, props) != nullptr);
+        CHECK(wallpaper::g_parseTestSeam.releaseCount == 1);
     }
 }

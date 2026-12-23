@@ -1,4 +1,5 @@
 #include "WPSceneParser.hpp"
+#include "WPSceneParserTestSeam.hpp"
 #include "ColorBlendOverride.hpp"
 #include "TextCanvasSize.hpp"
 #include "TextLayout.hpp"
@@ -340,6 +341,11 @@ void GenVolumeSphereMesh(SceneMesh& mesh) {
     mesh.AddIndexArray(SceneIndexArray(std::span<const uint32_t> { idx.data(), idx.size() },
                                        SceneIndexArray::IndexWidth::U32));
 }
+} // namespace wallpaper
+
+namespace wallpaper
+{
+ParseTestSeam g_parseTestSeam;
 } // namespace wallpaper
 
 namespace
@@ -6067,6 +6073,7 @@ void buildBloomAndReflection(ParseContext& context, const wpscene::WPScene& sc,
 // volumetric chain's — because FinalGlslang tears the compiler down and the
 // memo holds the SPV blobs those compiles published.
 void releaseParseSubsystems() {
+    g_parseTestSeam.releaseCount.fetch_add(1, std::memory_order_relaxed);
     WPShaderParser::ClearSpvMemo();
     WPShaderParser::FinalGlslang();
     WPTextRenderer::Shutdown();
@@ -6150,8 +6157,6 @@ void finalizeParse(ParseContext& context) {
     // A script's stored scriptproperties are seeded once when it compiles, so
     // a property bound there needs a reload.  Every script is in its list by now.
     wek::recordStructuredScriptUserProps(*context.scene);
-
-    releaseParseSubsystems();
 
     // End-of-parse hide-pattern summary — prints once to stderr so it's easy
     // to see what the --hide-pattern flag filtered out without greping logs.
@@ -6279,168 +6284,189 @@ std::shared_ptr<Scene> WPSceneParser::Parse(std::string_view scene_id, const std
     UserPropUseRecorder       useRecorder;
     UserPropUseRecordingScope useRecorderScope(&useRecorder);
 
-    nlohmann::json json;
-    if (! PARSE_JSON(buf, json)) return nullptr;
-    wpscene::WPScene sc;
-    sc.FromJson(json);
-    //	LOG_INFO(nlohmann::json(sc).dump(4));
+    // A scene.json that is valid JSON but the wrong shape (a missing "objects"
+    // array, a non-string "shape") makes nlohmann throw from deep inside the
+    // helpers.  Catch it here so the host sees a failed parse (nullptr) rather
+    // than an exception unwinding through its loader, and release the
+    // process-global compiler/text state if the throw lands after it was set up.
+    bool subsystemsUp = false;
+    try {
+        nlohmann::json json;
+        if (! PARSE_JSON(buf, json)) return nullptr;
+        wpscene::WPScene sc;
+        sc.FromJson(json);
+        //	LOG_INFO(nlohmann::json(sc).dump(4));
 
-    ParseContext context;
-    context.hide_pattern            = m_hide_pattern;
-    context.postprocessing_override = m_postprocessing_override;
-    context.msaa_mode               = m_msaa_mode;
-    // Plumb the host's cooperative-cancellation flag (set by
-    // SceneWallpaper::abortLoad when the wallpaper's screen goes away
-    // mid-load) into the parse context so per-object hot loops can poll it.
-    context.abort_flag = m_abort_flag;
+        ParseContext context;
+        context.hide_pattern            = m_hide_pattern;
+        context.postprocessing_override = m_postprocessing_override;
+        context.msaa_mode               = m_msaa_mode;
+        // Plumb the host's cooperative-cancellation flag (set by
+        // SceneWallpaper::abortLoad when the wallpaper's screen goes away
+        // mid-load) into the parse context so per-object hot loops can poll it.
+        context.abort_flag = m_abort_flag;
 
-    // Early-bail checkpoint: a screen-removal that fired before Parse() got
-    // scheduled would otherwise burn the entire JSON / pre-scan budget.
-    if (m_abort_flag && m_abort_flag->load(std::memory_order_relaxed)) {
-        LOG_INFO("[WEK] WPSceneParser::Parse aborted at entry");
-        return nullptr;
-    }
-
-    std::vector<WPObjectVar> wp_objs;
-    std::vector<GroupInfo>   group_infos;
-
-    // Track each object's position in the JSON array so we can restore
-    // the intended Z-order after the two-pass group/image construction.
-    std::map<i32, size_t> json_order;
-    size_t                obj_idx = 0;
-
-    // Pre-scan embedded SceneScript sources (layer refs, registered assets, pool-size hints).
-    prescanScripts(context, json);
-
-    prescanGroups(context, json, vfs, wp_objs, group_infos, json_order, obj_idx);
-
-    // Create the image parser before the autosize ortho pre-pass so the
-    // pre-pass populates its header cache, and subsequent ParseImageObj /
-    // LoadMaterial calls on the same instance hit the cache instead of
-    // re-opening .tex files.
-    auto imageParser = std::make_unique<WPTexImageParser>(&vfs);
-    imageParser->SetCachePath(m_cache_path);
-    // Textures are decoded later on the render thread; keep the selector's
-    // own copy of the properties this scene was built with.
-    imageParser->SetVariantSelector(
-        [props = userProps](const std::string& name, const std::string& value) {
-            return props.ConditionHolds(name, value);
-        });
-
-    computeAutoOrthoSize(sc, wp_objs, *imageParser);
-
-    InitContext(context, vfs, sc, std::move(imageParser));
-    ParseCamera(context, sc, json);
-
-    prescanDependencies(context, wp_objs);
-
-    std::vector<GroupInfo> deferred_group_links;
-    linkGroupHierarchy(context, group_infos, deferred_group_links);
-    computeGroupWorldTransforms(context, json, group_infos);
-
-    initSceneRenderTargets(context);
-
-    context.scene->scene_id = scene_id;
-
-    initShaderAndTextSubsystems();
-
-    std::map<i32, std::string> pool_id_to_name;
-    allocateAssetPools(context, vfs, wp_objs, json_order, obj_idx, pool_id_to_name);
-
-    auto idToObjState = dispatchObjects(context, wp_objs, sm);
-
-    // The flag flipped after the entry checkpoint, so dispatchObjects returned
-    // only the objects it managed to build.  Throw the scene away rather than
-    // publish it: nothing re-loads a wallpaper whose screen came back, so a
-    // truncated scene is what the user would be left with for the rest of the
-    // session — every layer after the abort point missing, and getLayer()
-    // resolving to nothing for their names.  Bailing here also skips the
-    // remaining shader compiles (the bloom/reflection chain and the volumetric
-    // materials' LoadMaterial calls), which is the parse budget the abort was
-    // meant to save.
-    if (context.abort_flag && context.abort_flag->load(std::memory_order_relaxed)) {
-        LOG_INFO("[WEK] Parse discarded: aborted mid-dispatch");
-        releaseParseSubsystems();
-        return nullptr;
-    }
-
-    // has_skybox is final after object parsing; skybox scenes render
-    // single-sampled — the per-layer MSAA resolve would overwrite the
-    // background pass's output (see Scene::skyboxMsaaSamples).
-    if (const u32 msaa =
-            Scene::skyboxMsaaSamples(context.scene->has_skybox, context.scene->msaaSamples);
-        msaa != context.scene->msaaSamples) {
-        LOG_INFO("skybox scene: MSAA disabled (background pass writes the single-sampled RT)");
-        context.scene->msaaSamples   = msaa;
-        context.scene->msaaRequested = msaa;
-    }
-
-    fixupDeferredGroupLinks(context, deferred_group_links, json_order);
-
-    // OWT for groups was computed before wp_objs parsing via the raw-JSON
-    // walk above (context.id_authored_local) — it already includes
-    // image-object ancestors, so no recompute needed here.  ParseImageObj
-    // (called between the two points) writes OWT for the image objects it
-    // owns, and re-derives group OWT when a puppet registers so attachment
-    // offsets reach groups rigged to it (refreshGroupWorldTransforms).
-
-    registerObjectBindings(context, json, idToObjState);
-
-    registerPoolNodes(context, pool_id_to_name, idToObjState);
-
-    syncVisibilityBindings(context);
-
-    patchPlayerFaderScripts(context);
-
-    restoreZOrder(context, json_order);
-
-    const bool effective_hdr = setHdrIntent(context, sc, json);
-
-    buildBloomAndReflection(context, sc, effective_hdr);
-
-    // Volumetric scene-level enable flag.  True iff any light's
-    // isVolumetricEmitterCandidate() predicate is true at scene-build time
-    // (castsVolumetrics() AND kind ∈ {Point, LPoint} — the chain doesn't
-    // emit LSpot/LTube/LDirectional today and would otherwise rasterise
-    // zero-uniform no-op passes).  ParseLightObj already logs the skip
-    // breadcrumb for non-Point lights that authored volumetric fields.
-    // Pipeline-integration uses `enabled` as a single short-circuit to skip
-    // the volumetric chain when no light wants fog.  Each qualifying light
-    // gets a PerLight entry pushed onto volumetricsConfig.per_light —
-    // BuildVolumetricNodes then iterates that vector to construct the
-    // back/front/fullscreen SceneNodes + the global blur/combine nodes +
-    // the half-res RT entries.
-    for (const auto& l : context.scene->lights) {
-        if (l && l->isVolumetricEmitterCandidate()) {
-            context.scene->volumetricsConfig.enabled = true;
-            Scene::VolumetricsConfig::PerLight pl;
-            pl.light = l.get();
-            context.scene->volumetricsConfig.per_light.push_back(std::move(pl));
+        // Early-bail checkpoint: a screen-removal that fired before Parse() got
+        // scheduled would otherwise burn the entire JSON / pre-scan budget.
+        if (m_abort_flag && m_abort_flag->load(std::memory_order_relaxed)) {
+            LOG_INFO("[WEK] WPSceneParser::Parse aborted at entry");
+            return nullptr;
         }
-    }
-    if (context.scene->volumetricsConfig.enabled) {
-        // Resolve the per-scene post-processing tier (plugin-level override
-        // wins over scene.json's general.orthogonalprojection.postprocessing)
-        // and stash it on Scene so BuildVolumetricNodes can pick the QUALITY
-        // combo value baked into the per-light volumetric materials.  Done
-        // unconditionally for the volumetric path (vs. the bloom site's
-        // pp-local) because volumetrics can be enabled without bloom — we
-        // must not fall through to the empty string in that case.
-        context.scene->resolved_postprocessing =
-            context.postprocessing_override.empty() ? sc.general.orthogonalprojection.postprocessing
-                                                    : context.postprocessing_override;
 
-        vulkan::BuildVolumetricNodes(*context.scene);
+        std::vector<WPObjectVar> wp_objs;
+        std::vector<GroupInfo>   group_infos;
+
+        // Track each object's position in the JSON array so we can restore
+        // the intended Z-order after the two-pass group/image construction.
+        std::map<i32, size_t> json_order;
+        size_t                obj_idx = 0;
+
+        // Pre-scan embedded SceneScript sources (layer refs, registered assets, pool-size hints).
+        prescanScripts(context, json);
+
+        prescanGroups(context, json, vfs, wp_objs, group_infos, json_order, obj_idx);
+
+        // Create the image parser before the autosize ortho pre-pass so the
+        // pre-pass populates its header cache, and subsequent ParseImageObj /
+        // LoadMaterial calls on the same instance hit the cache instead of
+        // re-opening .tex files.
+        auto imageParser = std::make_unique<WPTexImageParser>(&vfs);
+        imageParser->SetCachePath(m_cache_path);
+        // Textures are decoded later on the render thread; keep the selector's
+        // own copy of the properties this scene was built with.
+        imageParser->SetVariantSelector(
+            [props = userProps](const std::string& name, const std::string& value) {
+                return props.ConditionHolds(name, value);
+            });
+
+        computeAutoOrthoSize(sc, wp_objs, *imageParser);
+
+        InitContext(context, vfs, sc, std::move(imageParser));
+        ParseCamera(context, sc, json);
+
+        prescanDependencies(context, wp_objs);
+
+        std::vector<GroupInfo> deferred_group_links;
+        linkGroupHierarchy(context, group_infos, deferred_group_links);
+        computeGroupWorldTransforms(context, json, group_infos);
+
+        initSceneRenderTargets(context);
+
+        context.scene->scene_id = scene_id;
+
+        initShaderAndTextSubsystems();
+        subsystemsUp = true;
+        if (g_parseTestSeam.afterSubsystemsUp) g_parseTestSeam.afterSubsystemsUp();
+
+        std::map<i32, std::string> pool_id_to_name;
+        allocateAssetPools(context, vfs, wp_objs, json_order, obj_idx, pool_id_to_name);
+
+        auto idToObjState = dispatchObjects(context, wp_objs, sm);
+
+        // The flag flipped after the entry checkpoint, so dispatchObjects returned
+        // only the objects it managed to build.  Throw the scene away rather than
+        // publish it: nothing re-loads a wallpaper whose screen came back, so a
+        // truncated scene is what the user would be left with for the rest of the
+        // session — every layer after the abort point missing, and getLayer()
+        // resolving to nothing for their names.  Bailing here also skips the
+        // remaining shader compiles (the bloom/reflection chain and the volumetric
+        // materials' LoadMaterial calls), which is the parse budget the abort was
+        // meant to save.
+        if (context.abort_flag && context.abort_flag->load(std::memory_order_relaxed)) {
+            LOG_INFO("[WEK] Parse discarded: aborted mid-dispatch");
+            subsystemsUp = false;
+            releaseParseSubsystems();
+            return nullptr;
+        }
+
+        // has_skybox is final after object parsing; skybox scenes render
+        // single-sampled — the per-layer MSAA resolve would overwrite the
+        // background pass's output (see Scene::skyboxMsaaSamples).
+        if (const u32 msaa =
+                Scene::skyboxMsaaSamples(context.scene->has_skybox, context.scene->msaaSamples);
+            msaa != context.scene->msaaSamples) {
+            LOG_INFO("skybox scene: MSAA disabled (background pass writes the single-sampled RT)");
+            context.scene->msaaSamples   = msaa;
+            context.scene->msaaRequested = msaa;
+        }
+
+        fixupDeferredGroupLinks(context, deferred_group_links, json_order);
+
+        // OWT for groups was computed before wp_objs parsing via the raw-JSON
+        // walk above (context.id_authored_local) — it already includes
+        // image-object ancestors, so no recompute needed here.  ParseImageObj
+        // (called between the two points) writes OWT for the image objects it
+        // owns, and re-derives group OWT when a puppet registers so attachment
+        // offsets reach groups rigged to it (refreshGroupWorldTransforms).
+
+        registerObjectBindings(context, json, idToObjState);
+
+        registerPoolNodes(context, pool_id_to_name, idToObjState);
+
+        syncVisibilityBindings(context);
+
+        patchPlayerFaderScripts(context);
+
+        restoreZOrder(context, json_order);
+
+        const bool effective_hdr = setHdrIntent(context, sc, json);
+
+        buildBloomAndReflection(context, sc, effective_hdr);
+
+        // Volumetric scene-level enable flag.  True iff any light's
+        // isVolumetricEmitterCandidate() predicate is true at scene-build time
+        // (castsVolumetrics() AND kind ∈ {Point, LPoint} — the chain doesn't
+        // emit LSpot/LTube/LDirectional today and would otherwise rasterise
+        // zero-uniform no-op passes).  ParseLightObj already logs the skip
+        // breadcrumb for non-Point lights that authored volumetric fields.
+        // Pipeline-integration uses `enabled` as a single short-circuit to skip
+        // the volumetric chain when no light wants fog.  Each qualifying light
+        // gets a PerLight entry pushed onto volumetricsConfig.per_light —
+        // BuildVolumetricNodes then iterates that vector to construct the
+        // back/front/fullscreen SceneNodes + the global blur/combine nodes +
+        // the half-res RT entries.
+        for (const auto& l : context.scene->lights) {
+            if (l && l->isVolumetricEmitterCandidate()) {
+                context.scene->volumetricsConfig.enabled = true;
+                Scene::VolumetricsConfig::PerLight pl;
+                pl.light = l.get();
+                context.scene->volumetricsConfig.per_light.push_back(std::move(pl));
+            }
+        }
         if (context.scene->volumetricsConfig.enabled) {
-            attachVolumetricMaterials(context);
+            // Resolve the per-scene post-processing tier (plugin-level override
+            // wins over scene.json's general.orthogonalprojection.postprocessing)
+            // and stash it on Scene so BuildVolumetricNodes can pick the QUALITY
+            // combo value baked into the per-light volumetric materials.  Done
+            // unconditionally for the volumetric path (vs. the bloom site's
+            // pp-local) because volumetrics can be enabled without bloom — we
+            // must not fall through to the empty string in that case.
+            context.scene->resolved_postprocessing =
+                context.postprocessing_override.empty()
+                    ? sc.general.orthogonalprojection.postprocessing
+                    : context.postprocessing_override;
+
+            vulkan::BuildVolumetricNodes(*context.scene);
+            if (context.scene->volumetricsConfig.enabled) {
+                attachVolumetricMaterials(context);
+            }
         }
+
+        // Release LAST: it tears glslang down (FinalGlslang), so every
+        // CompileToSpv of this parse — the volumetric chain's included — has to
+        // have run by the time it does.  The flag drops before the release runs
+        // so a throw after this point cannot make the handler release twice;
+        // glslang's init count is process-wide and shared with other screens.
+        finalizeParse(context);
+        subsystemsUp = false;
+        releaseParseSubsystems();
+        if (g_parseTestSeam.afterRelease) g_parseTestSeam.afterRelease();
+
+        context.scene->userPropStaticUses = std::move(useRecorder.uses);
+        return context.scene;
+    } catch (const std::exception& e) {
+        LOG_ERROR("scene parse failed: %s", e.what());
+        if (subsystemsUp) releaseParseSubsystems();
+        return nullptr;
     }
-
-    // finalizeParse LAST: it tears glslang down (FinalGlslang), so every
-    // CompileToSpv of this parse — the volumetric chain's included — has to
-    // have run by the time it does.
-    finalizeParse(context);
-
-    context.scene->userPropStaticUses = std::move(useRecorder.uses);
-    return context.scene;
 }
