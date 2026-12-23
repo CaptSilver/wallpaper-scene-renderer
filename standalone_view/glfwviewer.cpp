@@ -344,7 +344,11 @@ int main(int argc, char** argv) {
     }
 
     while (! glfwWindowShouldClose(window)) {
-        glfwPollEvents();
+        // Block instead of spinning a core.  Screenshot threads wake the wait
+        // with glfwPostEmptyEvent; the timeout is for SIGINT/SIGTERM, whose
+        // handler can only set the close flag because glfwPostEmptyEvent is
+        // not async-signal-safe.
+        glfwWaitEventsTimeout(0.1);
     }
     // The screenshot thread talks to psw and the window, so it must be gone
     // before either is destroyed.  The first-frame latch is signalled so a
