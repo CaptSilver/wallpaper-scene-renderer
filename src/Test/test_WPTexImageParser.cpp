@@ -2522,11 +2522,30 @@ TEST_SUITE("WPTexImageParser texture budget") {
         CHECK(parser.Parse("small_budget") == nullptr);
     }
 
+    // The default this TU was built with: the packager's WEK_MAX_TEX_BYTES when
+    // set (the build passes it to every target), else the parser's 2 GiB fallback.
+#ifdef WEK_MAX_TEX_BYTES
+    constexpr long long kExpectedDefaultMaxTexBytes = WEK_MAX_TEX_BYTES;
+#else
+    constexpr long long kExpectedDefaultMaxTexBytes = 2ll * 1024 * 1024 * 1024;
+#endif
+
     TEST_CASE("DefaultMaxTexBytes returns the compile-time default when unset") {
         MaxTexBytesEnvGuard guard;
         unsetenv("WEKDE_MAX_TEX_BYTES");
-        CHECK(DefaultMaxTexBytes() == 2ll * 1024 * 1024 * 1024);
+        CHECK(DefaultMaxTexBytes() == kExpectedDefaultMaxTexBytes);
     }
+
+#ifdef WEK_CONFIGURED_MAX_TEX_BYTES
+    // Only built when the configure passed -DWEK_MAX_TEX_BYTES=...; the value
+    // arrives under a different name so it does not depend on the directory
+    // scope that the parser copy's own define travels through.
+    TEST_CASE("DefaultMaxTexBytes honours the configured compile-time override") {
+        MaxTexBytesEnvGuard guard;
+        unsetenv("WEKDE_MAX_TEX_BYTES");
+        CHECK(DefaultMaxTexBytes() == static_cast<long long>(WEK_CONFIGURED_MAX_TEX_BYTES));
+    }
+#endif
 
     TEST_CASE("DefaultMaxTexBytes returns a valid env override") {
         MaxTexBytesEnvGuard guard;
@@ -2537,7 +2556,7 @@ TEST_SUITE("WPTexImageParser texture budget") {
     TEST_CASE("DefaultMaxTexBytes falls back to the compile default on an invalid value") {
         MaxTexBytesEnvGuard guard;
         setenv("WEKDE_MAX_TEX_BYTES", "not-a-number", 1);
-        CHECK(DefaultMaxTexBytes() == 2ll * 1024 * 1024 * 1024);
+        CHECK(DefaultMaxTexBytes() == kExpectedDefaultMaxTexBytes);
     }
 
     TEST_CASE("DefaultMaxTexBytes falls back to the compile default on zero") {
@@ -2545,13 +2564,13 @@ TEST_SUITE("WPTexImageParser texture budget") {
         // would just blank every wallpaper.  Treat it as unset instead.
         MaxTexBytesEnvGuard guard;
         setenv("WEKDE_MAX_TEX_BYTES", "0", 1);
-        CHECK(DefaultMaxTexBytes() == 2ll * 1024 * 1024 * 1024);
+        CHECK(DefaultMaxTexBytes() == kExpectedDefaultMaxTexBytes);
     }
 
     TEST_CASE("DefaultMaxTexBytes falls back to the compile default on a negative value") {
         MaxTexBytesEnvGuard guard;
         setenv("WEKDE_MAX_TEX_BYTES", "-5", 1);
-        CHECK(DefaultMaxTexBytes() == 2ll * 1024 * 1024 * 1024);
+        CHECK(DefaultMaxTexBytes() == kExpectedDefaultMaxTexBytes);
     }
 
     TEST_CASE("DefaultMaxTexBytes falls back to the compile default on int64 overflow") {
@@ -2559,7 +2578,7 @@ TEST_SUITE("WPTexImageParser texture budget") {
         // far past int64 range -- must not silently accept the clamped value.
         MaxTexBytesEnvGuard guard;
         setenv("WEKDE_MAX_TEX_BYTES", "99999999999999999999", 1);
-        CHECK(DefaultMaxTexBytes() == 2ll * 1024 * 1024 * 1024);
+        CHECK(DefaultMaxTexBytes() == kExpectedDefaultMaxTexBytes);
     }
 
     TEST_CASE("DefaultMaxTexBytes falls back to the compile default on trailing junk") {
@@ -2567,7 +2586,7 @@ TEST_SUITE("WPTexImageParser texture budget") {
         // at "abc" -- the *end != '\0' check is what catches this.
         MaxTexBytesEnvGuard guard;
         setenv("WEKDE_MAX_TEX_BYTES", "123abc", 1);
-        CHECK(DefaultMaxTexBytes() == 2ll * 1024 * 1024 * 1024);
+        CHECK(DefaultMaxTexBytes() == kExpectedDefaultMaxTexBytes);
     }
 
     TEST_CASE("DefaultMaxTexBytes accepts a plain valid value") {

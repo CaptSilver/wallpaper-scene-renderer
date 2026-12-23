@@ -92,6 +92,31 @@ if(COVERAGE)
     set(CMAKE_JOB_POOL_LINK cov_link_pool)
 endif()
 
+# Defined here, not in src/, because add_compile_definitions is per-directory:
+# src/Test is a sibling of src/ and compiles its own copies of some of these
+# sources, so it must see the same values as the libraries it links.
+#
+# Cumulative texture budget WPTexImageParser::Parse() enforces per .tex, in
+# bytes -- see the comment on kMaxTotalBytes in WPTexImageParser.cpp for what
+# it bounds and why the default is 2 GiB. This is the compile-time override
+# for packagers who want a different shipped default; WEKDE_MAX_TEX_BYTES
+# (read by DefaultMaxTexBytes() in the same file) is the runtime equivalent
+# for changing it without a rebuild. A CACHE STRING rather than a bare
+# if(DEFINED ...) so it shows up in `cmake -L` next to the other WEK_* knobs;
+# empty (the default) leaves the .cpp's own #ifndef default untouched.
+set(WEK_MAX_TEX_BYTES "" CACHE STRING
+    "Compile-time default for WPTexImageParser's cumulative per-.tex byte \
+budget. Empty keeps the source file's own 2 GiB default.")
+if(NOT WEK_MAX_TEX_BYTES STREQUAL "")
+  add_compile_definitions(WEK_MAX_TEX_BYTES=${WEK_MAX_TEX_BYTES})
+endif()
+
+include(TestBigEndian)
+test_big_endian(ENDIAN)
+if(ENDIAN)
+  add_compile_definitions(WP_BIG_ENDIAN)
+endif()
+
 add_subdirectory(third_party)
 add_subdirectory(src)
 
@@ -112,6 +137,15 @@ endif()
 if(BUILD_TESTS)
     enable_testing()
     add_subdirectory(src/Test)
+    # The test TU and the parser copy it links both get WEK_MAX_TEX_BYTES from
+    # the directory scope, so a test that reads that macro would agree with
+    # itself even if the definition stopped reaching src/Test.  Hand the test
+    # the configured value under a separate name so it can compare against the
+    # value the parser was actually built with.
+    if(NOT WEK_MAX_TEX_BYTES STREQUAL "")
+        target_compile_definitions(backend_scene_tests PRIVATE
+            WEK_CONFIGURED_MAX_TEX_BYTES=${WEK_MAX_TEX_BYTES})
+    endif()
 endif()
 
 if(BUILD_QML)
