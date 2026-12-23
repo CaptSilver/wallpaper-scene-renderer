@@ -4,6 +4,8 @@
 #include <cstring>
 #include <algorithm>
 
+#include <vulkan/vulkan.h>
+
 namespace wallpaper
 {
 namespace vulkan
@@ -40,6 +42,17 @@ inline StagingSlotRange stagingWriteSlotRange(std::size_t slot_count, std::size_
                                               bool broadcast) {
     if (broadcast) return { 0, slot_count };
     return { current_slot, current_slot + 1 };
+}
+
+// A staging slot whose buffer was never created (or was destroyed) has a null
+// allocation; mapping it would pass vmaMapMemory a null allocation.
+inline bool stageSlotMappable(const void* allocation) { return allocation != nullptr; }
+
+// Recording only counts if both vkBeginCommandBuffer and vkEndCommandBuffer
+// succeeded: errors raised while recording (out of memory) surface at End,
+// and submitting that buffer is invalid.
+inline bool commandRecordSucceeded(VkResult begin, VkResult end) {
+    return begin == VK_SUCCESS && end == VK_SUCCESS;
 }
 
 // MEM3 grow simulator.  Models the data-movement shape of

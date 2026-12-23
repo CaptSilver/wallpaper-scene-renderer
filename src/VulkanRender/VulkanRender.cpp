@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "Vulkan/StagingBufferDetail.hpp"
 #include "Vulkan/Device.hpp"
 #include "Vulkan/TextureCache.hpp"
 #include "Vulkan/TextureCacheDetail.hpp"
@@ -188,6 +189,7 @@ struct VulkanRender::Impl {
     // renderInited() (the post-init property replay does exactly that).
     std::atomic<bool> m_inited { false };
     bool              m_pass_loaded { false };
+    bool              m_staging_ok { true };
     bool              m_device_lost { false };
     // Set with m_device_lost when the cause was a submit that failed after its
     // fence was reset, not a real VK_ERROR_DEVICE_LOST; lets the recovery log
@@ -1351,7 +1353,7 @@ void VulkanRender::Impl::drawFrameSwapchain() {
 
         m_finpass->setPresent(image);
 
-        (void)rr.command.Begin(VkCommandBufferBeginInfo {
+        const VkResult begin_res = rr.command.Begin(VkCommandBufferBeginInfo {
             .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
             .pNext = nullptr,
             .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
@@ -1387,7 +1389,13 @@ void VulkanRender::Impl::drawFrameSwapchain() {
             }
             _render_frame_count++;
         }
-        (void)rr.command.End();
+        const VkResult end_res = rr.command.End();
+        if (! vulkan::detail::commandRecordSucceeded(begin_res, end_res)) {
+            LOG_ERROR("command buffer recording failed: begin %s, end %s",
+                      vvk::ToString(begin_res),
+                      vvk::ToString(end_res));
+            return false;
+        }
         return true;
     };
 
@@ -1539,7 +1547,7 @@ void VulkanRender::Impl::drawFrameOffscreen() {
 
         m_finpass->setPresent(image);
 
-        (void)rr.command.Begin(VkCommandBufferBeginInfo {
+        const VkResult begin_res = rr.command.Begin(VkCommandBufferBeginInfo {
             .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
             .pNext = nullptr,
             .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
@@ -1579,7 +1587,13 @@ void VulkanRender::Impl::drawFrameOffscreen() {
             _render_frame_count++;
         }
 
-        (void)rr.command.End();
+        const VkResult end_res = rr.command.End();
+        if (! vulkan::detail::commandRecordSucceeded(begin_res, end_res)) {
+            LOG_ERROR("command buffer recording failed: begin %s, end %s",
+                      vvk::ToString(begin_res),
+                      vvk::ToString(end_res));
+            return false;
+        }
         return true;
     };
 
@@ -1864,13 +1878,19 @@ void VulkanRender::Impl::clearLastRenderGraph(Scene* scene) {
     m_vertex_buf->destroy();
     m_dyn_buf->destroy();
 
-    m_vertex_buf->allocate();
-    m_dyn_buf->allocate();
+    // A failed allocate leaves staging slots without buffers; the next compile
+    // would map them. Refuse to compile until a later clear succeeds.
+    m_staging_ok = m_vertex_buf->allocate() && m_dyn_buf->allocate();
+    if (! m_staging_ok) LOG_ERROR("staging buffer reallocation failed after render graph teardown");
 }
 
 void VulkanRender::Impl::compileRenderGraph(Scene& scene, rg::RenderGraph& rg) {
     if (! m_inited) return;
     m_pass_loaded = false;
+    if (! m_staging_ok) {
+        LOG_ERROR("render graph not compiled: staging buffers are unavailable");
+        return;
+    }
 
     // Open a new query-tex generation before (re)building the passes.  Render
     // targets queried by this compile are stamped live and protected from LRU

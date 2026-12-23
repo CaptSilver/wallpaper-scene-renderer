@@ -135,9 +135,9 @@ bool StagingBuffer::increaseBuf(VkDeviceSize nsize) {
     auto newsize  = old_size + nsize;
 
     for (size_t s = 0; s < m_slot_count; ++s) {
-        if (m_stage_raws[s] == nullptr) {
-            VVK_CHECK_BOOL_RE(mapStageBuf(s));
-        }
+        // An unmappable slot is an expected failure after an earlier allocate()
+        // failed, so report it rather than tripping the check macro's assert.
+        if (m_stage_raws[s] == nullptr && mapStageBuf(s) != VK_SUCCESS) return false;
 
         // (1) Create the NEW buffer in a local; do not yet touch m_stage_bufs[s].
         VmaBufferParameters new_buf;
@@ -260,6 +260,10 @@ void StagingBuffer::unallocateSubRef(const StagingBufferRef& ref) {
 }
 
 VkResult StagingBuffer::mapStageBuf(size_t slot) {
+    if (! detail::stageSlotMappable(m_stage_bufs[slot].handle.Allocation())) {
+        LOG_ERROR("staging slot %zu has no buffer to map", slot);
+        return VK_ERROR_INITIALIZATION_FAILED;
+    }
     return m_stage_bufs[slot].handle.MapMemory(&m_stage_raws[slot]);
 }
 
@@ -267,7 +271,7 @@ bool StagingBuffer::writeSlotRange(const StagingBufferRef& ref, std::span<uint8_
                                    size_t offset, size_t first, size_t last) {
     VkDeviceSize size = std::min(ref.size - offset, data.size());
     for (size_t s = first; s < last; ++s) {
-        if (m_stage_raws[s] == nullptr) mapStageBuf(s);
+        if (m_stage_raws[s] == nullptr && mapStageBuf(s) != VK_SUCCESS) return false;
         uint8_t* raw = (uint8_t*)m_stage_raws[s];
         std::copy(data.begin(), data.begin() + size, raw + ref.offset + offset);
     }
@@ -294,7 +298,7 @@ bool StagingBuffer::fillBuf(const StagingBufferRef& ref, size_t offset, size_t s
     // must be visible no matter which slot is later selected.
     VkDeviceSize size_ = std::min(ref.size - offset, size);
     for (size_t s = 0; s < m_slot_count; ++s) {
-        if (m_stage_raws[s] == nullptr) mapStageBuf(s);
+        if (m_stage_raws[s] == nullptr && mapStageBuf(s) != VK_SUCCESS) return false;
         uint8_t* raw       = (uint8_t*)m_stage_raws[s];
         uint8_t* raw_begin = raw + ref.offset + offset;
         std::fill(raw_begin, raw_begin + size_, c);

@@ -12,8 +12,10 @@
 #include "Vulkan/Device.hpp"
 #include "Vulkan/StagingBufferDetail.hpp"
 
+using wallpaper::vulkan::detail::commandRecordSucceeded;
 using wallpaper::vulkan::detail::copyStagingPayload;
 using wallpaper::vulkan::detail::growStagingPayload;
+using wallpaper::vulkan::detail::stageSlotMappable;
 
 namespace
 {
@@ -274,5 +276,36 @@ TEST_SUITE("StagingBuffer teardown") {
         churn(2000);
         const auto after = mallinfo2().uordblks;
         CHECK(after < before + 64 * 1024);
+    }
+}
+
+TEST_SUITE("StagingBuffer guards") {
+    TEST_CASE("a default-constructed stage slot is not mappable") {
+        // A failed allocate() leaves slots like this; mapping one would hand
+        // vmaMapMemory a null allocator and allocation.
+        wallpaper::vulkan::VmaBufferParameters empty;
+        CHECK_FALSE(stageSlotMappable(empty.handle.Allocation()));
+    }
+    TEST_CASE("a slot with an allocation is mappable") {
+        int fake = 0;
+        CHECK(stageSlotMappable(&fake));
+    }
+    TEST_CASE("growing an unallocated staging buffer fails instead of mapping null") {
+        using namespace wallpaper::vulkan;
+        Device           dev;
+        StagingBuffer    sb(dev, 4096, 0);
+        StagingBufferRef ref;
+        CHECK_FALSE(sb.allocateSubRef(64, ref, 4));
+    }
+}
+
+TEST_SUITE("command recording result") {
+    TEST_CASE("only two successes count as recorded") {
+        CHECK(commandRecordSucceeded(VK_SUCCESS, VK_SUCCESS));
+    }
+    TEST_CASE("a failed begin or end fails the recording") {
+        CHECK_FALSE(commandRecordSucceeded(VK_ERROR_OUT_OF_HOST_MEMORY, VK_SUCCESS));
+        CHECK_FALSE(commandRecordSucceeded(VK_SUCCESS, VK_ERROR_OUT_OF_DEVICE_MEMORY));
+        CHECK_FALSE(commandRecordSucceeded(VK_SUCCESS, VK_ERROR_INVALID_EXTERNAL_HANDLE));
     }
 }
