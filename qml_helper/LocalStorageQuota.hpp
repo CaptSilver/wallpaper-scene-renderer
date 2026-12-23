@@ -47,16 +47,19 @@ inline qsizetype SerializedSize(const QJsonValue& v) {
 }
 
 // Quota tracker for one localStorage scope (LOCATION_GLOBAL or
-// LOCATION_SCREEN).  Owns a cached serialized-byte count + invalidation
-// hooks tied to insert / remove / clear events.  The serialized-bytes
-// metric is QJsonDocument(QJsonObject).toJson(Compact).size() — same units
-// as the on-disk flush via flushLocalStorage's writeAtomic, and the same
-// units SerializedSize returns for a single proposed value.
+// LOCATION_SCREEN).  Owns a cached serialized-byte count that SceneObject
+// keeps in step with every insert / remove / clear, so a set does not have
+// to re-serialize the whole scope.  The serialized-bytes metric is
+// QJsonDocument(QJsonObject).toJson(Compact).size() — same units as the
+// on-disk flush via flushLocalStorage's writeAtomic, and the same units
+// SerializedSize returns for a single proposed value.
 //
 // Caller-mutation contract: the helper does NOT touch the scope itself.
-// The caller checks via Check(...), then on Ok performs scope.insert(...)
-// (or scope.remove / scope = {}) and Invalidate()s the cache so the next
-// Check recomputes.  This keeps the helper Qt-types-only (no friend
+// The caller checks via Check(...), then on Ok calls OnInsert(...) and
+// performs scope.insert(...).  OnInsert / OnRemove must run BEFORE the
+// mutation: they read the entry being replaced or dropped out of the scope.
+// Anything that changes the scope in bulk (the flush merge, a reload) calls
+// Invalidate() instead.  This keeps the helper Qt-types-only (no friend
 // declarations against SceneObject) and trivially testable.
 class LocalStorageQuota {
 public:
@@ -71,26 +74,45 @@ public:
     // value cap, then compares projected new-scope-bytes against the
     // per-scope cap.  Caller is responsible for the actual QJsonObject
     // mutation on Ok; on reject, scope is unchanged (the helper never
-    // mutates).  The key_overhead approximation (key.size + 8) covers
-    // the JSON framing for "<key>":<value>, — over-approximates by a
-    // few bytes (UTF-8 expansion of the key, comma/colon/quotes), which
-    // is fine since the cap is generous.
-    Result Check(const QJsonObject& scope, const QString& key, const QJsonValue& value) const {
+    // mutates).  If the key already exists its old entry is not counted,
+    // since the replace drops it.  `detail`, when given, receives the value
+    // size on ValueTooLarge and the projected scope size on
+    // ScopeWouldOverflow, for the caller's error message.
+    Result Check(const QJsonObject& scope, const QString& key, const QJsonValue& value,
+                 qsizetype* detail = nullptr) const {
         const qsizetype value_size = SerializedSize(value);
-        if (value_size > kMaxLsValueBytes) return Result::ValueTooLarge;
-        const qsizetype current      = CachedBytes(scope);
-        const qsizetype key_overhead = key.size() + 8;
-        const qsizetype projected    = current + value_size + key_overhead;
-        if (projected > kMaxLsScopeBytes) return Result::ScopeWouldOverflow;
+        if (value_size > kMaxLsValueBytes) {
+            if (detail) *detail = value_size;
+            return Result::ValueTooLarge;
+        }
+        const qsizetype projected =
+            CachedBytes(scope) - EntryBytes(scope, key) + EntryBytes(key, value_size);
+        if (projected > kMaxLsScopeBytes) {
+            if (detail) *detail = projected;
+            return Result::ScopeWouldOverflow;
+        }
         return Result::Ok;
     }
 
-    // Reset the cache.  Called by the caller after any insert / remove /
-    // clear so the next Check serializes the (now-stale) scope and
-    // re-caches.  Lazy recompute is cheaper than per-call recomputation
-    // given write rates < 100 Hz in practice, and accommodates replace-
-    // of-existing-key cases where the old value's size isn't easily
-    // known.
+    // Account for `scope[key] = value`; call before the insert.  A no-op
+    // while the cache is empty, because the next read serializes the scope
+    // as it is then.
+    void OnInsert(const QJsonObject& scope, const QString& key, const QJsonValue& value) {
+        if (! m_cached_bytes.has_value()) return;
+        *m_cached_bytes += EntryBytes(key, SerializedSize(value)) - EntryBytes(scope, key);
+    }
+
+    // Account for dropping `key`; call before the remove.
+    void OnRemove(const QJsonObject& scope, const QString& key) {
+        if (! m_cached_bytes.has_value()) return;
+        *m_cached_bytes -= EntryBytes(scope, key);
+    }
+
+    // The scope was emptied: "{}" is 2 bytes, no serialize needed.
+    void ResetToEmpty() { m_cached_bytes = 2; }
+
+    // Drop the cache after a change the deltas cannot describe; the next
+    // read re-serializes the scope.
     void Invalidate() { m_cached_bytes.reset(); }
 
     // Read-through cache.  Serializes scope on miss.  const because the
@@ -107,6 +129,21 @@ public:
     static constexpr qsizetype CapScope() { return kMaxLsScopeBytes; }
 
 private:
+    // What one "<key>":<value>, entry costs in the serialized scope: the
+    // quoted (and escaped) key, the colon, the value and the comma.  Both
+    // SerializedSize results carry the two bytes of array brackets they were
+    // measured inside, hence the -2.  The only drift against a real
+    // serialize is the last entry having no comma, so the same figure used on
+    // insert and remove keeps the cache within one byte of the truth even
+    // when it was filled by a real serialize rather than by these deltas.
+    static qsizetype EntryBytes(const QString& key, qsizetype value_size) {
+        return SerializedSize(QJsonValue(key)) + value_size - 2;
+    }
+    static qsizetype EntryBytes(const QJsonObject& scope, const QString& key) {
+        const auto it = scope.constFind(key);
+        return it == scope.constEnd() ? 0 : EntryBytes(key, SerializedSize(it.value()));
+    }
+
     mutable std::optional<qsizetype> m_cached_bytes;
 };
 

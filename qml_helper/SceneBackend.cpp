@@ -1746,8 +1746,8 @@ void SceneObject::ensureLocalStorageLoaded() {
     m_lsGlobal = loadFile(localStoragePath(true), true);
     m_lsScreen = loadFile(localStoragePath(false), false);
     // Reset cached serialized-byte counts; first lsSet recomputes lazily.
-    m_lsGlobalBytes.reset();
-    m_lsScreenBytes.reset();
+    m_lsGlobalQuota.Invalidate();
+    m_lsScreenQuota.Invalidate();
 
     if (! m_lsFlushTimer) {
         m_lsFlushTimer = new QTimer(this);
@@ -1860,7 +1860,7 @@ bool SceneObject::flushLocalStorageScope(bool global) {
     // Adopt the merged view so reads see the sibling's keys and the next
     // flush starts from a clean slate.
     scope = merged;
-    (global ? m_lsGlobalBytes : m_lsScreenBytes).reset();
+    (global ? m_lsGlobalQuota : m_lsScreenQuota).Invalidate();
     pending.clear();
     removed.clear();
     cleared = false;
@@ -1889,73 +1889,62 @@ void SceneObject::lsSet(int loc, const QString& key, const QJSValue& value) {
     ensureLocalStorageLoaded();
     QJsonValue jv = QJsonValue::fromVariant(value.toVariant());
 
-    QJsonObject&              scope  = (loc == 0) ? m_lsGlobal : m_lsScreen;
-    bool&                     dirty  = (loc == 0) ? m_lsGlobalDirty : m_lsScreenDirty;
-    std::optional<qsizetype>& cached = (loc == 0) ? m_lsGlobalBytes : m_lsScreenBytes;
+    QJsonObject&                        scope = (loc == 0) ? m_lsGlobal : m_lsScreen;
+    bool&                               dirty = (loc == 0) ? m_lsGlobalDirty : m_lsScreenDirty;
+    wek::qml_helper::LocalStorageQuota& quota = (loc == 0) ? m_lsGlobalQuota : m_lsScreenQuota;
 
-    // Per-value cap.  Reject oversize values before touching scope so the
-    // QJsonObject stays consistent (no partial state) and the on-disk file
-    // (only written when dirty) stays at the last committed size.
-    const qsizetype value_size = wek::qml_helper::SerializedSize(jv);
-    if (value_size > wek::qml_helper::kMaxLsValueBytes) {
+    // Reject before touching scope so the QJsonObject stays consistent (no
+    // partial state) and the on-disk file (only written when dirty) stays at
+    // the last committed size.
+    qsizetype detail = 0;
+    switch (quota.Check(scope, key, jv, &detail)) {
+    case wek::qml_helper::LocalStorageQuota::Result::Ok: break;
+    case wek::qml_helper::LocalStorageQuota::Result::ValueTooLarge:
         if (m_jsEngine) {
             m_jsEngine->throwError(
                 QJSValue::RangeError,
                 QStringLiteral(
                     "QuotaExceededError: value of %1 bytes exceeds per-value localStorage cap of "
                     "%2 bytes")
-                    .arg(value_size)
+                    .arg(detail)
                     .arg((qsizetype)wek::qml_helper::kMaxLsValueBytes));
         }
         if (! m_lsQuotaWarned) {
             m_lsQuotaWarned = true;
             LOG_INFO("localStorage quota exceeded (per-value): key='%s' size=%lld cap=%lld",
                      qPrintable(key),
-                     (long long)value_size,
+                     (long long)detail,
                      (long long)wek::qml_helper::kMaxLsValueBytes);
         }
         return;
-    }
-
-    // Per-scope cap.  Recompute the cache on miss (lazy); the projection
-    // is current + new_value + key_overhead (over-approximates by a few
-    // bytes for JSON framing -- fine, the cap is generous).
-    if (! cached.has_value()) {
-        cached = QJsonDocument(scope).toJson(QJsonDocument::Compact).size();
-    }
-    const qsizetype key_overhead = key.size() + 8;
-    const qsizetype projected    = *cached + value_size + key_overhead;
-    if (projected > wek::qml_helper::kMaxLsScopeBytes) {
+    case wek::qml_helper::LocalStorageQuota::Result::ScopeWouldOverflow:
         if (m_jsEngine) {
             m_jsEngine->throwError(
                 QJSValue::RangeError,
                 QStringLiteral(
                     "QuotaExceededError: aggregate %1 bytes would exceed per-scope localStorage "
                     "cap of %2 bytes")
-                    .arg(projected)
+                    .arg(detail)
                     .arg((qsizetype)wek::qml_helper::kMaxLsScopeBytes));
         }
         if (! m_lsQuotaWarned) {
             m_lsQuotaWarned = true;
             LOG_INFO("localStorage quota exceeded (per-scope %s): projected=%lld cap=%lld key='%s'",
                      (loc == 0) ? "GLOBAL" : "SCREEN",
-                     (long long)projected,
+                     (long long)detail,
                      (long long)wek::qml_helper::kMaxLsScopeBytes,
                      qPrintable(key));
         }
         return;
     }
 
+    quota.OnInsert(scope, key, jv);
     scope.insert(key, jv);
     dirty = true;
     // Remember which key changed so the flush writes it over the on-disk
     // copy instead of writing this instance's whole snapshot.
     (loc == 0 ? m_lsGlobalPending : m_lsScreenPending).insert(key);
     (loc == 0 ? m_lsGlobalRemoved : m_lsScreenRemoved).remove(key);
-    // Invalidate -- a replace of an existing key with a different-sized
-    // value would make any delta-update wrong; lazy recompute on the next
-    // lsSet is cheap enough at observed write rates.
-    cached.reset();
     scheduleLocalStorageFlush();
 }
 
@@ -1963,24 +1952,22 @@ void SceneObject::lsRemove(int loc, const QString& key) {
     ensureLocalStorageLoaded();
     if (loc == 0) {
         if (m_lsGlobal.contains(key)) {
+            m_lsGlobalQuota.OnRemove(m_lsGlobal, key);
             m_lsGlobal.remove(key);
             m_lsGlobalDirty = true;
             // The flush merges against the file, so a deletion has to be
             // carried explicitly or the on-disk copy puts the key back.
             m_lsGlobalRemoved.insert(key);
             m_lsGlobalPending.remove(key);
-            // Invalidate cached byte count -- a future lsSet must re-
-            // serialize to see the freed space.
-            m_lsGlobalBytes.reset();
             scheduleLocalStorageFlush();
         }
     } else {
         if (m_lsScreen.contains(key)) {
+            m_lsScreenQuota.OnRemove(m_lsScreen, key);
             m_lsScreen.remove(key);
             m_lsScreenDirty = true;
             m_lsScreenRemoved.insert(key);
             m_lsScreenPending.remove(key);
-            m_lsScreenBytes.reset();
             scheduleLocalStorageFlush();
         }
     }
@@ -1997,9 +1984,7 @@ void SceneObject::lsClear(int loc) {
             m_lsGlobalCleared = true;
             m_lsGlobalPending.clear();
             m_lsGlobalRemoved.clear();
-            // Empty object serializes to "{}" -- 2 bytes.  Setting the
-            // cache directly avoids the next lsSet re-serializing on miss.
-            m_lsGlobalBytes = 2;
+            m_lsGlobalQuota.ResetToEmpty();
             scheduleLocalStorageFlush();
         }
     } else {
@@ -2009,7 +1994,7 @@ void SceneObject::lsClear(int loc) {
             m_lsScreenCleared = true;
             m_lsScreenPending.clear();
             m_lsScreenRemoved.clear();
-            m_lsScreenBytes = 2;
+            m_lsScreenQuota.ResetToEmpty();
             scheduleLocalStorageFlush();
         }
     }
@@ -6366,8 +6351,8 @@ void SceneObject::cleanupTextScripts() {
     // Reset quota-warning latch + byte-count cache so a reloaded wallpaper
     // re-arms the one-shot LOG_INFO and recomputes lazily on first lsSet.
     m_lsQuotaWarned = false;
-    m_lsGlobalBytes.reset();
-    m_lsScreenBytes.reset();
+    m_lsGlobalQuota.Invalidate();
+    m_lsScreenQuota.Invalidate();
     // Stop + delete the localStorage debounce timer AFTER the flush above, or a
     // single-shot still pending from scheduleLocalStorageFlush() could fire
     // flushLocalStorage() against the half-torn-down state (m_jsEngine is

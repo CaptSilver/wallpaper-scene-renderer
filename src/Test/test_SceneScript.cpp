@@ -12901,6 +12901,145 @@ TEST_SUITE("LocalStorageQuota") {
         CHECK(after > empty_bytes);
     }
 
+    TEST_CASE("Check does not count the value a replace overwrites") {
+        LocalStorageQuota q;
+        QJsonObject       scope;
+        for (int i = 0; i < 10; ++i) {
+            QString val((int)kMaxLsValueBytes - 100, QChar('a'));
+            scope.insert(QStringLiteral("k%1").arg(i), val);
+        }
+        q.Invalidate();
+        QString same((int)kMaxLsValueBytes - 100, QChar('b'));
+        CHECK(q.Check(scope, QStringLiteral("k3"), QJsonValue(same)) == R::Ok);
+        // A new key of the same size still overflows.
+        CHECK(q.Check(scope, QStringLiteral("k10"), QJsonValue(same)) == R::ScopeWouldOverflow);
+    }
+
+    TEST_CASE("OnInsert and OnRemove track the serialised size to within the framing estimate") {
+        LocalStorageQuota q;
+        QJsonObject       scope;
+        CHECK(q.CachedBytes(scope) == 2);
+
+        const auto insert = [&](const QString& k, const QJsonValue& v) {
+            q.OnInsert(scope, k, v);
+            scope.insert(k, v);
+        };
+        const auto remove = [&](const QString& k) {
+            q.OnRemove(scope, k);
+            scope.remove(k);
+        };
+        const auto fresh = [&] {
+            return QJsonDocument(scope).toJson(QJsonDocument::Compact).size();
+        };
+
+        insert(QStringLiteral("a"), QJsonValue(QStringLiteral("hello")));
+        insert(QStringLiteral("b"), QJsonValue(42));
+        // Replace with a longer value, then a shorter one.
+        insert(QStringLiteral("a"), QJsonValue(QString(500, QChar('x'))));
+        insert(QStringLiteral("a"), QJsonValue(QStringLiteral("s")));
+        remove(QStringLiteral("b"));
+        remove(QStringLiteral("missing"));
+        // Built from empty the cache may run one byte high (the last entry
+        // has no trailing comma) but must never run low, or a scope could
+        // slip past the cap.
+        CHECK(q.CachedBytes(scope) >= fresh());
+        CHECK(q.CachedBytes(scope) <= fresh() + 1);
+
+        // A replace is exact: it only moves by the change in value size.
+        const qsizetype before      = q.CachedBytes(scope);
+        const qsizetype freshBefore = fresh();
+        insert(QStringLiteral("a"), QJsonValue(QString(300, QChar('y'))));
+        CHECK(q.CachedBytes(scope) - before == fresh() - freshBefore);
+    }
+
+    TEST_CASE("OnRemove after a real serialise under-counts by at most one byte") {
+        LocalStorageQuota q;
+        QJsonObject       scope;
+        for (int i = 0; i < 200; ++i) scope.insert(QStringLiteral("key%1").arg(i), QJsonValue(i));
+        q.Invalidate();
+        REQUIRE(q.CachedBytes(scope) == QJsonDocument(scope).toJson(QJsonDocument::Compact).size());
+        for (int i = 0; i < 200; ++i) {
+            const QString k = QStringLiteral("key%1").arg(i);
+            q.OnRemove(scope, k);
+            scope.remove(k);
+        }
+        const qsizetype fresh = QJsonDocument(scope).toJson(QJsonDocument::Compact).size();
+        // Hundreds of removals must not accumulate a per-entry error.
+        CHECK(q.CachedBytes(scope) <= fresh);
+        CHECK(q.CachedBytes(scope) >= fresh - 1);
+    }
+
+    TEST_CASE("a value of exactly the per-value cap is accepted and one byte more is not") {
+        LocalStorageQuota q;
+        QJsonObject       scope;
+        const QJsonValue  atCap(QString((int)kMaxLsValueBytes - 4, QChar('x')));
+        REQUIRE(SerializedSize(atCap) == kMaxLsValueBytes);
+        CHECK(q.Check(scope, QStringLiteral("k"), atCap) == R::Ok);
+        const QJsonValue over(QString((int)kMaxLsValueBytes - 3, QChar('x')));
+        qsizetype        detail = 0;
+        CHECK(q.Check(scope, QStringLiteral("k"), over, &detail) == R::ValueTooLarge);
+        CHECK(detail == kMaxLsValueBytes + 1);
+    }
+
+    TEST_CASE(
+        "a projected scope of exactly the per-scope cap is accepted and one byte more is not") {
+        LocalStorageQuota q;
+        QJsonObject       scope;
+        for (int i = 0; i < 9; ++i)
+            scope.insert(QStringLiteral("k%1").arg(i), QString((int)kMaxLsValueBytes - 64, 'y'));
+        // Leave less than the per-value cap of room, so the probe value can
+        // be sized to land exactly on the scope cap.
+        scope.insert(QStringLiteral("pad"), QString(500000, 'p'));
+        q.Invalidate();
+        const QString   key      = QStringLiteral("z");
+        const qsizetype room     = kMaxLsScopeBytes - q.CachedBytes(scope);
+        const qsizetype keyBytes = SerializedSize(QJsonValue(key));
+        // An entry costs SerializedSize(key) + SerializedSize(value) - 2, and a
+        // string value serialises to its length + 4.
+        const int        len = (int)(room - keyBytes + 2 - 4);
+        const QJsonValue exact(QString(len, QChar('v')));
+        REQUIRE(q.CachedBytes(scope) + keyBytes + SerializedSize(exact) - 2 == kMaxLsScopeBytes);
+        CHECK(q.Check(scope, key, exact) == R::Ok);
+        qsizetype detail = 0;
+        CHECK(q.Check(scope, key, QJsonValue(QString(len + 1, QChar('v'))), &detail) ==
+              R::ScopeWouldOverflow);
+        CHECK(detail == kMaxLsScopeBytes + 1);
+    }
+
+    TEST_CASE("OnInsert before the cache is filled leaves the next read to serialise") {
+        LocalStorageQuota q;
+        QJsonObject       scope;
+        scope.insert(QStringLiteral("a"), QJsonValue(QStringLiteral("hello")));
+        q.OnInsert(scope, QStringLiteral("b"), QJsonValue(7));
+        scope.insert(QStringLiteral("b"), QJsonValue(7));
+        CHECK(q.CachedBytes(scope) == QJsonDocument(scope).toJson(QJsonDocument::Compact).size());
+    }
+
+    TEST_CASE("Reset marks the cache as an empty scope") {
+        LocalStorageQuota q;
+        QJsonObject       scope;
+        scope.insert(QStringLiteral("a"), QJsonValue(QString(100, QChar('x'))));
+        REQUIRE(q.CachedBytes(scope) > 2);
+        scope = {};
+        q.ResetToEmpty();
+        CHECK(q.CachedBytes(scope) == 2);
+    }
+
+    TEST_CASE("Check reports the size that tripped each cap") {
+        LocalStorageQuota q;
+        QJsonObject       scope;
+        qsizetype         detail = 0;
+        QString           big((int)kMaxLsValueBytes + 1, QChar('x'));
+        REQUIRE(q.Check(scope, QStringLiteral("k"), QJsonValue(big), &detail) == R::ValueTooLarge);
+        CHECK(detail == SerializedSize(QJsonValue(big)));
+        for (int i = 0; i < 10; ++i)
+            scope.insert(QStringLiteral("k%1").arg(i), QString((int)kMaxLsValueBytes - 64, 'y'));
+        q.Invalidate();
+        REQUIRE(q.Check(scope, QStringLiteral("n"), QJsonValue(QString(1000, 'z')), &detail) ==
+                R::ScopeWouldOverflow);
+        CHECK(detail > kMaxLsScopeBytes);
+    }
+
     TEST_CASE("SerializedSize matches direct QJsonDocument(array).toJson size") {
         // Pin the SerializedSize contract: same units as the aggregate
         // serializer used for CachedBytes.  A tiny string -> a few bytes

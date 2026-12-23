@@ -262,6 +262,64 @@ TEST_SUITE("SceneScript localStorage disk store") {
         CHECK(onDisk.value("after").toInt() == 5);
     }
 
+    // Fills the global scope to just under the 10 MiB cap with ten values of
+    // just under 1 MiB each, the shape that makes any over-count visible.
+    TEST_CASE("replacing a key in a nearly full scope is accepted") {
+        CacheSandbox sb("replace_full");
+        auto         obj = std::make_unique<scenebackend::SceneObject>();
+        const int    n   = 1024 * 1024 - 100;
+        for (int i = 0; i < 10; ++i)
+            obj->lsSet(kGlobal, QStringLiteral("k%1").arg(i), QJSValue(QString(n, QChar('a'))));
+        obj->flushLocalStorageForTesting();
+        REQUIRE(readJsonObject(sb.globalFile()).size() == 10);
+
+        // The old value is freed by the replace, so the scope does not grow.
+        obj->lsSet(kGlobal, "k0", QJSValue(QString(n, QChar('b'))));
+        obj->flushLocalStorageForTesting();
+
+        const QJsonObject onDisk = readJsonObject(sb.globalFile());
+        CHECK(onDisk.value("k0").toString().startsWith('b'));
+    }
+
+    TEST_CASE("shrinking or removing a key frees its space for later writes") {
+        CacheSandbox sb("free_space");
+        auto         obj = std::make_unique<scenebackend::SceneObject>();
+        const int    n   = 1024 * 1024 - 100;
+        for (int i = 0; i < 10; ++i)
+            obj->lsSet(kGlobal, QStringLiteral("k%1").arg(i), QJSValue(QString(n, QChar('a'))));
+
+        obj->lsSet(kGlobal, "k0", QJSValue("tiny"));
+        obj->lsRemove(kGlobal, "k1");
+        obj->lsSet(kGlobal, "big_a", QJSValue(QString(n, QChar('c'))));
+        obj->lsSet(kGlobal, "big_b", QJSValue(QString(n, QChar('d'))));
+        // Both freed slots are used up now; a third does not fit.
+        obj->lsSet(kGlobal, "big_c", QJSValue(QString(n, QChar('e'))));
+        obj->flushLocalStorageForTesting();
+
+        const QJsonObject onDisk = readJsonObject(sb.globalFile());
+        CHECK(onDisk.value("k0").toString() == "tiny");
+        CHECK_FALSE(onDisk.contains("k1"));
+        CHECK(onDisk.contains("big_a"));
+        CHECK(onDisk.contains("big_b"));
+        CHECK_FALSE(onDisk.contains("big_c"));
+    }
+
+    TEST_CASE("a cleared scope accepts a full-size write again") {
+        CacheSandbox sb("clear_full");
+        auto         obj = std::make_unique<scenebackend::SceneObject>();
+        const int    n   = 1024 * 1024 - 100;
+        for (int i = 0; i < 10; ++i)
+            obj->lsSet(kGlobal, QStringLiteral("k%1").arg(i), QJSValue(QString(n, QChar('a'))));
+        obj->lsClear(kGlobal);
+        for (int i = 0; i < 10; ++i)
+            obj->lsSet(kGlobal, QStringLiteral("m%1").arg(i), QJSValue(QString(n, QChar('b'))));
+        obj->flushLocalStorageForTesting();
+
+        const QJsonObject onDisk = readJsonObject(sb.globalFile());
+        CHECK(onDisk.size() == 10);
+        CHECK(onDisk.contains("m9"));
+    }
+
     TEST_CASE("a corrupt scope file is reported and overwritten, not silently empty") {
         CacheSandbox sb("corrupt");
         sb.writeFile(sb.globalFile(), "{not json at all");

@@ -20,6 +20,7 @@
 
 #include "HoverLeaveDebounce.h"
 #include "JsWatchdog.h"
+#include "LocalStorageQuota.hpp"
 #include "MediaThumbnailCrossfade.hpp"
 #include "ScriptDiagState.h"
 #include "SceneWallpaper.hpp"
@@ -1093,14 +1094,11 @@ private:
     // of once per 500 ms debounce tick; cleared as soon as a write lands.
     bool m_lsGlobalWriteErrorLogged { false };
     bool m_lsScreenWriteErrorLogged { false };
-    // Cached serialized-byte count per scope, invalidated on every mutation
-    // (insert/remove/clear) and recomputed lazily on the next lsSet.  Cheaper
-    // than serializing on every set — write rate is ~30 Hz worst case, scope
-    // walks are O(N keys) which dominates for large scopes.  See
-    // LocalStorageQuota.hpp for the cap math; the cache lives on SceneObject
-    // (one per scope) so the helper stays free-standing + unit-testable.
-    mutable std::optional<qsizetype> m_lsGlobalBytes;
-    mutable std::optional<qsizetype> m_lsScreenBytes;
+    // Per-scope quota accounting (caps + cached serialized-byte count); see
+    // LocalStorageQuota.hpp.  lsSet/lsRemove/lsClear keep the count in step,
+    // anything that swaps the scope wholesale invalidates it.
+    wek::qml_helper::LocalStorageQuota m_lsGlobalQuota;
+    wek::qml_helper::LocalStorageQuota m_lsScreenQuota;
     // One-shot quota-warning latch — matches the RL-PARTICLE1 pattern.
     // Cleared by cleanupTextScripts on every scene swap so a reloaded
     // wallpaper re-arms the LOG_INFO line.
