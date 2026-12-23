@@ -344,6 +344,8 @@ add_executable(backend_scene_tests
     test_WPShaderTransforms_Golden.cpp
     # standalone_view/arg.hpp's user-properties JSON builder -- pure, no Qt.
     test_ArgUserProps.cpp
+    # standalone_view/pass_dump_dir.hpp -- scoped cleanup of earlier pass dumps.
+    test_PassDumpDir.cpp
     # standalone_view/pause_toggle.hpp -- Space pause/resume state flip.
     test_ViewerPauseToggle.cpp
 )

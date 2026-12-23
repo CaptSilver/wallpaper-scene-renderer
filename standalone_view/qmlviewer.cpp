@@ -16,6 +16,7 @@
 #include <sys/statfs.h>
 #include <linux/magic.h>
 #include "arg.hpp"
+#include "pass_dump_dir.hpp"
 #include "screenshot_clock.hpp"
 #include "Vulkan/SwapchainPolicy.hpp"
 
@@ -229,8 +230,8 @@ int main(int argc, char** argv) {
     //
     // Default path when the flag is absent but --dump-passes-delay was set:
     // $HOME/.cache/wekde/pass-dump.  Disk-backed on typical distros (avoids
-    // tmpfs RAM competition with the VMA staging pool).  We erase the dir
-    // contents before arming so consecutive runs don't pile up stale PPMs.
+    // tmpfs RAM competition with the VMA staging pool).  Earlier pass_*
+    // dumps in the dir are erased before arming so consecutive runs don't pile up.
     {
         std::string dump_dir = program.get<std::string>(OPT_DUMP_PASSES_DIR);
 
@@ -251,21 +252,13 @@ int main(int argc, char** argv) {
 
         if (! dump_dir.empty()) {
             std::error_code ec;
-            // Create parent directory.  If the dir exists, erase stale files
-            // first so /tmp doesn't keep growing across consecutive invocations.
+            // Create the directory, then drop earlier pass_*.ppm/.pgm dumps so
+            // consecutive runs don't pile up.  Anything else in the directory
+            // is left alone.
             std::filesystem::create_directories(dump_dir, ec);
-            if (std::filesystem::exists(dump_dir)) {
-                size_t erased = 0;
-                for (auto& ent : std::filesystem::directory_iterator(dump_dir, ec)) {
-                    if (ent.is_regular_file()) {
-                        std::filesystem::remove(ent.path(), ec);
-                        if (! ec) erased++;
-                    }
-                }
-                if (erased > 0) {
-                    std::cout << "dump-passes: erased " << erased << " stale file(s) from "
-                              << dump_dir << std::endl;
-                }
+            if (const size_t erased = erasePassDumpOutputs(dump_dir); erased > 0) {
+                std::cout << "dump-passes: erased " << erased << " stale file(s) from " << dump_dir
+                          << std::endl;
             }
 
             // tmpfs warning — pass dumping can be several GB of RAM between

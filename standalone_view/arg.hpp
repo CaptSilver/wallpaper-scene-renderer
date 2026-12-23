@@ -244,7 +244,7 @@ void setAndParseArg(argparse::ArgumentParser& arg, int argc, char** argv) {
 
     arg.add_argument(OPT_DUMP_PASSES_DIR)
         .help("(sceneviewer-script only) debug: dump each CustomShaderPass output RT to PPM files "
-              "in DIR")
+              "in DIR; earlier pass_*.ppm / pass_*.pgm files in DIR are deleted first")
         .default_value(std::string())
         .nargs(1);
 
