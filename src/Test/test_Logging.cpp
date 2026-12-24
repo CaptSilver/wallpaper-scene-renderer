@@ -13,6 +13,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <span>
 #include <mutex>
 #include <stdexcept>
 #include <string>
@@ -383,5 +385,79 @@ TEST_SUITE("WallpaperLog sink threading") {
         logger.join();
         uninstaller.join();
         CHECK(uninstalled.load());
+    }
+}
+
+TEST_SUITE("logToTmpfileWithSha1") {
+    namespace fs = std::filesystem;
+
+    // Scratch under the cache dir, never the shared temp dir.
+    static fs::path scratchDir(const char* leaf) {
+        const char* cache = std::getenv("XDG_CACHE_HOME");
+        fs::path    base  = (cache && *cache) ? fs::path(cache) : fs::current_path();
+        fs::path    dir   = base / "wek-logging-test" / leaf;
+        fs::create_directories(dir);
+        return dir;
+    }
+
+    struct EnvGuard {
+        const char* name;
+        std::string old;
+        bool        had;
+        EnvGuard(const char* var, const char* v) : name(var) {
+            const char* o = std::getenv(name);
+            had           = o != nullptr;
+            if (had) old = o;
+            if (v != nullptr) ::setenv(name, v, 1);
+            else ::unsetenv(name);
+        }
+        ~EnvGuard() {
+            if (had) ::setenv(name, old.c_str(), 1);
+            else ::unsetenv(name);
+        }
+    };
+
+    TEST_CASE("an unopenable target returns an empty path instead of crashing") {
+        fs::path blocker = scratchDir("blocked") / "not_a_dir";
+        {
+            std::FILE* f = std::fopen(blocker.c_str(), "w");
+            if (f) std::fclose(f);
+        }
+        EnvGuard    g("XDG_RUNTIME_DIR",
+                      blocker.c_str()); // a regular file: nothing can be created under it
+        std::string src = "void main(){}";
+        auto        out = ::logToTmpfileWithSha1(std::span<const char>(src), "%s", src.c_str());
+        CHECK(out.empty());
+    }
+
+    TEST_CASE("a writable runtime dir receives the text") {
+        fs::path    dir = scratchDir("ok");
+        EnvGuard    g("XDG_RUNTIME_DIR", dir.c_str());
+        std::string src = "void main(){ int x; }";
+        auto        out = ::logToTmpfileWithSha1(std::span<const char>(src), "%s", src.c_str());
+        REQUIRE_FALSE(out.empty());
+        CHECK(fs::path(out).parent_path() == dir);
+        std::FILE* f = std::fopen(out.c_str(), "r");
+        REQUIRE(f != nullptr);
+        char buf[64] = {};
+        std::fread(buf, 1, sizeof(buf) - 1, f);
+        std::fclose(f);
+        CHECK(std::string(buf) == src + "\n");
+        fs::remove(out);
+    }
+
+    TEST_CASE("without XDG_RUNTIME_DIR it writes into a 0700 per-uid temp subdirectory") {
+        fs::path tmpBase = scratchDir("fallback-tmp");
+        EnvGuard rt("XDG_RUNTIME_DIR", nullptr);
+        EnvGuard td("TMPDIR", tmpBase.c_str());
+        std::string src = "void main(){ int y; }";
+        auto        out = ::logToTmpfileWithSha1(std::span<const char>(src), "%s", src.c_str());
+        REQUIRE_FALSE(out.empty());
+        const fs::path expectedSubdir = tmpBase / ("wekde-" + std::to_string(::getuid()));
+        CHECK(fs::path(out).parent_path() == expectedSubdir);
+        const auto perms = fs::status(expectedSubdir).permissions() & fs::perms::mask;
+        CHECK(perms == fs::perms::owner_all);
+        fs::remove(out);
+        fs::remove(expectedSubdir);
     }
 }

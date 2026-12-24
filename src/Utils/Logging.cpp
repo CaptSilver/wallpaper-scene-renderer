@@ -1,5 +1,6 @@
 #include "Logging.h"
 #include <atomic>
+#include <cerrno>
 #include <cstdio>
 #include <cstdarg>
 #include <cstdlib>
@@ -7,6 +8,10 @@
 #include <filesystem>
 #include <iterator>
 #include <mutex>
+#include <string>
+#include <sys/stat.h>
+#include <system_error>
+#include <unistd.h>
 #include <vector>
 
 #include "Sha.hpp"
@@ -161,16 +166,44 @@ void WallpaperLog(int level, const char* file, int line, const char* fmt, ...) {
 }
 
 std::string logToTmpfileWithSha1(std::span<const char> in, const char* fmt, ...) {
-    std::va_list          args;
-    std::string           name   = utils::genSha1(in);
-    std::filesystem::path fspath = std::filesystem::temp_directory_path() / name;
-    std::string           path   = fspath.native();
-    auto*                 file   = std::fopen(path.c_str(), "w+");
-    {
-        va_start(args, fmt);
-        std::vfprintf(file, fmt, args);
-        va_end(args);
+    // Per-user directory: XDG_RUNTIME_DIR is private to the user. The temp
+    // directory is shared, so there the file goes in a uid-named subdirectory
+    // (0700) instead of colliding with another user's copy of the same source.
+    std::error_code       ec;
+    std::filesystem::path dir;
+    if (const char* rt = std::getenv("XDG_RUNTIME_DIR"); rt != nullptr && *rt != '\0') {
+        dir = rt;
+    } else {
+        dir = std::filesystem::temp_directory_path(ec);
+        if (ec) {
+            LOG_ERROR("no temp directory to save shader source: %s", ec.message().c_str());
+            return {};
+        }
+        dir /= "wekde-" + std::to_string(::getuid());
+        if (::mkdir(dir.c_str(), 0700) != 0 && errno != EEXIST) {
+            LOG_ERROR("cannot create %s: %s", dir.c_str(), std::strerror(errno));
+            return {};
+        }
+        struct stat st {};
+        if (::lstat(dir.c_str(), &st) != 0 || ! S_ISDIR(st.st_mode) || st.st_uid != ::getuid()) {
+            LOG_ERROR("refusing unsafe temp dir %s", dir.c_str());
+            return {};
+        }
+        if ((st.st_mode & 0777) != 0700 && ::chmod(dir.c_str(), 0700) != 0) {
+            LOG_ERROR("cannot chmod %s: %s", dir.c_str(), std::strerror(errno));
+            return {};
+        }
     }
+    std::string path = (dir / utils::genSha1(in)).native();
+    auto*       file = std::fopen(path.c_str(), "w+");
+    if (file == nullptr) {
+        LOG_ERROR("cannot open %s: %s", path.c_str(), std::strerror(errno));
+        return {};
+    }
+    std::va_list args;
+    va_start(args, fmt);
+    std::vfprintf(file, fmt, args);
+    va_end(args);
     std::fprintf(file, "\n");
     std::fclose(file);
     return path;

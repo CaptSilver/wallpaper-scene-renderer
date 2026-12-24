@@ -3,9 +3,7 @@
 // Header-only; depends only on the C++ standard library (+Logging.h for FixEffectAlpha
 // diagnostics).
 
-#include <atomic>
 #include <cctype>
-#include <fstream>
 #include <functional>
 #include <iterator>
 #include <map>
@@ -3098,21 +3096,6 @@ inline std::string FixEffectAlpha(const std::string& src) {
 
     std::string result = src;
     result.insert(pos, "    glOutColor.a = texSample2D(g_Texture0, v_TexCoord.xy).a;\n");
-
-#ifndef WP_SUPPRESS_DEBUG_LOGGING
-    // Dump the fixed shader for diagnostics
-    static std::atomic<int> dump_idx { 0 };
-    int                     idx = dump_idx.fetch_add(1);
-    if (idx < 10) {
-        std::string   path = "/tmp/alpha_fix_dump_" + std::to_string(idx) + ".glsl";
-        std::ofstream f(path);
-        if (f) f << result;
-        LOG_INFO("FixEffectAlpha[%d]: injected alpha preservation → %s (%zu bytes)",
-                 idx,
-                 path.c_str(),
-                 result.size());
-    }
-#endif
 
     return result;
 }

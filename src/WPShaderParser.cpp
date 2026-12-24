@@ -19,10 +19,8 @@
 #include <stack>
 #include <charconv>
 #include <string>
-#include <fstream>
 #include <sstream>
 #include <mutex>
-#include <atomic>
 #include <chrono>
 #include <unordered_map>
 #include <set>
@@ -877,29 +875,6 @@ static bool CompileShaderUnits(std::vector<WPShaderUnit>& units, std::vector<Sha
 
             for (usize i = 0; i < units.size(); i++) {
                 vunits[i].src = units[i].src;
-            }
-
-            // Dump GS shaders for debugging (thread-safe counter)
-            {
-                static std::atomic<int> dump_idx { 0 };
-                int                     idx = dump_idx.fetch_add(1);
-                if (idx < 5) {
-                    const char* stage_names[] = { "VERTEX", "GEOMETRY", "FRAGMENT" };
-                    for (usize i = 0; i < vunits.size(); i++) {
-                        int         si   = (vunits[i].stage == EShLangVertex)     ? 0
-                                           : (vunits[i].stage == EShLangGeometry) ? 1
-                                                                                  : 2;
-                        std::string path = "/tmp/gs_dump_" + std::to_string(idx) + "_" +
-                                           std::string(stage_names[si]) + ".glsl";
-                        std::ofstream f(path);
-                        if (f) f << vunits[i].src;
-                        LOG_INFO("GS dump[%d]: stage=%s → %s (%zu bytes)",
-                                 idx,
-                                 stage_names[si],
-                                 path.c_str(),
-                                 vunits[i].src.size());
-                    }
-                }
             }
         }
     }
