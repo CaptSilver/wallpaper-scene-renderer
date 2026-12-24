@@ -116,6 +116,12 @@ int main(int argc, char** argv) {
     for (const auto& flag : GlfwIgnoredFlags(program))
         std::cerr << flag << " is only honoured by sceneviewer-script; ignored" << std::endl;
     auto [w_width, w_height] = program.get<Resolution>(OPT_RESOLUTION);
+    // Checked before any window or Vulkan device exists.
+    const auto present_mode = program.get<int32_t>(OPT_PRESENT_MODE);
+    if (! wallpaper::vulkan::IsValidPresentModePolicy(present_mode)) {
+        std::cerr << "--present-mode must be 0..4, got " << present_mode << std::endl;
+        return -1;
+    }
 
     glfwInit();
     glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
@@ -179,8 +185,7 @@ int main(int argc, char** argv) {
     // overlay without spelunking the source.
     std::cout << "sceneviewer running — press H for keyboard shortcuts." << std::endl;
     psw->setPropertyBool(wallpaper::PROPERTY_GRAPHIVZ, program.get<bool>(OPT_GRAPHVIZ));
-    auto fps_val = program.get<int32_t>(OPT_FPS);
-    if (fps_val < 5) fps_val = 60; // default to 60fps
+    const auto fps_val = FpsOrDefault(program.get<int32_t>(OPT_FPS));
     psw->setPropertyInt32(wallpaper::PROPERTY_FPS, fps_val);
 
     // GLFW reports whole Hz only, so --refresh-mhz is the only way to feed a
@@ -199,14 +204,7 @@ int main(int argc, char** argv) {
         std::cout << "output refresh: " << mhz << " mHz (detected " << detected << ")" << std::endl;
         psw->setPropertyInt32(wallpaper::PROPERTY_OUTPUT_REFRESH_MHZ, static_cast<int32_t>(mhz));
     }
-    {
-        const auto pm = program.get<int32_t>(OPT_PRESENT_MODE);
-        if (! wallpaper::vulkan::IsValidPresentModePolicy(pm)) {
-            std::cerr << "--present-mode must be 0..4, got " << pm << std::endl;
-            return -1;
-        }
-        psw->setPropertyInt32(wallpaper::PROPERTY_PRESENT_MODE, pm);
-    }
+    psw->setPropertyInt32(wallpaper::PROPERTY_PRESENT_MODE, present_mode);
 
     std::string cache_path = program.get<std::string>(OPT_CACHE_PATH);
     if (cache_path.empty())
@@ -319,8 +317,7 @@ int main(int argc, char** argv) {
                 // without a frame counter hook.  At default 60fps, 30 frames
                 // ~ 0.5s.  (Not reproducible run-to-run — use --screenshot-at-frame
                 // with --deterministic for that.)
-                int32_t fps = program.get<int32_t>(OPT_FPS);
-                if (fps < 5) fps = 60;
+                const int32_t fps          = FpsOrDefault(program.get<int32_t>(OPT_FPS));
                 double wait_seconds = (double)frames_to_wait / (double)fps + 0.3;
                 if (stop_token->WaitFor(std::chrono::milliseconds((int64_t)(wait_seconds * 1000))))
                     return;

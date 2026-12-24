@@ -113,8 +113,7 @@ int main(int argc, char** argv) {
     // outright, so an unclamped value silently leaves the timer at main.qml's
     // default instead of reporting anything.
     {
-        auto fps_val = program.get<int32_t>(OPT_FPS);
-        if (fps_val < 5) fps_val = 60;
+        const auto fps_val = FpsOrDefault(program.get<int32_t>(OPT_FPS));
         sv->setProperty("fps", fps_val);
     }
     // 0 leaves the screen-detected rate in place; a non-zero value overrides it.
@@ -544,8 +543,7 @@ int main(int argc, char** argv) {
                 arm_poll();
             } else {
                 int32_t frames_to_wait = program.get<int32_t>(OPT_SCREENSHOT_FRAMES);
-                int32_t fps_val        = program.get<int32_t>(OPT_FPS);
-                if (fps_val < 5) fps_val = 60;
+                const int32_t fps_val        = FpsOrDefault(program.get<int32_t>(OPT_FPS));
                 if (frames_to_wait < 1) frames_to_wait = 30;
                 int delay_ms = DelayMs((double)frames_to_wait / fps_val + 0.3, 1.3);
                 std::cout << "screenshot: will request in " << delay_ms << "ms to "

@@ -1,3 +1,4 @@
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -9,6 +10,7 @@
 #include <vector>
 #include <string>
 #include <sstream>
+#include <stdexcept>
 #include <argparse/argparse.hpp>
 #include <string_view>
 
@@ -52,6 +54,30 @@ struct Resolution {
 std::ostream& operator<<(std::ostream& os, const Resolution& res) {
     return os << res.w << 'x' << res.h;
 }
+
+// Parses "WxH". Anything else throws, so a typo like "1920X1080" or "1080p"
+// is a usage error instead of a silent 1280x720 capture.
+inline Resolution ParseResolution(const std::string& value) {
+    constexpr uint   kMaxDimension = 16384;
+    const std::regex re_res(R"(([0-9]+)x([0-9]+))");
+    std::smatch      match;
+    if (! std::regex_match(value, match, re_res))
+        throw std::invalid_argument("invalid resolution '" + value +
+                                    "', expected WxH, e.g. 1920x1080");
+    uint dims[2] = { 0, 0 };
+    for (int i = 0; i < 2; ++i) {
+        const std::string s  = match[i + 1].str();
+        const auto [ptr, ec] = std::from_chars(s.data(), s.data() + s.size(), dims[i]);
+        if (ec != std::errc {} || ptr != s.data() + s.size() || dims[i] == 0 ||
+            dims[i] > kMaxDimension)
+            throw std::invalid_argument("invalid resolution '" + value +
+                                        "', each side must be 1.." + std::to_string(kMaxDimension));
+    }
+    return Resolution { dims[0], dims[1] };
+}
+
+// The renderer drops an fps below 5, so the viewers substitute 60 first.
+inline int32_t FpsOrDefault(int32_t fps) { return fps < 5 ? 60 : fps; }
 
 void setAndParseArg(argparse::ArgumentParser& arg, int argc, char** argv) {
     arg.add_argument(ARG_ASSETS).help("assets folder").nargs(1);
@@ -124,15 +150,7 @@ void setAndParseArg(argparse::ArgumentParser& arg, int argc, char** argv) {
         .nargs(1)
         .append()
         .action([](const std::string& value) {
-            const std::regex re_res(R"(([0-9]+)x([0-9]+))");
-            std::smatch      match;
-            uint             width = 1280, height = 720;
-            if (std::regex_match(value, match, re_res)) {
-                const std::string w_str = match[1].str(), h_str = match[2].str();
-                std::from_chars(w_str.c_str(), w_str.c_str() + w_str.length(), width);
-                std::from_chars(h_str.c_str(), h_str.c_str() + h_str.length(), height);
-            }
-            return Resolution { width, height };
+            return ParseResolution(value);
         });
 
     arg.add_argument("-U", OPT_USER_PROPS)
@@ -318,7 +336,7 @@ void setAndParseArg(argparse::ArgumentParser& arg, int argc, char** argv) {
 
     try {
         arg.parse_args(argc, argv);
-    } catch (const std::runtime_error& err) {
+    } catch (const std::exception& err) {
         std::cerr << err.what() << std::endl;
         std::cerr << arg;
         std::exit(1);

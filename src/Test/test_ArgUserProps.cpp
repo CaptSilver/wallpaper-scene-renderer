@@ -456,3 +456,50 @@ TEST_SUITE("standalone_view::screenshot_poller") {
         CHECK(std::chrono::steady_clock::now() - t0 >= milliseconds(60));
     }
 }
+
+TEST_SUITE("standalone_view::arg resolution and fps") {
+    TEST_CASE("ParseResolution reads WxH") {
+        const auto r = ParseResolution("640x360");
+        CHECK(r.w == 640);
+        CHECK(r.h == 360);
+    }
+
+    TEST_CASE("ParseResolution rejects values it cannot read exactly") {
+        for (const char* bad : { "",
+                                 "1920X1080",
+                                 "1080p",
+                                 "1920 x 1080",
+                                 "0x0",
+                                 "0x720",
+                                 "1280x0",
+                                 "99999999999x1080",
+                                 "16385x720",
+                                 "1280x16385" }) {
+            CAPTURE(bad);
+            CHECK_THROWS_AS(ParseResolution(bad), std::invalid_argument);
+        }
+    }
+
+    TEST_CASE("ParseResolution error names the offending value") {
+        try {
+            ParseResolution("1080p");
+            FAIL("expected a throw");
+        } catch (const std::invalid_argument& e) {
+            CHECK(std::string(e.what()).find("1080p") != std::string::npos);
+        }
+    }
+
+    TEST_CASE("ParseResolution accepts the size cap") {
+        const auto r = ParseResolution("16384x16384");
+        CHECK(r.w == 16384);
+        CHECK(r.h == 16384);
+    }
+
+    TEST_CASE("FpsOrDefault falls back to 60 below 5 and keeps anything else") {
+        CHECK(FpsOrDefault(0) == 60);
+        CHECK(FpsOrDefault(-3) == 60);
+        CHECK(FpsOrDefault(4) == 60);
+        CHECK(FpsOrDefault(5) == 5);
+        CHECK(FpsOrDefault(30) == 30);
+    }
+}
