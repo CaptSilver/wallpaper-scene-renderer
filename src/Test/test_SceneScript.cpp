@@ -9699,7 +9699,21 @@ TEST_SUITE("Per-load script diagnostics dedup (Item 15)") {
         CHECK(a.soundVolErrored.count(3) == 1);
     }
 
-    TEST_CASE("all five sets + the probe flag round-trip through clear()") {
+    TEST_CASE("color script errors are reported once per id until the load resets") {
+        ScriptDiagState d;
+        CHECK(scenebackend::firstReport(d.colorErroredIds, 5) == true);
+        CHECK(scenebackend::firstReport(d.colorErroredIds, 5) == false);
+        CHECK(scenebackend::firstReport(d.colorErroredIds, 6) == true);
+
+        ScriptDiagState other;
+        CHECK(scenebackend::firstReport(other.colorErroredIds, 5) == true);
+
+        d.clear();
+        CHECK(d.colorErroredIds.empty());
+        CHECK(scenebackend::firstReport(d.colorErroredIds, 5) == true);
+    }
+
+    TEST_CASE("all six sets + the probe flag round-trip through clear()") {
         // A future field added without a clear() line fails this round-trip.
         ScriptDiagState d;
         d.textErroredIds.insert(1);
@@ -9707,6 +9721,7 @@ TEST_SUITE("Per-load script diagnostics dedup (Item 15)") {
         d.propErroredIds.insert(3);
         d.dirtyLayerMisses.insert("layerA");
         d.soundVolErrored.insert(4);
+        d.colorErroredIds.insert(5);
         d.mathRandomProbed = true;
 
         CHECK(d.textErroredIds.size() == 1);
@@ -9723,6 +9738,7 @@ TEST_SUITE("Per-load script diagnostics dedup (Item 15)") {
         CHECK(d.propErroredIds.empty());
         CHECK(d.dirtyLayerMisses.empty());
         CHECK(d.soundVolErrored.empty());
+        CHECK(d.colorErroredIds.empty());
         CHECK(d.mathRandomProbed == false);
     }
 } // TEST_SUITE Per-load script diagnostics dedup (Item 15)

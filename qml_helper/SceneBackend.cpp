@@ -5196,10 +5196,20 @@ void SceneObject::evaluateColorScripts() {
             &wasInterrupted);
         colorInterrupted = colorInterrupted || wasInterrupted;
         if (result.isError()) {
-            qCWarning(wekdeScene,
-                      "Color script runtime error id=%d: %s",
-                      state.id,
-                      qPrintable(result.toString()));
+            if (scenebackend::firstReport(m_scriptDiag.colorErroredIds, state.id)) {
+                QString stack = result.property("stack").toString();
+                int     line  = result.property("lineNumber").toInt();
+                // Log once per id with line and stack through LOG_INFO, matching the text path.
+                LOG_INFO("Color script RUNTIME ERROR id=%d: %s (line %d)\nSTACK: %s",
+                         state.id,
+                         qPrintable(result.toString()),
+                         line,
+                         qPrintable(stack));
+                qCWarning(wekdeScene,
+                          "Color script runtime error id=%d: %s",
+                          state.id,
+                          qPrintable(result.toString()));
+            }
             continue;
         }
 

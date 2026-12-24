@@ -8,6 +8,10 @@
 namespace scenebackend
 {
 
+// True the first time `id` is reported into `seen`, false afterwards.  Lets a
+// per-tick error path log once per script instead of every timer tick.
+inline bool firstReport(std::unordered_set<int>& seen, int id) { return seen.insert(id).second; }
+
 // Per-loaded-wallpaper, per-SceneObject diagnostics dedup / one-shot state.
 //
 // These were function-local `static` containers in SceneBackend.cpp's script
@@ -32,6 +36,7 @@ struct ScriptDiagState {
     std::unordered_set<int>         propErroredIds;   // was static @ :4561
     std::unordered_set<std::string> dirtyLayerMisses; // was static @ :4669 (keyed by layer name)
     std::unordered_set<int>         soundVolErrored;  // was static @ :4955
+    std::unordered_set<int>         colorErroredIds;  // color-script runtime errors, per node id
     bool                            mathRandomProbed { false }; // was static @ :5096
     // one-shot guard for the first-flush unresolved-id scan.  After
     // dirty entries became keyed by resolved id (not name), the hot loop no
@@ -52,6 +57,7 @@ struct ScriptDiagState {
         propErroredIds.clear();
         dirtyLayerMisses.clear();
         soundVolErrored.clear();
+        colorErroredIds.clear();
         mathRandomProbed   = false;
         dirtyMissesScanned = false;
         prevSharedVars.clear();
