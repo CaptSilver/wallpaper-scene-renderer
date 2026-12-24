@@ -3504,6 +3504,59 @@ TEST_SUITE("WPSceneParser::Parse (end-to-end)") {
         CHECK(cv.at("g_Color")[2] == doctest::Approx(0.6f));
     }
 
+    // A shader can declare a material alias no longer than the `g_` prefix
+    // (`uniform float a; // {"material":"a"}`).  Matching a constant against
+    // aliases by their post-prefix name must skip such aliases instead of
+    // reading past their end, or the whole scene fails to load.
+    TEST_CASE("E2E: an image material with a one-letter alias and an unmatched constant parses") {
+        ensureGlslangInit();
+        auto                                            vfs        = makeAssetsVfsWith({
+            { "/shaders/_alias.frag", R"GLSL(
+uniform float a; // {"material":"a"}
+uniform float g_Bar; // {"material":"bar"}
+uniform float g_Baz; // {"material":"baz"}
+void main() {
+    gl_FragColor = vec4(a, g_Bar, g_Baz, 1.0);
+}
+)GLSL" },
+            { "/shaders/_alias.vert", kTrivialVert },
+            { "/materials/_alias.json",
+              R"({ "passes": [{ "shader": "_alias", "blending": "translucent",
+  "textures": [],
+  "constantshadervalues": { "bar": 0.5, "Baz": 0.25, "unmatched": 1 } }] })" },
+            { "/models/_alias.json", R"({ "material": "materials/_alias.json" })" },
+        });
+        const char*                                     kSceneJson = R"JSON(
+{
+  "general": { "clearcolor": "0 0 0",
+               "orthogonalprojection": { "width": 1280, "height": 720 } },
+  "objects": [
+    { "id": 320, "name": "aliased", "image": "models/_alias.json",
+      "origin": "640 360 0", "scale": "1 1 1", "angles": "0 0 0",
+      "size": "100 100", "visible": true }
+  ]
+}
+)JSON";
+        audio::SoundManager                             sm;
+        WPUserProperties                                props {};
+        WPSceneParser                                   parser;
+        decltype(parser.Parse("", "", *vfs, sm, props)) scene;
+        REQUIRE_NOTHROW(scene = parser.Parse("scene_alias_short", kSceneJson, *vfs, sm, props));
+        REQUIRE(scene != nullptr);
+
+        auto it = scene->nodeById.find(320);
+        REQUIRE(it != scene->nodeById.end());
+        REQUIRE(it->second->Mesh() != nullptr);
+        REQUIRE(it->second->Mesh()->Material() != nullptr);
+        const auto& cv = it->second->Mesh()->Material()->customShader.constValues;
+        REQUIRE(cv.count("g_Bar") == 1);
+        CHECK(cv.at("g_Bar")[0] == doctest::Approx(0.5f));
+        // Matched through the prefix-stripped name rather than the alias key.
+        REQUIRE(cv.count("g_Baz") == 1);
+        CHECK(cv.at("g_Baz")[0] == doctest::Approx(0.25f));
+        CHECK(cv.count("unmatched") == 0);
+    }
+
     TEST_CASE("E2E: a translucent 2D image layer forces depthWrite off even when its material "
               "JSON asks for depthwrite:enabled") {
         ensureGlslangInit();

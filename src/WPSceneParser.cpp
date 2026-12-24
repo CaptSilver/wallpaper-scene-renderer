@@ -1975,36 +1975,6 @@ std::optional<ImageBaseMaterial> loadImageBaseMaterial(ParseContext&            
         LoadConstvalue(material, wpimgobj.material, shaderInfo);
     }
 
-    for (const auto& cs : wpimgobj.material.constantshadervalues) {
-        const auto&               name  = cs.first;
-        const std::vector<float>& value = cs.second;
-        std::string               glname;
-        if (shaderInfo.alias.count(name) != 0) {
-            glname = shaderInfo.alias.at(name);
-        } else {
-            for (const auto& el : shaderInfo.alias) {
-                if (el.second.substr(2) == name) {
-                    glname = el.second;
-                    break;
-                }
-            }
-        }
-        if (glname.empty()) {
-            // Not a renderer error — WE editor often lets authors expose
-            // material settings in the UI that their custom shader never
-            // actually declares as uniforms.  Solar system (3662790108) floods
-            // the journal with ~984 "Color"/"Alpha" misses per load, plus
-            // per-planet "Shadow Strength|阴影强度" etc. from `dqss2` effect,
-            // because none of those uniforms exist in the compiled GLSL.
-            // Keep it at INFO so a future shader-parser gap still surfaces
-            // (searchable via `ShaderValue:`) without drowning real errors.
-            LOG_INFO("ShaderValue: '%s' has no matching GLSL uniform (author default, skipped)",
-                     name.c_str());
-        } else {
-            material.customShader.constValues[glname] = value;
-        }
-    }
-
     return ImageBaseMaterial {
         std::move(material), std::move(svData), std::move(shaderInfo), std::move(baseConstSvs)
     };
