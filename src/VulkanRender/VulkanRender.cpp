@@ -207,6 +207,14 @@ struct VulkanRender::Impl {
     std::array<RenderingResources, kFramesInFlight> m_rendering_resources;
     uint64_t                                        m_frame_index { 0 };
 
+    // Periodic DIAG line state and the one-shot first-frame dump.  Per
+    // renderer: each screen runs its own Impl on its own render thread.
+    int                                   m_diag_frame { 0 };
+    std::chrono::steady_clock::time_point m_diag_start { std::chrono::steady_clock::now() };
+    std::chrono::steady_clock::time_point m_diag_last_frame { m_diag_start };
+    FrameTimeWindow                       m_diag_frame_window;
+    FirstFrameDump                        m_first_frame;
+
     // Per slot, for the submit that drains a dropped frame's render-done.  Made
     // on first use, unsignalled, and reset after every wait.
     std::array<vvk::Fence, kFramesInFlight> m_fence_drain;
@@ -1177,25 +1185,17 @@ void VulkanRender::Impl::drawFrame([[maybe_unused]] Scene& scene) {
 
     // Periodic diagnostics: frame time + VMA usage + process RSS
     {
-        static int    s_diag_frame   = 0;
-        static auto   s_diag_start   = std::chrono::steady_clock::now();
-        static auto   s_last_frame   = s_diag_start;
-        static double s_frame_sum_ms = 0;
-        static double s_frame_max_ms = 0;
-        static int    s_frame_count  = 0;
-
-        auto   now      = std::chrono::steady_clock::now();
-        double frame_ms = std::chrono::duration<double, std::milli>(now - s_last_frame).count();
-        s_last_frame    = now;
-        s_frame_sum_ms += frame_ms;
-        if (frame_ms > s_frame_max_ms) s_frame_max_ms = frame_ms;
-        s_frame_count++;
+        auto   now = std::chrono::steady_clock::now();
+        double frame_ms =
+            std::chrono::duration<double, std::milli>(now - m_diag_last_frame).count();
+        m_diag_last_frame = now;
+        m_diag_frame_window.add(frame_ms);
 
         static const int s_diag_every =
             (int)detail::parseQueryCapEnv(std::getenv("WEKDE_DIAG_FRAMES"), 1800, 30, 1000000);
-        if (++s_diag_frame % s_diag_every == 0) { // default: every ~60s at 30fps
-            double elapsed_s = std::chrono::duration<double>(now - s_diag_start).count();
-            double avg_ms    = s_frame_count > 0 ? s_frame_sum_ms / s_frame_count : 0;
+        if (++m_diag_frame % s_diag_every == 0) { // default: every ~60s at 30fps
+            double elapsed_s = std::chrono::duration<double>(now - m_diag_start).count();
+            double avg_ms    = m_diag_frame_window.avg();
             double vma_mb    = m_device->GetUsage() / (1024.0 * 1024.0);
 
             // Read process RSS from /proc/self/statm
@@ -1207,19 +1207,19 @@ void VulkanRender::Impl::drawFrame([[maybe_unused]] Scene& scene) {
             }
             double rss_mb = rss_pages * 4096.0 / (1024.0 * 1024.0);
 
-            extern int g_cache_hits;
-            extern int g_cache_misses;
-            extern int g_invisible_skips;
-            int        hits    = g_cache_hits;
-            int        misses  = g_cache_misses;
-            int        hidden  = g_invisible_skips;
-            double     hit_pct = (hits + misses) > 0 ? 100.0 * hits / double(hits + misses) : 0.0;
+            // Each in-flight slot counts its own frames; the window is their sum.
+            PassDiagCounters window;
+            for (const auto& slot_rr : m_rendering_resources) window += slot_rr.diag;
+            int    hits    = window.cache_hits;
+            int    misses  = window.cache_misses;
+            int    hidden  = window.invisible_skips;
+            double hit_pct = (hits + misses) > 0 ? 100.0 * hits / double(hits + misses) : 0.0;
             LOG_INFO("DIAG t=%.0fs frame=%d avg=%.1fms max=%.1fms VMA=%.1fMB RSS=%.1fMB "
                      "cache=%d/%d (%.0f%% skip) hidden=%d",
                      elapsed_s,
-                     s_diag_frame,
+                     m_diag_frame,
                      avg_ms,
-                     s_frame_max_ms,
+                     m_diag_frame_window.max_ms,
                      vma_mb,
                      rss_mb,
                      hits,
@@ -1236,13 +1236,9 @@ void VulkanRender::Impl::drawFrame([[maybe_unused]] Scene& scene) {
                      (unsigned long long)m_rt_window.step_us_sum,
                      (unsigned long long)m_rt_window.step_us_max,
                      (unsigned long long)m_rt_window.steps);
-            m_rt_window       = {};
-            g_cache_hits      = 0;
-            g_cache_misses    = 0;
-            g_invisible_skips = 0;
-            s_frame_sum_ms    = 0;
-            s_frame_max_ms    = 0;
-            s_frame_count     = 0;
+            m_rt_window = {};
+            for (auto& slot_rr : m_rendering_resources) slot_rr.diag.resetWindow();
+            m_diag_frame_window.reset();
         }
     }
 
@@ -1360,14 +1356,9 @@ void VulkanRender::Impl::drawFrameSwapchain() {
         });
         m_dyn_buf->recordUpload(rr.command);
         {
-            static bool _dumped             = false;
-            static int  _render_frame_count = 0;
-            int         prepared_count = 0, skipped_count = 0;
-            // Reset per-frame exec pass counter (extern from CustomShaderPass)
-            extern int g_exec_pass_counter;
-            extern int g_exec_frame_counter;
-            g_exec_pass_counter  = 0;
-            g_exec_frame_counter = _render_frame_count;
+            int prepared_count = 0, skipped_count = 0;
+            rr.diag.exec_pass  = 0;
+            rr.diag.exec_frame = m_first_frame.frame;
             m_depth_inited_frame.clear();
             rr.group_abandoned = false;
             AdvanceRewrittenFrame(m_rewritten_frame, m_rewritten_last_frame);
@@ -1380,14 +1371,13 @@ void VulkanRender::Impl::drawFrameSwapchain() {
                     skipped_count++;
                 }
             }
-            if (! _dumped) {
+            if (m_first_frame.takeDump()) {
                 LOG_INFO("render frame: %d passes executed, %d skipped (not prepared), %zu total",
                          prepared_count,
                          skipped_count,
                          m_passes.size());
-                _dumped = true;
             }
-            _render_frame_count++;
+            m_first_frame.frame++;
         }
         const VkResult end_res = rr.command.End();
         if (! vulkan::detail::commandRecordSucceeded(begin_res, end_res)) {
@@ -1555,14 +1545,9 @@ void VulkanRender::Impl::drawFrameOffscreen() {
         m_dyn_buf->recordUpload(rr.command);
 
         {
-            static bool _dumped             = false;
-            static int  _render_frame_count = 0;
-            int         prepared_count = 0, skipped_count = 0;
-            // Reset per-frame counters (extern from CustomShaderPass)
-            extern int g_exec_pass_counter;
-            extern int g_exec_frame_counter;
-            g_exec_pass_counter  = 0;
-            g_exec_frame_counter = _render_frame_count;
+            int prepared_count = 0, skipped_count = 0;
+            rr.diag.exec_pass  = 0;
+            rr.diag.exec_frame = m_first_frame.frame;
             m_depth_inited_frame.clear();
             rr.group_abandoned = false;
             AdvanceRewrittenFrame(m_rewritten_frame, m_rewritten_last_frame);
@@ -1575,16 +1560,15 @@ void VulkanRender::Impl::drawFrameOffscreen() {
                     skipped_count++;
                 }
             }
-            if (! _dumped) {
+            if (m_first_frame.takeDump()) {
                 LOG_INFO(
                     "render frame (offscreen): %d passes executed, %d skipped (not prepared), %zu "
                     "total",
                     prepared_count,
                     skipped_count,
                     m_passes.size());
-                _dumped = true;
             }
-            _render_frame_count++;
+            m_first_frame.frame++;
         }
 
         const VkResult end_res = rr.command.End();
@@ -1887,6 +1871,8 @@ void VulkanRender::Impl::clearLastRenderGraph(Scene* scene) {
 void VulkanRender::Impl::compileRenderGraph(Scene& scene, rg::RenderGraph& rg) {
     if (! m_inited) return;
     m_pass_loaded = false;
+    // A new graph gets its own first-frame summary and EXEC trace.
+    m_first_frame.reset();
     if (! m_staging_ok) {
         LOG_ERROR("render graph not compiled: staging buffers are unavailable");
         return;

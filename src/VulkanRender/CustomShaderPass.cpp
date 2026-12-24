@@ -24,7 +24,6 @@
 
 using namespace wallpaper::vulkan;
 
-// Frame-level pass execution counters (reset in VulkanRender.cpp each frame)
 namespace wallpaper::vulkan
 {
 // Defined in VulkanRender.cpp; forward-declared in this namespace so the
@@ -33,8 +32,6 @@ namespace wallpaper::vulkan
 // file-scope method body resolves to a global-scope type instead, which
 // tripped -Wundefined-internal.
 struct PassDumpEntry;
-int g_exec_pass_counter  = 0;
-int g_exec_frame_counter = 0;
 // NOTE: the per-image depth-init tracker used to live here as a namespace-
 // scope global (g_depth_inited_frame), alongside two now-deleted DEPRECATED
 // bools that predated it.  It moved to CustomShaderPass::m_depth_inited_frame_tracker
@@ -57,13 +54,8 @@ int g_exec_frame_counter = 0;
 // initial_layout_transitioned, so it dies with the VkImage handle and a
 // driver-recycled handle for a fresh image starts un-transitioned.  See the
 // barrier-emit site below.
-// Cacheable-pass skip counters (reset each frame).  g_cache_hits counts
-// passes whose execute() returned early because the RT was already up to
-// date; g_cache_misses counts everything else.  Reported in the periodic
-// DIAG log inside drawFrame.
-int g_cache_hits      = 0;
-int g_cache_misses    = 0;
-int g_invisible_skips = 0;
+// The cacheable-pass skip counters live in RenderingResources::diag so each
+// renderer keeps its own; the periodic DIAG log in drawFrame reports them.
 } // namespace wallpaper::vulkan
 
 CustomShaderPass::CustomShaderPass(const Desc& desc) {
@@ -1545,10 +1537,7 @@ void CustomShaderPass::execute(const Device& device, RenderingResources& rr) {
     // VulkanRender::compileRenderGraph for the alias check),
     // its RT contents persist across frames — so a second-and-later frame
     // can skip the full record+draw and leave the image untouched.
-    // g_cache_hits / g_cache_misses track behaviour for the periodic diag.
-    extern int g_cache_hits;
-    extern int g_cache_misses;
-    extern int g_invisible_skips;
+    // rr.diag.cache_hits / cache_misses track behaviour for the periodic diag.
     // SceneScripts / user-prop changes / scene-property setters mark
     // constValuesDirty on the material; we must re-execute so the new
     // uniform values reach the UBO (otherwise the cached draw freezes
@@ -1562,10 +1551,10 @@ void CustomShaderPass::execute(const Device& device, RenderingResources& rr) {
     const PassCacheDecision cache = cacheDecision(role, own_dirty, hf.node_visible);
     if (cache.invalidate) invalidateCache();
     if (cache.skip) {
-        g_cache_hits++;
+        rr.diag.cache_hits++;
         return;
     }
-    g_cache_misses++;
+    rr.diag.cache_misses++;
 
     // Invisible-node fast path.  A node hidden at runtime — by SceneScript
     // (3body's login UI hides most galaxy objects) or by a user property
@@ -1605,7 +1594,7 @@ void CustomShaderPass::execute(const Device& device, RenderingResources& rr) {
                                                                   *m_depth_inited_frame_tracker);
             if (! depth_safe_to_skip) recordDepthInit(rr.command);
         }
-        g_invisible_skips++;
+        rr.diag.invisible_skips++;
         return;
     }
 
@@ -1653,17 +1642,15 @@ void CustomShaderPass::execute(const Device& device, RenderingResources& rr) {
 
     // First-frame execution trace: log every pass with order, shader, output, load op, textures
     {
-        extern int g_exec_pass_counter;
-        extern int g_exec_frame_counter;
-        if (g_exec_frame_counter < 1) {
+        if (rr.diag.exec_frame < 1) {
             auto shaderName = m_desc.node && m_desc.node->Mesh() && m_desc.node->Mesh()->Material()
                                   ? m_desc.node->Mesh()->Material()->customShader.shader->name
                                   : "???";
             int  nodeId     = m_desc.node ? m_desc.node->ID() : -1;
             LOG_INFO("EXEC[%d] pass#%d id=%d shader='%s' out='%.*s' draw=%u visible=%d "
                      "depth=%d blend=%d tex_count=%zu out_img=%p out_view=%p out_ext=%ux%u",
-                     g_exec_frame_counter,
-                     g_exec_pass_counter,
+                     rr.diag.exec_frame,
+                     rr.diag.exec_pass,
                      nodeId,
                      shaderName.c_str(),
                      (int)m_desc.output.size(),
@@ -1690,7 +1677,7 @@ void CustomShaderPass::execute(const Device& device, RenderingResources& rr) {
                          img.extent.height,
                          (void*)img.handle);
             }
-            g_exec_pass_counter++;
+            rr.diag.exec_pass++;
         }
     }
 

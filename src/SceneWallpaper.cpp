@@ -1094,31 +1094,30 @@ private:
             // Held under m_property_mutex across the whole apply, as before.  The
             // queue is passed by ref so the body references q.m_pending_* verbatim.
             m_queues.withPropertyLocked([&](PendingUpdateQueues& q) {
-                auto&      m_pending_transform_updates      = q.m_pending_transform_updates;
-                auto&      m_pending_visible_updates        = q.m_pending_visible_updates;
-                auto&      m_pending_alpha_updates          = q.m_pending_alpha_updates;
-                auto&      m_pending_particle_rate          = q.m_pending_particle_rate;
-                auto&      m_pending_effect_visible         = q.m_pending_effect_visible;
-                auto&      m_pending_material_values        = q.m_pending_material_values;
-                auto&      m_pending_effect_material_values = q.m_pending_effect_material_values;
-                auto&      m_pending_sprite_frame           = q.m_pending_sprite_frame;
-                auto&      m_pending_clear_color            = q.m_pending_clear_color;
-                auto&      m_pending_bloom_strength         = q.m_pending_bloom_strength;
-                auto&      m_pending_bloom_threshold        = q.m_pending_bloom_threshold;
-                auto&      m_pending_camera_fov             = q.m_pending_camera_fov;
-                auto&      m_pending_camera_lookat          = q.m_pending_camera_lookat;
-                auto&      m_pending_ambient_color          = q.m_pending_ambient_color;
-                auto&      m_pending_skylight_color         = q.m_pending_skylight_color;
-                auto&      m_pending_light_colors           = q.m_pending_light_colors;
-                auto&      m_pending_light_radii            = q.m_pending_light_radii;
-                auto&      m_pending_light_intensities      = q.m_pending_light_intensities;
-                auto&      m_pending_light_positions        = q.m_pending_light_positions;
-                static int drawDiagCount                    = 0;
+                auto& m_pending_transform_updates      = q.m_pending_transform_updates;
+                auto& m_pending_visible_updates        = q.m_pending_visible_updates;
+                auto& m_pending_alpha_updates          = q.m_pending_alpha_updates;
+                auto& m_pending_particle_rate          = q.m_pending_particle_rate;
+                auto& m_pending_effect_visible         = q.m_pending_effect_visible;
+                auto& m_pending_material_values        = q.m_pending_material_values;
+                auto& m_pending_effect_material_values = q.m_pending_effect_material_values;
+                auto& m_pending_sprite_frame           = q.m_pending_sprite_frame;
+                auto& m_pending_clear_color            = q.m_pending_clear_color;
+                auto& m_pending_bloom_strength         = q.m_pending_bloom_strength;
+                auto& m_pending_bloom_threshold        = q.m_pending_bloom_threshold;
+                auto& m_pending_camera_fov             = q.m_pending_camera_fov;
+                auto& m_pending_camera_lookat          = q.m_pending_camera_lookat;
+                auto& m_pending_ambient_color          = q.m_pending_ambient_color;
+                auto& m_pending_skylight_color         = q.m_pending_skylight_color;
+                auto& m_pending_light_colors           = q.m_pending_light_colors;
+                auto& m_pending_light_radii            = q.m_pending_light_radii;
+                auto& m_pending_light_intensities      = q.m_pending_light_intensities;
+                auto& m_pending_light_positions        = q.m_pending_light_positions;
                 if (m_drawDiagReset) {
-                    drawDiagCount   = 0;
+                    m_drawDiagCount = 0;
                     m_drawDiagReset = false;
                 }
-                bool logDiag = (++drawDiagCount % 180 == 1); // every ~6 sec at 30fps
+                bool logDiag = (++m_drawDiagCount % 180 == 1); // every ~6 sec at 30fps
                 // WEKDE_DIAG_NODES selects which node ids the two dumps below
                 // (the planet-range check just under this, and the NODE dump
                 // further down) report; unset -> empty -> neither fires for
@@ -1641,20 +1640,17 @@ private:
 
             // DIAG: log elapsingTime vs wall clock drift
             if (std::getenv("WEKDE_TIME_DIAG")) {
-                static auto   s_wall_start = std::chrono::steady_clock::now();
-                static double s_last_scene = 0.0;
-                static int    s_tick_count = 0;
-                s_tick_count++;
-                if (s_tick_count % 30 == 0) {
+                m_timeDiagTicks++;
+                if (m_timeDiagTicks % 30 == 0) {
                     double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() -
-                                                                s_wall_start)
+                                                                m_timeDiagWallStart)
                                       .count();
-                    double delta_scene = scene->elapsingTime - s_last_scene;
-                    s_last_scene       = scene->elapsingTime;
+                    double delta_scene  = scene->elapsingTime - m_timeDiagLastScene;
+                    m_timeDiagLastScene = scene->elapsingTime;
                     LOG_INFO("TIME_DIAG tick=%d wall=%.3fs scene=%.3fs ratio=%.3f "
                              "frametime=%.4f ideatime=%.4f required_fps=%d delta30=%.3f "
                              "dt_wall=%.4f skipped=%llu",
-                             s_tick_count,
+                             m_timeDiagTicks,
                              wall,
                              scene->elapsingTime,
                              wall > 0.01 ? scene->elapsingTime / wall : 0.0,
@@ -1675,17 +1671,16 @@ private:
             // the bucket vector + p95/p99/max.  Gating happens internally
             // (CollectHistogram returns sampleCount=0 when WEKDE_DEBUG_FRAMETIME
             // is unset), so the disabled path is just a handful of atomic
-            // exchanges on zero values — negligible.  Single-thread-safe via
-            // the static-local (RegisterFrame is render-thread-only here).
+            // exchanges on zero values — negligible.  The timestamp is a
+            // RenderHandler member: each screen has its own handler and thread.
             // Buckets are non-uniform ms edges, not i*2 — see kBucketEdgesMs
             // in FpsCounter.cpp to read the bucket vector below.
             {
                 using namespace std::chrono;
-                static auto sLastHistLog = steady_clock::now();
-                auto        nowHist      = steady_clock::now();
-                if (nowHist - sLastHistLog > seconds(30)) {
-                    sLastHistLog = nowHist;
-                    auto snap    = fps_counter.CollectHistogram();
+                auto nowHist = steady_clock::now();
+                if (nowHist - m_lastHistLog > seconds(30)) {
+                    m_lastHistLog = nowHist;
+                    auto snap     = fps_counter.CollectHistogram();
                     if (snap.sampleCount > 0) {
                         LOG_INFO("[FRAMETIME] samples=%u p95=%ums p99=%ums max=%ums "
                                  "buckets=[%u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u]",
@@ -2376,6 +2371,12 @@ private:
     mutable std::atomic<bool> m_needs_world_cache { false };
 
     bool m_drawDiagReset { false };
+    // Diagnostic cadence state, per handler (one handler per screen).
+    int                                   m_drawDiagCount { 0 };
+    int                                   m_timeDiagTicks { 0 };
+    double                                m_timeDiagLastScene { 0.0 };
+    std::chrono::steady_clock::time_point m_timeDiagWallStart { std::chrono::steady_clock::now() };
+    std::chrono::steady_clock::time_point m_lastHistLog { std::chrono::steady_clock::now() };
 
     // Video texture decoders
     struct VideoDecoderEntry {

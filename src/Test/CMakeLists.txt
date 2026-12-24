@@ -120,6 +120,7 @@ add_executable(backend_scene_tests
     test_Logging.cpp
     test_ConsoleFlushDedup.cpp
     test_DiagDumpEnv.cpp
+    test_RenderDiagState.cpp
     test_RenderCallbackGuard.cpp
     test_BackgroundReleaser.cpp
     test_AudioAnalyzer.cpp

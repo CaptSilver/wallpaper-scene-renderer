@@ -233,12 +233,10 @@ void FinPass::execute(const Device& device, RenderingResources& rr) {
     WEK_PROFILE_SCOPE("FinPass::execute");
     // First-frame execution trace
     {
-        extern int g_exec_pass_counter;
-        extern int g_exec_frame_counter;
-        if (g_exec_frame_counter < 1) {
+        if (rr.diag.exec_frame < 1) {
             LOG_INFO("EXEC[%d] pass#%d FINPASS present=%ux%u result_handle=%p",
-                     g_exec_frame_counter,
-                     g_exec_pass_counter++,
+                     rr.diag.exec_frame,
+                     rr.diag.exec_pass++,
                      m_desc.vk_present.extent.width,
                      m_desc.vk_present.extent.height,
                      (void*)m_desc.vk_result.handle);

@@ -95,12 +95,10 @@ void CopyPass::execute(const Device& device, RenderingResources& rr) {
     if (CopySkips(m_desc.src_slot, m_desc.dst_slot, outputNeeded())) return;
     // First-frame execution trace for copy passes
     {
-        extern int g_exec_pass_counter;
-        extern int g_exec_frame_counter;
-        if (g_exec_frame_counter < 1) {
+        if (rr.diag.exec_frame < 1) {
             LOG_INFO("EXEC[%d] pass#%d COPY '%.*s' %ux%u -> '%.*s' %ux%u",
-                     g_exec_frame_counter,
-                     g_exec_pass_counter++,
+                     rr.diag.exec_frame,
+                     rr.diag.exec_pass++,
                      (int)m_desc.src.size(),
                      m_desc.src.data(),
                      m_desc.vk_src.extent.width,
