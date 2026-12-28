@@ -14,13 +14,19 @@ bool ParticleChild::FromJson(const nlohmann::json& json, fs::VFS& vfs) {
         return false;
     }
 
+    GET_JSON_NAME_VALUE_NOWARN(json, "maxcount", maxcount);
+    if (maxcount < 1) {
+        LOG_ERROR(
+            "particle child '%s' has invalid maxcount %d (< 1), skipping", name.c_str(), maxcount);
+        return false;
+    }
+
     nlohmann::json jParticle;
     if (! PARSE_JSON(fs::GetFileContentBounded(vfs, "/assets/" + name, kMaxJsonBytes), jParticle))
         return false;
 
     if (! obj.FromJson(jParticle, vfs)) return false;
 
-    GET_JSON_NAME_VALUE_NOWARN(json, "maxcount", maxcount);
     GET_JSON_NAME_VALUE_NOWARN(json, "controlpointstartindex", controlpointstartindex);
     GET_JSON_NAME_VALUE_NOWARN(json, "probability", probability);
 

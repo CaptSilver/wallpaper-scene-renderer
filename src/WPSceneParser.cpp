@@ -3234,13 +3234,23 @@ void ParseParticleObj(ParseContext& context, wpscene::WPParticleObject& wppartob
 
     bool is_child = child_ptr.child != nullptr;
     if (is_child) {
+        if (child_ptr.child->maxcount < 1) {
+            LOG_ERROR("particle child '%s' has invalid maxcount %d (< 1), skipping",
+                      child_ptr.child->name.c_str(),
+                      child_ptr.child->maxcount);
+            return;
+        }
         p_particle_obj = &(child_ptr.child->obj);
         spNode         = std::make_shared<SceneNode>(Vector3f(child_ptr.child->origin.data()),
                                                      Vector3f(child_ptr.child->scale.data()),
                                                      Vector3f(child_ptr.child->angles.data()));
         child_data     = ChildData(*child_ptr.child);
 
-        child_ptr.max_instancecount *= child_data.maxcount;
+        const uint64_t next_instances =
+            static_cast<uint64_t>(std::max<i32>(1, child_ptr.max_instancecount)) *
+            static_cast<uint64_t>(child_data.maxcount);
+        child_ptr.max_instancecount = static_cast<i32>(
+            std::min<uint64_t>(next_instances, static_cast<uint64_t>(kMaxParticlesPerFrame)));
 
     } else {
         p_particle_obj = &wppartobj.particleObj;
@@ -3475,7 +3485,10 @@ void ParseParticleObj(ParseContext& context, wpscene::WPParticleObject& wppartob
     bool thick_format        = material.hasSprite || hastrail;
     bool has_geometry_shader = exists(shaderInfo.combos, "GS_ENABLED");
     {
-        u32 mesh_maxcount = maxcount * (u32)child_ptr.max_instancecount;
+        const u32 mesh_maxcount = static_cast<u32>(std::min<uint64_t>(
+            static_cast<uint64_t>(maxcount) *
+                static_cast<uint64_t>(std::max<i32>(1, child_ptr.max_instancecount)),
+            static_cast<uint64_t>(std::numeric_limits<u32>::max())));
         if (render_rope) {
             if (has_geometry_shader)
                 SetRopeParticleMeshGS(mesh, mesh_maxcount, thick_format);

@@ -58,6 +58,7 @@ add_executable(backend_scene_tests
     test_HiddenLayerSkip.cpp
     test_ParticleTrail.cpp
     test_ParticleIndexOverflow.cpp
+    test_ParticleGSVertexCapacity.cpp
     test_SceneClockClamp.cpp
     test_SceneLoadFailure.cpp
     test_ScenePropertyNames.cpp

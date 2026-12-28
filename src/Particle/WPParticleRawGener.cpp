@@ -32,6 +32,24 @@ namespace
 // thread_local promotion it retains the high-water mark across calls.
 thread_local wallpaper::test_hooks::RopeScratchProbe g_lastRopeProbe {};
 
+inline usize vertexCapacityCount(const SceneVertexArray& sv) noexcept {
+    const usize one_size = sv.OneSize();
+    return one_size > 0 ? sv.CapacitySize() / one_size : 0;
+}
+
+// Throttled error when a GS particle packer fills the vertex array's
+// pre-allocated capacity; prevents silently publishing a RenderVertexCount
+// past the GPU sub-buffer.
+void logGSVertexCapacityOverflow(const char* packer, usize written, usize capacity_verts) noexcept {
+    static std::atomic<u64> s_reports { 0 };
+    if (s_reports.fetch_add(1, std::memory_order_relaxed) % 600 == 0) {
+        LOG_ERROR("%s: vertex buffer full at %zu/%zu vertices; remaining particles dropped",
+                  packer,
+                  written,
+                  capacity_verts);
+    }
+}
+
 inline void AssignVertexTimes(std::span<float> dst, std::span<const float> src, uint num) noexcept {
     const uint dst_one_size = dst.size() / num;
     for (uint i = 0; i < num; i++) {
@@ -188,7 +206,10 @@ inline usize GenParticleDataGS(std::span<const std::unique_ptr<ParticleInstance>
                 offset += 4;
             }
 
-            sv.SetVertexs(i, { data, one_size });
+            if (! sv.SetVertexs(i, { data, one_size })) {
+                logGSVertexCapacityOverflow("GenParticleDataGS", i, vertexCapacityCount(sv));
+                return i;
+            }
             i++;
         }
     }
@@ -463,7 +484,11 @@ inline size_t GenRopeParticleDataGS(std::span<const Particle> particles, const V
                     4,
                     data + offset);
 
-        sv.SetVertexs(start_idx + seg_count, { data, one_size });
+        if (! sv.SetVertexs(start_idx + seg_count, { data, one_size })) {
+            logGSVertexCapacityOverflow(
+                "GenRopeParticleDataGS", start_idx + seg_count, vertexCapacityCount(sv));
+            break;
+        }
         seg_count++;
     }
     return seg_count;
@@ -710,7 +735,11 @@ inline size_t GenSpriteTrailDataGS(std::span<const std::unique_ptr<ParticleInsta
                             4,
                             data + offset);
 
-                sv.SetVertexs(total_segs, { data, one_size });
+                if (! sv.SetVertexs(total_segs, { data, one_size })) {
+                    logGSVertexCapacityOverflow(
+                        "GenSpriteTrailDataGS", total_segs, vertexCapacityCount(sv));
+                    return total_segs;
+                }
                 total_segs++;
             }
         }
@@ -782,7 +811,7 @@ void WPParticleRawGener::GenGLData(std::span<const std::unique_ptr<ParticleInsta
     if (sv.GetOption(WE_PRENDER_SPRITETRAIL)) {
         if (opt.geometry_shader) {
             particle_num = GenSpriteTrailDataGS(instances, specOp, opt, sv);
-            sv.SetRenderVertexCount(particle_num);
+            sv.SetRenderVertexCount(std::min(particle_num, vertexCapacityCount(sv)));
         } else {
             particle_num = GenSpriteTrailData(instances, specOp, opt, sv);
         }
@@ -796,8 +825,10 @@ void WPParticleRawGener::GenGLData(std::span<const std::unique_ptr<ParticleInsta
     } else if (sv.GetOption(WE_PRENDER_ROPE)) {
         if (opt.geometry_shader) {
             // GS path: 1 vertex per segment, no index buffer
+            const usize max_verts = vertexCapacityCount(sv);
             for (const auto& inst : instances) {
                 if (inst->IsNoLiveParticle()) continue;
+                if (particle_num >= max_verts) break;
                 particle_num += GenRopeParticleDataGS(inst->Particles(),
                                                       inst->GetBoundedData().pos,
                                                       specOp,
@@ -806,7 +837,7 @@ void WPParticleRawGener::GenGLData(std::span<const std::unique_ptr<ParticleInsta
                                                       particle_num,
                                                       AncestorAlphaFactor(*inst));
             }
-            sv.SetRenderVertexCount(particle_num);
+            sv.SetRenderVertexCount(std::min(particle_num, max_verts));
         } else {
             for (const auto& inst : instances) {
                 if (inst->IsNoLiveParticle()) continue;
@@ -822,7 +853,7 @@ void WPParticleRawGener::GenGLData(std::span<const std::unique_ptr<ParticleInsta
     } else {
         if (opt.geometry_shader) {
             particle_num += GenParticleDataGS(instances, specOp, opt, sv);
-            sv.SetRenderVertexCount(particle_num);
+            sv.SetRenderVertexCount(std::min(particle_num, vertexCapacityCount(sv)));
             static int s_gs_sprite_log = 0;
             if (++s_gs_sprite_log % 600 == 1) {
                 LOG_INFO("GenParticleDataGS: particle_num=%zu instances=%zu one_size=%zu thick=%d",
