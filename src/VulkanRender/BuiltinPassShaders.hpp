@@ -93,12 +93,12 @@ void main()
     gl_Position = vec4(Position, 1.0);
 
     // Reconstruct a world direction from the NDC position on the far plane.
-    // For Increment A invViewProj is identity, so this is a static background;
-    // a later increment feeds the scene camera's inverse view-projection.
+    // The camera is not wired, so invViewProj is identity and the pass samples
+    // a fixed forward slice of the panorama.
     vec4 farPoint = ubo.invViewProj * vec4(Position.xy, 1.0, 1.0);
     vec3 dir = farPoint.xyz / farPoint.w;
 
-    // Constant yaw spin about the world up axis (yawRad = 0 in Increment A).
+    // Yaw rotation about the world up axis (yawRad is fixed at 0).
     float s = sin(ubo.yawRad);
     float c = cos(ubo.yawRad);
     mat3 yaw = mat3(c, 0.0, -s,

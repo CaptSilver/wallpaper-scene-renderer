@@ -636,9 +636,8 @@ TEST_SUITE("Scene.PendingChildSorts") {
 } // Scene.PendingChildSorts
 
 TEST_SUITE("Scene_Skybox") {
-    // 360° / skybox cubemap detection-only stub.  Defaults stay off so the
-    // non-skybox path remains byte-identical; consumers downstream of the
-    // parser key off has_skybox and the skyboxLayerIds list.
+    // Skybox state defaults off so non-skybox scenes skip SkyboxPass;
+    // downstream consumers key off has_skybox, skyboxLayerIds, and skyboxTexKey.
     TEST_CASE("default-constructed Scene has has_skybox false and empty layer list") {
         Scene s;
         CHECK(s.has_skybox == false);

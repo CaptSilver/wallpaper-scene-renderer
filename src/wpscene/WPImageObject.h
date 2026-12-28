@@ -157,11 +157,10 @@ public:
     bool        disablepropagation { false };
     bool        perspective { false }; // Use perspective camera (default: flat/ortho)
     // 360° skybox flag from the image's model JSON or scene-level override.
-    // When true, Scene::has_skybox is set in ParseImageObj and the layer id is
-    // appended to Scene::skyboxLayerIds.  Detection-only today; full cubemap
-    // render path (depth-disabled fullscreen pass sampling by
-    // inverse(viewProj)*clipPos worldDir) is deferred — see Scene::has_skybox
-    // documentation.
+    // When true, ParseImageObj sets Scene::has_skybox, appends the layer id to
+    // Scene::skyboxLayerIds, and records its panorama texture in
+    // Scene::skyboxTexKey so SkyboxPass renders the equirectangular background.
+    // See Scene::has_skybox for the render-graph and MSAA contract.
     bool        is_skybox { false };
     std::string image;
     std::string alignment { "center" };

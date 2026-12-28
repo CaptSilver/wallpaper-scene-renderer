@@ -317,7 +317,7 @@ add_executable(backend_scene_tests
     # pulled in (the fixture scene loads no materials/shaders).
     ${SRC_DIR}/WPSceneParser.cpp
     ${SRC_DIR}/VulkanRender/VolumetricChain.cpp
-    # Skybox background pass (Increment A) + its render-graph emission +
+    # Skybox background pass + its render-graph emission +
     # integrated sceneToRenderGraph() for the topology tests.  Same headless
     # contract as CustomShaderPass below: the Vulkan device-side prepare/execute
     # is never called from tests (SkyboxPass::execute needs a real device), so

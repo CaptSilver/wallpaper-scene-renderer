@@ -155,7 +155,7 @@ TEST_SUITE("SkyboxRenderGraph") {
         REQUIRE(f.scene.activeCamera == nullptr);
 
         // Both the standalone emit and the integrated build must tolerate a
-        // scene with no active camera (Increment A uses identity invViewProj).
+        // scene with no active camera (the pass uses identity invViewProj).
         rg::RenderGraph rgraph;
         vulkan::emitSkyboxPass(rgraph, f.scene);
         auto emit_names = collectPassNames(rgraph);
@@ -287,19 +287,14 @@ TEST_SUITE("SkyboxPass_Ubo") {
         CHECK(sizeof(vulkan::SkyboxUbo) == 80);
     }
 
-    TEST_CASE("Increment A payload is the identity matrix with zero yaw") {
-        const auto ubo = vulkan::MakeSkyboxUbo(0.0f);
+    TEST_CASE("per-frame payload is the identity matrix with zero yaw") {
+        const auto ubo = vulkan::MakeSkyboxUbo();
         for (int c = 0; c < 4; c++)
             for (int r = 0; r < 4; r++) CHECK(ubo.invViewProj[c * 4 + r] == (c == r ? 1.0f : 0.0f));
         CHECK(ubo.yawRad == 0.0f);
         CHECK(ubo.pad[0] == 0.0f);
         CHECK(ubo.pad[1] == 0.0f);
         CHECK(ubo.pad[2] == 0.0f);
-    }
-
-    TEST_CASE("yaw passes through") {
-        const auto ubo = vulkan::MakeSkyboxUbo(1.5f);
-        CHECK(ubo.yawRad == 1.5f);
     }
 }
 

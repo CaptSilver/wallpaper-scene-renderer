@@ -26,10 +26,9 @@ namespace vulkan
 // from FinPass — a proven color-attachment pass — with two changes: the output
 // is the scene _rt_default render target (not the swapchain present image), and
 // the fragment shader samples an equirect panorama by a per-fragment world
-// direction instead of a straight texcoord.  For Increment A the camera is not
-// yet wired: invViewProj is identity, giving a static background.  A later
-// increment feeds the active camera's inverse view-projection so the sampled
-// direction tracks the scene camera.
+// direction instead of a straight texcoord.  The scene camera is not wired:
+// invViewProj is identity and yawRad is 0, so the pass samples a fixed forward
+// slice of the panorama.
 
 // The skybox fills its whole output every frame, so it is the RT's base write.
 // Register the output in Scene::clearedRTs before the flat layers prepare:
@@ -47,18 +46,17 @@ inline void MarkSkyboxOutputCleared(Scene& scene, const std::string& output) {
 // current staging slot is re-uploaded every frame, so this payload MUST be
 // rewritten in execute() each frame (a prepare()-only write survives on one
 // slot and reads back zeros on the others — zero matrix → NaN direction →
-// black background).  Increment B swaps the identity for the live camera's
-// inverse view-projection here.
+// black background).  Both invViewProj (identity) and yawRad (0) are fixed
+// placeholders because camera tracking is not wired.
 struct SkyboxUbo {
     float invViewProj[16];
     float yawRad;
     float pad[3];
 };
 
-inline SkyboxUbo MakeSkyboxUbo(float yaw_rad) {
+inline SkyboxUbo MakeSkyboxUbo() {
     SkyboxUbo ubo {};
     for (int i = 0; i < 16; i++) ubo.invViewProj[i] = (i % 5 == 0) ? 1.0f : 0.0f;
-    ubo.yawRad = yaw_rad;
     return ubo;
 }
 

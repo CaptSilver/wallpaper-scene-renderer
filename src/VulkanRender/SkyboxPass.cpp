@@ -282,11 +282,11 @@ void SkyboxPass::execute(const Device& device, RenderingResources& rr) {
     if (framebuffer == nullptr) return;
 
     // Rewrite the UBO every frame — dyn_buf's current staging slot is what the
-    // GPU sees this frame, and slots rotate with frames-in-flight.  Increment A
-    // is a constant payload (identity, yaw 0); Increment B feeds the live
-    // camera's inverse view-projection here.
+    // GPU sees this frame, and slots rotate with frames-in-flight.  The payload
+    // is fixed at identity invViewProj and zero yaw (camera tracking is not
+    // wired).
     {
-        SkyboxUbo ubo = MakeSkyboxUbo(0.0f);
+        SkyboxUbo ubo = MakeSkyboxUbo();
         rr.dyn_buf->writeToBuf(m_desc.ubo_buf, { (uint8_t*)&ubo, sizeof(SkyboxUbo) });
     }
 
