@@ -1,5 +1,6 @@
 #include <charconv>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -358,6 +359,68 @@ void setAndParseArg(argparse::ArgumentParser& arg, int argc, char** argv) {
     }
 }
 
+// RFC 8259 section 6 JSON number grammar:
+// -?(0|[1-9][0-9]*)(\.[0-9]+)?([eE][+-]?[0-9]+)?.
+// Hand-checked instead of strtod so forms like ".5", "5.", "+1", "007",
+// "0x10", "nan", and "inf" stay quoted instead of emitting invalid JSON.
+inline bool IsJsonNumber(std::string_view s) {
+    const auto isDigit = [](char c) {
+        return c >= '0' && c <= '9';
+    };
+    std::size_t       i = 0;
+    const std::size_t n = s.size();
+    if (i < n && s[i] == '-') ++i;
+    if (i >= n) return false;
+    if (s[i] == '0') {
+        ++i;
+    } else if (s[i] >= '1' && s[i] <= '9') {
+        ++i;
+        while (i < n && isDigit(s[i])) ++i;
+    } else {
+        return false;
+    }
+    if (i < n && s[i] == '.') {
+        ++i;
+        if (i >= n || ! isDigit(s[i])) return false;
+        while (i < n && isDigit(s[i])) ++i;
+    }
+    if (i < n && (s[i] == 'e' || s[i] == 'E')) {
+        ++i;
+        if (i < n && (s[i] == '+' || s[i] == '-')) ++i;
+        if (i >= n || ! isDigit(s[i])) return false;
+        while (i < n && isDigit(s[i])) ++i;
+    }
+    return i == n;
+}
+
+// Escape JSON string characters per RFC 8259 section 7, including every
+// control character below 0x20 (using unsigned char so UTF-8 bytes pass
+// through unchanged).
+inline std::string EscapeJsonString(std::string_view s) {
+    static constexpr char kHex[] = "0123456789abcdef";
+    std::string           r;
+    r.reserve(s.size() + 2);
+    for (char c : s) {
+        const unsigned char uc = static_cast<unsigned char>(c);
+        switch (c) {
+        case '"': r += "\\\""; break;
+        case '\\': r += "\\\\"; break;
+        case '\n': r += "\\n"; break;
+        case '\t': r += "\\t"; break;
+        default:
+            if (uc < 0x20) {
+                r += "\\u00";
+                r += kHex[static_cast<std::size_t>((uc >> 4) & 0x0f)];
+                r += kHex[static_cast<std::size_t>(uc & 0x0f)];
+            } else {
+                r += c;
+            }
+            break;
+        }
+    }
+    return r;
+}
+
 // Merge `base` (raw JSON object body, braces optional) with `sets` (repeatable
 // "key=value", auto-typed as bool/number/string) into one JSON object string.
 // Pure -- no argparse dependency, so it's directly unit-testable. No external
@@ -389,27 +452,6 @@ inline std::string MergeUserPropsJson(const std::string&              base,
         }
     }
 
-    auto is_number = [](const std::string& s) {
-        if (s.empty()) return false;
-        char* end = nullptr;
-        std::strtod(s.c_str(), &end);
-        return end != s.c_str() && *end == '\0';
-    };
-    auto json_escape = [](const std::string& s) {
-        std::string r;
-        r.reserve(s.size() + 2);
-        for (char c : s) {
-            switch (c) {
-            case '"': r += "\\\""; break;
-            case '\\': r += "\\\\"; break;
-            case '\n': r += "\\n"; break;
-            case '\t': r += "\\t"; break;
-            default: r += c;
-            }
-        }
-        return r;
-    };
-
     for (const auto& kv : sets) {
         auto eq = kv.find('=');
         if (eq == std::string::npos) {
@@ -422,13 +464,13 @@ inline std::string MergeUserPropsJson(const std::string&              base,
         std::string lit;
         if (v == "true" || v == "false") {
             lit = v;
-        } else if (is_number(v)) {
+        } else if (IsJsonNumber(v)) {
             lit = v;
         } else {
-            lit = "\"" + json_escape(v) + "\"";
+            lit = "\"" + EscapeJsonString(v) + "\"";
         }
         if (! first) out << ",";
-        out << "\"" << json_escape(k) << "\":" << lit;
+        out << "\"" << EscapeJsonString(k) << "\":" << lit;
         first = false;
     }
     out << "}";

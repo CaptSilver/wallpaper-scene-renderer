@@ -1,5 +1,7 @@
 #include <doctest.h>
 
+#include <nlohmann/json.hpp>
+
 #include "../../standalone_view/arg.hpp"
 #include "../../standalone_view/screenshot_clock.hpp"
 #include "../../standalone_view/screenshot_poller.hpp"
@@ -36,6 +38,56 @@ TEST_SUITE("standalone_view::arg user-props JSON") {
 
     TEST_CASE("BuildRuntimeUserPropsJson wraps a delta -- no base merge") {
         CHECK(BuildRuntimeUserPropsJson({ "blurfront=false" }) == R"({"blurfront":false})");
+    }
+
+    TEST_CASE("non-JSON numeric forms are quoted so the object stays valid JSON") {
+        for (const std::string& v : { ".5",
+                                      "5.",
+                                      "+1",
+                                      "007",
+                                      "-007",
+                                      "0x10",
+                                      "nan",
+                                      "NaN",
+                                      "inf",
+                                      "-inf",
+                                      "infinity",
+                                      " 1",
+                                      "1e" }) {
+            CAPTURE(v);
+            const std::string out = MergeUserPropsJson("", { "a=" + v, "b=false" });
+            nlohmann::json    j;
+            REQUIRE_NOTHROW(j = nlohmann::json::parse(out));
+            CHECK(j["b"] == false);
+            CHECK(j["a"].is_string());
+            CHECK(j["a"].get<std::string>() == v);
+        }
+
+        const std::string delta = BuildRuntimeUserPropsJson({ "opacity=.5" });
+        nlohmann::json    dj;
+        REQUIRE_NOTHROW(dj = nlohmann::json::parse(delta));
+        CHECK(dj["opacity"].is_string());
+        CHECK(dj["opacity"].get<std::string>() == ".5");
+    }
+
+    TEST_CASE("valid JSON numbers stay unquoted numbers") {
+        for (const std::string& v : { "0", "-0", "0.5", "-1", "1e3", "1E-3", "-12.34e+5" }) {
+            CAPTURE(v);
+            const std::string out = MergeUserPropsJson("", { "a=" + v });
+            nlohmann::json    j;
+            REQUIRE_NOTHROW(j = nlohmann::json::parse(out));
+            CHECK(j["a"].is_number());
+        }
+    }
+
+    TEST_CASE("control characters below 0x20 are escaped and UTF-8 passes through") {
+        const std::string withCtrl = std::string("a\rb\nc\td\x01\x1f") + std::string("\0z", 2);
+        const std::string out =
+            MergeUserPropsJson("", { std::string("k\r1=") + withCtrl, "utf8=caf\xc3\xa9" });
+        nlohmann::json j;
+        REQUIRE_NOTHROW(j = nlohmann::json::parse(out));
+        CHECK(j["k\r1"].get<std::string>() == withCtrl);
+        CHECK(j["utf8"].get<std::string>() == "caf\xc3\xa9");
     }
 }
 
