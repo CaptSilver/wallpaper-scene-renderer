@@ -1430,10 +1430,12 @@ private:
                     }
                     m_pending_bloom_threshold.reset();
                 }
+                bool cameraUpdated = false;
                 if (m_pending_camera_fov && scene->activeCamera) {
                     scene->activeCamera->SetFov(*m_pending_camera_fov);
                     scene->activeCamera->Update();
                     m_pending_camera_fov.reset();
+                    cameraUpdated = true;
                 }
                 if (m_pending_camera_lookat && scene->activeCamera) {
                     auto&           u = *m_pending_camera_lookat;
@@ -1442,6 +1444,10 @@ private:
                     Eigen::Vector3d up(u.up[0], u.up[1], u.up[2]);
                     scene->activeCamera->SetDirectLookAt(eye, ctr, up);
                     m_pending_camera_lookat.reset();
+                    cameraUpdated = true;
+                }
+                if (cameraUpdated) {
+                    scene->SyncReflectedCamera();
                 }
                 if (m_pending_ambient_color) {
                     scene->ambientColor = *m_pending_ambient_color;

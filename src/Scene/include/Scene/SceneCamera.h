@@ -111,6 +111,8 @@ public:
     void SetReflectY0(bool v) { m_reflect_y0 = v; }
     bool IsReflectY0() const { return m_reflect_y0; }
 
+    friend void SyncReflectedCamera(const SceneCamera& src, SceneCamera& refl);
+
 private:
     void CalculateViewProjectionMatrix();
 
@@ -151,4 +153,12 @@ private:
     // Planar reflection about Y=0
     bool m_reflect_y0 { false };
 };
+
+// Mirror a perspective camera's projection and pose onto the planar-reflection
+// camera (Y=0 mirror).  No-op when `src` is not perspective so an ortho camera
+// never overwrites `reflected_perspective`.  Skips Update() when `refl` already
+// matches every perspective parameter, pose, and ReflectY0 (with a valid matrix)
+// so static scenes keep VpEpoch() stable.
+void SyncReflectedCamera(const SceneCamera& src, SceneCamera& refl);
+
 } // namespace wallpaper

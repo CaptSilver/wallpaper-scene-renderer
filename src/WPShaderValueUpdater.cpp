@@ -109,12 +109,9 @@ void WPShaderValueUpdater::FrameBegin() {
     if (m_scene->activeCamera && m_scene->activeCamera->HasPaths()) {
         m_scene->activeCamera->AdvanceTime(m_scene->frameTime);
     }
-    // Keep reflected camera in sync
-    if (auto it = m_scene->cameras.find("reflected_perspective"); it != m_scene->cameras.end()) {
-        if (it->second->HasPaths()) {
-            it->second->AdvanceTime(m_scene->frameTime);
-        }
-    }
+    // Keep reflected camera in sync with the active perspective camera
+    // (path animation, FOV, aspect, and pose).
+    m_scene->SyncReflectedCamera();
 }
 
 void WPShaderValueUpdater::FrameEnd() {}

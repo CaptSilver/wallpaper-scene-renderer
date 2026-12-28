@@ -852,6 +852,20 @@ public:
         }
     }
 
+    // Keep "reflected_perspective" synced with the active perspective camera
+    // (falling back to "global" when activeCamera is unset).  No-op when no
+    // reflection camera exists or the source camera is not perspective.
+    void SyncReflectedCamera() {
+        auto it = cameras.find("reflected_perspective");
+        if (it == cameras.end() || ! it->second) return;
+        const SceneCamera* src = activeCamera;
+        if (! src) {
+            if (auto git = cameras.find("global"); git != cameras.end()) src = git->second.get();
+        }
+        if (! src || ! src->IsPerspective()) return;
+        wallpaper::SyncReflectedCamera(*src, *it->second);
+    }
+
     // Pointers to all lights where SceneLight::castsVolumetrics() is currently
     // true.  Walks lights[] once; cheap enough to call at scene-build and at
     // the start of each frame.  Pointers remain valid for the lifetime of
@@ -1001,4 +1015,30 @@ private:
     std::mutex                       m_pending_sort_mutex;
     std::vector<std::pair<i32, i32>> m_pending_child_sorts;
 };
+
+// Perspective branch of viewport fill-mode updates: applies `fboAspect` to
+// "global", resizes the "global_ortho" overlay (height 1.0, width fboAspect),
+// refreshes linked camera followers, and syncs "reflected_perspective" from
+// "global".  No-op when "global" is absent or not perspective.
+inline void ApplyPerspectiveFillModeAspect(Scene& scene, double fboAspect) {
+    auto git = scene.cameras.find("global");
+    if (git == scene.cameras.end() || ! git->second || ! git->second->IsPerspective()) return;
+    auto& gCam = *git->second;
+    gCam.SetAspect(fboAspect);
+    gCam.Update();
+
+    if (auto oit = scene.cameras.find("global_ortho"); oit != scene.cameras.end() && oit->second) {
+        auto& orthoCam = *oit->second;
+        orthoCam.SetWidth(fboAspect);
+        orthoCam.SetHeight(1.0);
+        orthoCam.Update();
+        scene.UpdateLinkedCamera("global_ortho");
+    }
+    scene.UpdateLinkedCamera("global");
+    if (auto rit = scene.cameras.find("reflected_perspective");
+        rit != scene.cameras.end() && rit->second) {
+        SyncReflectedCamera(gCam, *rit->second);
+    }
+}
+
 } // namespace wallpaper

@@ -664,10 +664,9 @@ static void addReflectionPass(SceneNode* node, ExtraInfo& extra) {
             //    pass or image id happens to be 0 instead of failing loudly.
             //  - trackMipmapFramebuffer: extra.use_mipmap_framebuffer is one flag
             //    shared across every addTextureReads call in this graph build, and
-            //    this call has never set it. Whether a reflection material can
-            //    legitimately need the mip-mapped framebuffer copy is unverified --
-            //    no wallpaper on this box ever reaches addReflectionPass at all
-            //    (its camera gate needs a 3D scene with a 2+-keyframe camera path).
+            //    this call has never set it.  Reflection passes render into
+            //    _rt_Reflection before the main passes run, so they do not drive
+            //    the main pass's mip-mapped framebuffer copy.
             addTextureReads(builder,
                             extra,
                             rgraph,

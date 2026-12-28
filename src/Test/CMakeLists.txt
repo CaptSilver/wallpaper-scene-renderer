@@ -96,6 +96,7 @@ add_executable(backend_scene_tests
     test_SceneMesh.cpp
     test_SceneShader.cpp
     test_Scene.cpp
+    test_ReflectedCamera.cpp
     test_Scene_VolumetricsTick.cpp
     test_SceneToRenderGraph_Volumetrics.cpp
     test_SkyboxRenderGraph.cpp

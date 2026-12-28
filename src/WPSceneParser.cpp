@@ -1252,16 +1252,6 @@ void ParseCamera(ParseContext& context, wpscene::WPScene& sc, const nlohmann::js
             LOG_INFO("loaded %zu camera paths from %s", camPaths.size(), pathFile.c_str());
         }
         if (! camPaths.empty()) {
-            // Create reflected camera for planar reflections (Y=0 mirror).
-            // Must be done BEFORE LoadPaths moves the vector.
-            auto reflCam =
-                std::make_shared<SceneCamera>(aspect, general.nearz, general.farz, general.fov);
-            reflCam->SetReflectY0(true);
-            reflCam->SetDirectLookAt(eye, center, up);
-            reflCam->LoadPaths(camPaths); // copy paths (not move)
-            reflCam->SetFadeEnabled(sc.general.camerafade);
-            scene.cameras["reflected_perspective"] = reflCam;
-
             scene.activeCamera->LoadPaths(std::move(camPaths));
             scene.activeCamera->SetFadeEnabled(sc.general.camerafade);
         }
@@ -5571,6 +5561,63 @@ bool setHdrIntent(ParseContext& context, const wpscene::WPScene& sc, const nlohm
     return effective_hdr;
 }
 
+bool materialReadsTexture(const SceneMaterial* material, std::string_view texKey) {
+    if (! material) return false;
+    for (const auto& url : material->textures) {
+        if (url == texKey) return true;
+    }
+    return false;
+}
+
+bool nodeTreeReadsTexture(SceneNode* node, std::string_view texKey) {
+    if (! node) return false;
+    if (node->Mesh() && materialReadsTexture(node->Mesh()->Material(), texKey)) return true;
+    for (auto& child : node->GetChildren()) {
+        if (nodeTreeReadsTexture(child.get(), texKey)) return true;
+    }
+    return false;
+}
+
+bool sceneReadsReflection(const Scene& scene) {
+    if (nodeTreeReadsTexture(scene.sceneGraph.get(), WE_REFLECTION)) return true;
+    for (const auto& [name, cam] : scene.cameras) {
+        if (! cam || ! cam->HasImgEffect()) continue;
+        auto& imgeff = cam->GetImgEffect();
+        if (! imgeff) continue;
+        if (materialReadsTexture(imgeff->FinalMesh().Material(), WE_REFLECTION)) return true;
+        for (std::size_t i = 0; i < imgeff->EffectCount(); ++i) {
+            const auto& eff = imgeff->GetEffect(i);
+            if (! eff) continue;
+            for (const auto& effNode : eff->nodes) {
+                if (effNode.sceneNode && effNode.sceneNode->Mesh() &&
+                    materialReadsTexture(effNode.sceneNode->Mesh()->Material(), WE_REFLECTION)) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+// Create "reflected_perspective" strictly for 3D perspective scenes where at
+// least one parsed material or effect pass reads WE_REFLECTION.  Must run after
+// object parsing and before buildBloomAndReflection so reflection blur passes
+// see the finalized camera, while non-reflective 3D scenes skip reflection
+// passes altogether.
+void ensureReflectedCameraIfNeeded(Scene& scene) {
+    if (! scene.activeCamera || ! scene.activeCamera->IsPerspective()) return;
+    if (! sceneReadsReflection(scene)) return;
+
+    auto reflCam = std::make_shared<SceneCamera>(1.0f, 0.01f, 1000.0f, 45.0f);
+    SyncReflectedCamera(*scene.activeCamera, *reflCam);
+    LOG_INFO("Reflected perspective camera: fov=%.1f aspect=%.3f near=%.3f far=%.1f",
+             reflCam->Fov(),
+             reflCam->Aspect(),
+             reflCam->NearClip(),
+             reflCam->FarClip());
+    scene.cameras["reflected_perspective"] = std::move(reflCam);
+}
+
 void buildBloomAndReflection(ParseContext& context, const wpscene::WPScene& sc,
                              bool effective_hdr) {
     // Pick the bloom parameter variant matching scene's effective HDR mode.  WE
@@ -6338,6 +6385,8 @@ std::shared_ptr<Scene> WPSceneParser::Parse(std::string_view scene_id, const std
         restoreZOrder(context, json_order);
 
         const bool effective_hdr = setHdrIntent(context, sc, json);
+
+        ensureReflectedCameraIfNeeded(*context.scene);
 
         buildBloomAndReflection(context, sc, effective_hdr);
 

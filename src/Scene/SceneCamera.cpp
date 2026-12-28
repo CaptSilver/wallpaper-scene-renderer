@@ -163,3 +163,34 @@ void SceneCamera::AdvanceTime(double dt) {
 
     SetDirectLookAt(eye, center, up);
 }
+
+void wallpaper::SyncReflectedCamera(const SceneCamera& src, SceneCamera& refl) {
+    if (! src.m_perspective) return;
+
+    const Vector3d eye = src.m_direct_lookat ? src.m_eye : src.GetPosition();
+    const Vector3d center =
+        src.m_direct_lookat ? src.m_center : (src.GetPosition() + src.GetDirection());
+    const Vector3d up = src.m_direct_lookat ? src.m_up_vec : Vector3d::UnitY();
+
+    const bool unchanged = refl.m_vp_epoch > 0 && refl.m_perspective && refl.m_reflect_y0 &&
+                           refl.m_direct_lookat && refl.m_aspect == src.m_aspect &&
+                           refl.m_nearClip == src.m_nearClip && refl.m_farClip == src.m_farClip &&
+                           refl.m_fov == src.m_fov && refl.m_width == src.m_width &&
+                           refl.m_height == src.m_height && refl.m_eye == eye &&
+                           refl.m_center == center && refl.m_up_vec == up;
+    if (unchanged) return;
+
+    refl.m_width         = src.m_width;
+    refl.m_height        = src.m_height;
+    refl.m_aspect        = src.m_aspect;
+    refl.m_nearClip      = src.m_nearClip;
+    refl.m_farClip       = src.m_farClip;
+    refl.m_perspective   = true;
+    refl.m_fov           = src.m_fov;
+    refl.m_direct_lookat = true;
+    refl.m_eye           = eye;
+    refl.m_center        = center;
+    refl.m_up_vec        = up;
+    refl.m_reflect_y0    = true;
+    refl.Update();
+}
