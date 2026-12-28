@@ -3,6 +3,7 @@
 #include <QElapsedTimer>
 #include <QJSEngine>
 #include <QJSValue>
+#include <QPointer>
 #include <QVariantList>
 #include "SceneTimerBridge.h"
 #include "WPMediaSystemTexture.hpp"
@@ -672,6 +673,129 @@ TEST_SUITE("SceneScript Timers JS API") {
 
         processEventsFor(200);
         CHECK(env.engine.evaluate("n").toInt() == countAfterClear);
+    }
+
+    static void attachProductionTimerShim(QJSEngine & engine, SceneTimerBridge & bridge) {
+        QJSEngine::setObjectOwnership(&bridge, QJSEngine::CppOwnership);
+        engine.globalObject().setProperty("_timerBridge", engine.newQObject(&bridge));
+        engine.evaluate("var engine = {};");
+        QJSValue shimRes = engine.evaluate(wek::qml_helper::kTimerShimJs);
+        REQUIRE_FALSE(shimRes.isError());
+    }
+
+    TEST_CASE("self-clearing setInterval defers QTimer deletion and stops firing") {
+        QJSEngine        engine;
+        QPointer<QTimer> timer;
+        int              postFires          = 0;
+        bool             sawError           = false;
+        bool             timerAliveInSlot   = false;
+        bool             timerStoppedInSlot = false;
+        int              activeInSlot       = -1;
+
+        SceneTimerBridge bridge(&engine, nullptr, [&](int, bool error, const QString&) {
+            if (error) sawError = true;
+            if (++postFires == 2) {
+                timerAliveInSlot   = ! timer.isNull();
+                timerStoppedInSlot = ! timer.isNull() && ! timer->isActive();
+                activeInSlot       = bridge.activeCount();
+            }
+        });
+        attachProductionTimerShim(engine, bridge);
+
+        QJSValue res = engine.evaluate("var n = 0;\n"
+                                       "var h = setInterval(function() {\n"
+                                       "  n++;\n"
+                                       "  if (n === 2) clearInterval(h);\n"
+                                       "}, 10);\n");
+        REQUIRE_FALSE(res.isError());
+        timer = bridge.findChild<QTimer*>();
+        REQUIRE(timer != nullptr);
+
+        processEventsFor(200);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+        CHECK(engine.evaluate("n").toInt() == 2);
+        CHECK(postFires == 2);
+        CHECK_FALSE(sawError);
+        CHECK(activeInSlot == 0);
+        CHECK(timerAliveInSlot);
+        CHECK(timerStoppedInSlot);
+        CHECK(timer.isNull());
+        CHECK(bridge.activeCount() == 0);
+    }
+
+    TEST_CASE("self-clearing setTimeout defers QTimer deletion and completes cleanly") {
+        QJSEngine        engine;
+        QPointer<QTimer> timer;
+        int              postFires        = 0;
+        bool             sawError         = false;
+        bool             timerAliveInSlot = false;
+        int              activeInSlot     = -1;
+
+        SceneTimerBridge bridge(&engine, nullptr, [&](int, bool error, const QString&) {
+            if (error) sawError = true;
+            ++postFires;
+            timerAliveInSlot = ! timer.isNull();
+            activeInSlot     = bridge.activeCount();
+        });
+        attachProductionTimerShim(engine, bridge);
+
+        QJSValue res = engine.evaluate("var fired = 0;\n"
+                                       "var h = setTimeout(function() {\n"
+                                       "  fired++;\n"
+                                       "  clearTimeout(h);\n"
+                                       "}, 10);\n");
+        REQUIRE_FALSE(res.isError());
+        timer = bridge.findChild<QTimer*>();
+        REQUIRE(timer != nullptr);
+
+        processEventsFor(150);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+        CHECK(engine.evaluate("fired").toInt() == 1);
+        CHECK(postFires == 1);
+        CHECK_FALSE(sawError);
+        CHECK(activeInSlot == 0);
+        CHECK(timerAliveInSlot);
+        CHECK(timer.isNull());
+        CHECK(bridge.activeCount() == 0);
+    }
+
+    TEST_CASE("self-clearing setTimeout via returned cancel closure defers QTimer deletion") {
+        QJSEngine        engine;
+        QPointer<QTimer> timer;
+        int              postFires        = 0;
+        bool             sawError         = false;
+        bool             timerAliveInSlot = false;
+        int              activeInSlot     = -1;
+
+        SceneTimerBridge bridge(&engine, nullptr, [&](int, bool error, const QString&) {
+            if (error) sawError = true;
+            ++postFires;
+            timerAliveInSlot = ! timer.isNull();
+            activeInSlot     = bridge.activeCount();
+        });
+        attachProductionTimerShim(engine, bridge);
+
+        QJSValue res = engine.evaluate("var fired = 0;\n"
+                                       "var cancel = setTimeout(function() {\n"
+                                       "  fired++;\n"
+                                       "  cancel();\n"
+                                       "}, 10);\n");
+        REQUIRE_FALSE(res.isError());
+        timer = bridge.findChild<QTimer*>();
+        REQUIRE(timer != nullptr);
+
+        processEventsFor(150);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+
+        CHECK(engine.evaluate("fired").toInt() == 1);
+        CHECK(postFires == 1);
+        CHECK_FALSE(sawError);
+        CHECK(activeInSlot == 0);
+        CHECK(timerAliveInSlot);
+        CHECK(timer.isNull());
+        CHECK(bridge.activeCount() == 0);
     }
 
     TEST_CASE("setTimeout with zero delay fires on next tick") {

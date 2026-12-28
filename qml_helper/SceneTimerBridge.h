@@ -156,7 +156,8 @@ public:
         auto it = m_timers.find(id);
         if (it != m_timers.end()) {
             it->second.timer->stop();
-            delete it->second.timer;
+            // Author callbacks can self-clear from inside timeout; in-slot delete is unsafe.
+            it->second.timer->deleteLater();
             m_timers.erase(it);
         }
     }
