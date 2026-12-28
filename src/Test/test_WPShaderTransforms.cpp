@@ -1622,8 +1622,12 @@ TEST_SUITE("FixImplicitConversions") {
         auto        result = FixImplicitConversions(in);
         CHECK(result.find("float _w_fract(float x)") != std::string::npos);
         CHECK(result.find("_w_fract(1.5)") != std::string::npos);
-        // Original bare fract at call site should be gone
-        CHECK(result.find(" fract(") == std::string::npos);
+        // Original bare fract at call site should be gone (forwarding overloads
+        // above call the real GLSL builtin for vector signatures).
+        CHECK(result.find("= fract(1.5)") == std::string::npos);
+        const auto mainPos = result.find("void main");
+        REQUIRE(mainPos != std::string::npos);
+        CHECK(result.find(" fract(", mainPos) == std::string::npos);
     }
 
     TEST_CASE("no user fract definition → builtin calls unchanged") {
@@ -1631,6 +1635,132 @@ TEST_SUITE("FixImplicitConversions") {
         auto        result = FixImplicitConversions(in);
         CHECK(result.find("fract(1.5)") != std::string::npos);
         CHECK(result.find("_w_fract") == std::string::npos);
+    }
+
+    TEST_CASE("shadowed builtin forwarders sit after #version and #extension directives") {
+        std::string in        = "#version 330\n"
+                                "#extension GL_EXT_spec_constant_composites : enable\n"
+                                "vec2 helper(vec2 uv) { return fract(uv); }\n"
+                                "float fract(float x) { return x - floor(x); }\n"
+                                "void main() { vec2 v = helper(vec2(1.5)); float s = fract(1.5); }\n";
+        auto        result    = FixImplicitConversions(in);
+        const auto  extPos    = result.find("#extension GL_EXT_spec_constant_composites : enable");
+        const auto  fwdPos    = result.find("vec2 _w_fract(vec2 x)");
+        const auto  helperPos = result.find("vec2 helper(vec2 uv)");
+        REQUIRE(extPos != std::string::npos);
+        REQUIRE(helperPos != std::string::npos);
+        CHECK(fwdPos != std::string::npos);
+        CHECK(extPos < fwdPos);
+        CHECK(fwdPos < helperPos);
+    }
+
+    TEST_CASE("shadowed scalar fract/mod/sign compile with vector calls through glslang") {
+        std::string src = "varying vec2 v_TexCoord;\n"
+                          "float fract(float x) { return x - floor(x); }\n"
+                          "float mod(float x, float y) { return x - y * floor(x / y); }\n"
+                          "float sign(float x) { return x > 0.0 ? 1.0 : (x < 0.0 ? -1.0 : 0.0); }\n"
+                          "void main() {\n"
+                          "  vec2 f2 = frac(v_TexCoord);\n"
+                          "  vec3 f3 = fract(vec3(f2, 0.5));\n"
+                          "  vec2 m2 = mod(f2, 1.0);\n"
+                          "  vec3 m3 = mod(f3, vec3(2.0));\n"
+                          "  vec3 s3 = sign(m3 - 0.5);\n"
+                          "  float sc = fract(1.5) + mod(3.5, 2.0) + sign(-2.0);\n"
+                          "  gl_FragColor = vec4(s3 + vec3(m2, sc), 1.0);\n"
+                          "}\n";
+        auto        res = compileSingleShaderFromSource(wallpaper::ShaderType::FRAGMENT, src, {});
+        CHECK(res.ok);
+    }
+
+    TEST_CASE("shadowed scalar mix/clamp/smoothstep compile with vector and mixed calls through "
+              "glslang") {
+        std::string src =
+            "varying vec2 v_TexCoord;\n"
+            "float mix(float a, float b, float t) { return a + (b - a) * t; }\n"
+            "float clamp(float x, float lo, float hi) { return min(max(x, lo), hi); }\n"
+            "float smoothstep(float e0, float e1, float x) {\n"
+            "  float t = clamp((x - e0) / (e1 - e0), 0.0, 1.0);\n"
+            "  return t * t * (3.0 - 2.0 * t);\n"
+            "}\n"
+            "void main() {\n"
+            "  vec3 m3f = lerp(vec3(0.0), vec3(1.0), 0.5);\n"
+            "  vec2 m2v = mix(vec2(0.0), vec2(1.0), v_TexCoord);\n"
+            "  vec3 m3b = mix(m3f, vec3(1.0), bvec3(true, false, true));\n"
+            "  vec3 c3f = saturate(m3b);\n"
+            "  vec4 c4v = clamp(vec4(c3f, 0.5), vec4(0.0), vec4(1.0));\n"
+            "  vec2 s2f = smoothstep(0.0, 1.0, m2v);\n"
+            "  vec2 s2v = smoothstep(vec2(0.0), vec2(1.0), s2f);\n"
+            "  float sc = mix(0.0, 1.0, 0.5) + clamp(0.5, 0.0, 1.0) + smoothstep(0.0, 1.0, 0.5);\n"
+            "  gl_FragColor = c4v + vec4(s2v, sc, 0.0);\n"
+            "}\n";
+        auto res = compileSingleShaderFromSource(wallpaper::ShaderType::FRAGMENT, src, {});
+        CHECK(res.ok);
+    }
+
+    TEST_CASE("shadowed builtin works when included helper above user def uses vector and scalar "
+              "calls") {
+        std::string src =
+            "varying vec2 v_TexCoord;\n"
+            "vec3 BlendHelper(vec3 a, vec3 b, float t) {\n"
+            "  return saturate(lerp(a, b, saturate(t)));\n"
+            "}\n"
+            "float mix(float a, float b, float t) { return a + (b - a) * t; }\n"
+            "float clamp(float x, float lo, float hi) { return min(max(x, lo), hi); }\n"
+            "void main() {\n"
+            "  vec3 col = BlendHelper(vec3(v_TexCoord, 0.0), vec3(1.0), 0.5);\n"
+            "  gl_FragColor = vec4(col, 1.0);\n"
+            "}\n";
+        auto res = compileSingleShaderFromSource(wallpaper::ShaderType::FRAGMENT, src, {});
+        CHECK(res.ok);
+    }
+
+    TEST_CASE("shadowed builtin skips all user-defined signatures and handles vector user defs") {
+        SUBCASE("multiple user overloads with parameter qualifiers") {
+            std::string src = "varying vec4 v_TexCoord;\n"
+                              "float fract(const in float x) { return x - floor(x); }\n"
+                              "vec2 fract(in vec2 x) { return x - floor(x); }\n"
+                              "void main() {\n"
+                              "  float a = fract(1.5);\n"
+                              "  vec2 b = fract(v_TexCoord.xy);\n"
+                              "  vec4 c = fract(v_TexCoord);\n"
+                              "  gl_FragColor = c + vec4(b, a, 1.0);\n"
+                              "}\n";
+            auto res = compileSingleShaderFromSource(wallpaper::ShaderType::FRAGMENT, src, {});
+            CHECK(res.ok);
+        }
+
+        SUBCASE("user defines vec3 mix while shader calls scalar and vec4 mix") {
+            std::string src = "vec3 mix(vec3 a, vec3 b, float t) { return a + (b - a) * t; }\n"
+                              "void main() {\n"
+                              "  float s = mix(0.0, 1.0, 0.25);\n"
+                              "  vec3 v3 = mix(vec3(0.0), vec3(1.0), s);\n"
+                              "  vec4 v4 = mix(vec4(0.0), vec4(v3, 1.0), 0.5);\n"
+                              "  gl_FragColor = v4;\n"
+                              "}\n";
+            auto res = compileSingleShaderFromSource(wallpaper::ShaderType::FRAGMENT, src, {});
+            CHECK(res.ok);
+        }
+    }
+
+    TEST_CASE("shadowed builtin helpers: header insertion, param normalization, and forwarders") {
+        const std::string withHeader = "#version 330\n"
+                                       "// comment\n"
+                                       "#extension GL_EXT_spec_constant_composites : enable\n"
+                                       "#line 10\n"
+                                       "float f() { return 1.0; }\n";
+        CHECK_EQ(withHeader.substr(findHeaderDirectiveEnd(withHeader)),
+                 "float f() { return 1.0; }\n");
+        CHECK_EQ(findHeaderDirectiveEnd("float f() { return 1.0; }\n"), 0);
+
+        CHECK_EQ(normalizeGlslParamTypes("const in highp vec3 a, lowp float b"), "vec3,float");
+        CHECK_EQ(normalizeGlslParamTypes("vec2, vec2, float"), "vec2,vec2,float");
+        CHECK_EQ(normalizeGlslParamTypes("void"), "");
+
+        const std::string fwds = buildShadowBuiltinForwarders("fract", { "float", "vec2" });
+        CHECK(fwds.find("_w_fract(float") == std::string::npos);
+        CHECK(fwds.find("_w_fract(vec2") == std::string::npos);
+        CHECK(fwds.find("vec3 _w_fract(vec3 x) { return fract(x); }") != std::string::npos);
+        CHECK(fwds.find("vec4 _w_fract(vec4 x) { return fract(x); }") != std::string::npos);
     }
 
     // --- Pattern: vec3 VAR = texture(...) gets .xyz ---

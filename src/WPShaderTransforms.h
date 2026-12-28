@@ -3,6 +3,7 @@
 // Header-only; depends only on the C++ standard library (+Logging.h for FixEffectAlpha
 // diagnostics).
 
+#include <algorithm>
 #include <cctype>
 #include <functional>
 #include <iterator>
@@ -603,6 +604,214 @@ inline void rewriteTexScalarProducts(std::string& span, const std::string& tvar,
             pos = end;
         }
     }
+}
+
+// Offset immediately after any leading `#version`, `#extension`, `#line`,
+// `#pragma`, blank, or `//` comment lines.  Inserted helper declarations land
+// here so they satisfy GLSL's `#extension`-before-code rule and stay visible to
+// included helpers that appear above user definitions.
+inline size_t findHeaderDirectiveEnd(const std::string& src) {
+    size_t pos = 0;
+    while (pos < src.size()) {
+        const size_t lineEnd = src.find('\n', pos);
+        const size_t nextPos = (lineEnd == std::string::npos) ? src.size() : lineEnd + 1;
+        size_t       p       = pos;
+        while (p < nextPos && (src[p] == ' ' || src[p] == '\t' || src[p] == '\r')) ++p;
+        if (p == nextPos || src[p] == '\n') {
+            pos = nextPos;
+            continue;
+        }
+        if (p + 1 < nextPos && src[p] == '/' && src[p + 1] == '/') {
+            pos = nextPos;
+            continue;
+        }
+        if (src[p] == '#') {
+            size_t d = p + 1;
+            while (d < nextPos && (src[d] == ' ' || src[d] == '\t')) ++d;
+            size_t dw = d;
+            while (dw < nextPos && std::isalpha(static_cast<unsigned char>(src[dw]))) ++dw;
+            const std::string dir = src.substr(d, dw - d);
+            if (dir == "version" || dir == "extension" || dir == "line" || dir == "pragma") {
+                pos = nextPos;
+                continue;
+            }
+        }
+        break;
+    }
+    return pos;
+}
+
+// Canonical comma-separated parameter type list for a GLSL parameter list,
+// stripping parameter qualifiers (`in`, `const`, `highp`, etc.) and names.
+inline std::string normalizeGlslParamTypes(const std::string& paramList) {
+    auto isQual = [](const std::string& w) {
+        return w == "in" || w == "out" || w == "inout" || w == "const" || w == "highp" ||
+               w == "mediump" || w == "lowp" || w == "flat" || w == "smooth" ||
+               w == "noperspective" || w == "centroid";
+    };
+    std::string out;
+    size_t      start = 0;
+    while (start <= paramList.size()) {
+        const size_t comma = paramList.find(',', start);
+        const size_t end   = (comma == std::string::npos) ? paramList.size() : comma;
+        std::string  type;
+        size_t       i = start;
+        while (i < end) {
+            while (i < end && ! (std::isalpha(static_cast<unsigned char>(paramList[i])) ||
+                                 paramList[i] == '_'))
+                ++i;
+            const size_t wStart = i;
+            while (i < end &&
+                   (std::isalnum(static_cast<unsigned char>(paramList[i])) || paramList[i] == '_'))
+                ++i;
+            if (wStart < i) {
+                std::string word = paramList.substr(wStart, i - wStart);
+                if (! isQual(word)) {
+                    type = std::move(word);
+                    break;
+                }
+            }
+        }
+        if (! type.empty() && type != "void") {
+            if (! out.empty()) out += ',';
+            out += type;
+        }
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+    }
+    return out;
+}
+
+// Build `_w_<builtin>` forwarding overloads that delegate to the real GLSL
+// builtin for every standard signature not already defined in `userSigs`.
+inline std::string buildShadowBuiltinForwarders(const std::string&           builtin,
+                                                const std::set<std::string>& userSigs) {
+    struct BuiltinOverload {
+        const char* sig;
+        const char* decl;
+    };
+    static const BuiltinOverload kFract[] = {
+        { "float", "float _w_fract(float x) { return fract(x); }\n" },
+        { "vec2", "vec2 _w_fract(vec2 x) { return fract(x); }\n" },
+        { "vec3", "vec3 _w_fract(vec3 x) { return fract(x); }\n" },
+        { "vec4", "vec4 _w_fract(vec4 x) { return fract(x); }\n" },
+    };
+    static const BuiltinOverload kSign[] = {
+        { "float", "float _w_sign(float x) { return sign(x); }\n" },
+        { "vec2", "vec2 _w_sign(vec2 x) { return sign(x); }\n" },
+        { "vec3", "vec3 _w_sign(vec3 x) { return sign(x); }\n" },
+        { "vec4", "vec4 _w_sign(vec4 x) { return sign(x); }\n" },
+        { "int", "int _w_sign(int x) { return sign(x); }\n" },
+        { "ivec2", "ivec2 _w_sign(ivec2 x) { return sign(x); }\n" },
+        { "ivec3", "ivec3 _w_sign(ivec3 x) { return sign(x); }\n" },
+        { "ivec4", "ivec4 _w_sign(ivec4 x) { return sign(x); }\n" },
+    };
+    static const BuiltinOverload kMod[] = {
+        { "float,float", "float _w_mod(float x, float y) { return mod(x, y); }\n" },
+        { "vec2,float", "vec2 _w_mod(vec2 x, float y) { return mod(x, y); }\n" },
+        { "vec3,float", "vec3 _w_mod(vec3 x, float y) { return mod(x, y); }\n" },
+        { "vec4,float", "vec4 _w_mod(vec4 x, float y) { return mod(x, y); }\n" },
+        { "vec2,vec2", "vec2 _w_mod(vec2 x, vec2 y) { return mod(x, y); }\n" },
+        { "vec3,vec3", "vec3 _w_mod(vec3 x, vec3 y) { return mod(x, y); }\n" },
+        { "vec4,vec4", "vec4 _w_mod(vec4 x, vec4 y) { return mod(x, y); }\n" },
+    };
+    static const BuiltinOverload kStep[] = {
+        { "float,float", "float _w_step(float e, float x) { return step(e, x); }\n" },
+        { "float,vec2", "vec2 _w_step(float e, vec2 x) { return step(e, x); }\n" },
+        { "float,vec3", "vec3 _w_step(float e, vec3 x) { return step(e, x); }\n" },
+        { "float,vec4", "vec4 _w_step(float e, vec4 x) { return step(e, x); }\n" },
+        { "vec2,vec2", "vec2 _w_step(vec2 e, vec2 x) { return step(e, x); }\n" },
+        { "vec3,vec3", "vec3 _w_step(vec3 e, vec3 x) { return step(e, x); }\n" },
+        { "vec4,vec4", "vec4 _w_step(vec4 e, vec4 x) { return step(e, x); }\n" },
+    };
+    static const BuiltinOverload kSmoothstep[] = {
+        { "float,float,float",
+          "float _w_smoothstep(float e0, float e1, float x) { return smoothstep(e0, e1, x); }\n" },
+        { "float,float,vec2",
+          "vec2 _w_smoothstep(float e0, float e1, vec2 x) { return smoothstep(e0, e1, x); }\n" },
+        { "float,float,vec3",
+          "vec3 _w_smoothstep(float e0, float e1, vec3 x) { return smoothstep(e0, e1, x); }\n" },
+        { "float,float,vec4",
+          "vec4 _w_smoothstep(float e0, float e1, vec4 x) { return smoothstep(e0, e1, x); }\n" },
+        { "vec2,vec2,vec2",
+          "vec2 _w_smoothstep(vec2 e0, vec2 e1, vec2 x) { return smoothstep(e0, e1, x); }\n" },
+        { "vec3,vec3,vec3",
+          "vec3 _w_smoothstep(vec3 e0, vec3 e1, vec3 x) { return smoothstep(e0, e1, x); }\n" },
+        { "vec4,vec4,vec4",
+          "vec4 _w_smoothstep(vec4 e0, vec4 e1, vec4 x) { return smoothstep(e0, e1, x); }\n" },
+    };
+    static const BuiltinOverload kMix[] = {
+        { "float,float,float",
+          "float _w_mix(float x, float y, float a) { return mix(x, y, a); }\n" },
+        { "vec2,vec2,float", "vec2 _w_mix(vec2 x, vec2 y, float a) { return mix(x, y, a); }\n" },
+        { "vec3,vec3,float", "vec3 _w_mix(vec3 x, vec3 y, float a) { return mix(x, y, a); }\n" },
+        { "vec4,vec4,float", "vec4 _w_mix(vec4 x, vec4 y, float a) { return mix(x, y, a); }\n" },
+        { "vec2,vec2,vec2", "vec2 _w_mix(vec2 x, vec2 y, vec2 a) { return mix(x, y, a); }\n" },
+        { "vec3,vec3,vec3", "vec3 _w_mix(vec3 x, vec3 y, vec3 a) { return mix(x, y, a); }\n" },
+        { "vec4,vec4,vec4", "vec4 _w_mix(vec4 x, vec4 y, vec4 a) { return mix(x, y, a); }\n" },
+        { "float,float,bool", "float _w_mix(float x, float y, bool a) { return mix(x, y, a); }\n" },
+        { "vec2,vec2,bvec2", "vec2 _w_mix(vec2 x, vec2 y, bvec2 a) { return mix(x, y, a); }\n" },
+        { "vec3,vec3,bvec3", "vec3 _w_mix(vec3 x, vec3 y, bvec3 a) { return mix(x, y, a); }\n" },
+        { "vec4,vec4,bvec4", "vec4 _w_mix(vec4 x, vec4 y, bvec4 a) { return mix(x, y, a); }\n" },
+    };
+    static const BuiltinOverload kClamp[] = {
+        { "float,float,float",
+          "float _w_clamp(float x, float lo, float hi) { return clamp(x, lo, hi); }\n" },
+        { "vec2,float,float",
+          "vec2 _w_clamp(vec2 x, float lo, float hi) { return clamp(x, lo, hi); }\n" },
+        { "vec3,float,float",
+          "vec3 _w_clamp(vec3 x, float lo, float hi) { return clamp(x, lo, hi); }\n" },
+        { "vec4,float,float",
+          "vec4 _w_clamp(vec4 x, float lo, float hi) { return clamp(x, lo, hi); }\n" },
+        { "vec2,vec2,vec2",
+          "vec2 _w_clamp(vec2 x, vec2 lo, vec2 hi) { return clamp(x, lo, hi); }\n" },
+        { "vec3,vec3,vec3",
+          "vec3 _w_clamp(vec3 x, vec3 lo, vec3 hi) { return clamp(x, lo, hi); }\n" },
+        { "vec4,vec4,vec4",
+          "vec4 _w_clamp(vec4 x, vec4 lo, vec4 hi) { return clamp(x, lo, hi); }\n" },
+        { "int,int,int", "int _w_clamp(int x, int lo, int hi) { return clamp(x, lo, hi); }\n" },
+        { "ivec2,int,int",
+          "ivec2 _w_clamp(ivec2 x, int lo, int hi) { return clamp(x, lo, hi); }\n" },
+        { "ivec3,int,int",
+          "ivec3 _w_clamp(ivec3 x, int lo, int hi) { return clamp(x, lo, hi); }\n" },
+        { "ivec4,int,int",
+          "ivec4 _w_clamp(ivec4 x, int lo, int hi) { return clamp(x, lo, hi); }\n" },
+        { "ivec2,ivec2,ivec2",
+          "ivec2 _w_clamp(ivec2 x, ivec2 lo, ivec2 hi) { return clamp(x, lo, hi); }\n" },
+        { "ivec3,ivec3,ivec3",
+          "ivec3 _w_clamp(ivec3 x, ivec3 lo, ivec3 hi) { return clamp(x, lo, hi); }\n" },
+        { "ivec4,ivec4,ivec4",
+          "ivec4 _w_clamp(ivec4 x, ivec4 lo, ivec4 hi) { return clamp(x, lo, hi); }\n" },
+    };
+
+    const BuiltinOverload* begin = nullptr;
+    const BuiltinOverload* end   = nullptr;
+    auto                   pick  = [&](const auto& arr) {
+        begin = std::begin(arr);
+        end   = std::end(arr);
+    };
+    if (builtin == "fract")
+        pick(kFract);
+    else if (builtin == "sign")
+        pick(kSign);
+    else if (builtin == "mod")
+        pick(kMod);
+    else if (builtin == "step")
+        pick(kStep);
+    else if (builtin == "smoothstep")
+        pick(kSmoothstep);
+    else if (builtin == "mix")
+        pick(kMix);
+    else if (builtin == "clamp")
+        pick(kClamp);
+    else
+        return {};
+
+    std::string out;
+    for (const BuiltinOverload* it = begin; it != end; ++it) {
+        if (! userSigs.count(it->sig)) out += it->decl;
+    }
+    return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -2889,21 +3098,41 @@ inline std::string FixImplicitConversions(const std::string& src) {
     // Fix: user-defined functions shadowing GLSL builtins.
     // HLSL lets you redefine fract/mod/etc. with your own precision; glslang errors
     // with "overloaded functions must have the same parameter precision qualifiers".
-    // When we detect a user definition of a shadowing name, rename the function and
-    // all call sites to _w_<name>.  Call sites that were targeting the user function
-    // still hit our renamed copy; calls that meant the builtin also get renamed but
-    // the user's body is equivalent enough that this is a no-op in practice.
+    // Rename the function and all call sites to _w_<name>, then emit forwarding
+    // overloads for the builtin's other signatures (plus forward prototypes for the
+    // user's signatures) right after the #version/#extension header so vector calls
+    // and included helpers keep resolving to the real GLSL builtin.
     {
         static const char* const kShadowBuiltins[] = {
             "fract", "mod", "mix", "step", "smoothstep", "clamp", "sign",
         };
+        std::string forwarders;
         for (const char* bn : kShadowBuiltins) {
-            std::regex re_def(std::string(R"(\b(?:vec[234]|float|int|uint|bool)\s+)") + bn +
-                              R"(\s*\([^)]*\)\s*\{)");
-            if (! std::regex_search(result, re_def)) continue;
+            std::regex re_def(std::string(R"(\b((?:[iub]?vec[234]|float|int|uint|bool))\s+)") + bn +
+                              R"(\s*\(([^)]*)\)\s*\{)");
+            std::set<std::string>                            userSigs;
+            std::vector<std::pair<std::string, std::string>> userProtos;
+            for (auto it = std::sregex_iterator(result.begin(), result.end(), re_def);
+                 it != std::sregex_iterator();
+                 ++it) {
+                std::string sig = normalizeGlslParamTypes((*it)[2].str());
+                if (userSigs.insert(sig).second) {
+                    userProtos.emplace_back((*it)[1].str(), (*it)[2].str());
+                }
+            }
+            if (userSigs.empty()) continue;
             std::string renamed = std::string("_w_") + bn;
             std::regex  re_word(std::string(R"(\b)") + bn + R"(\b)");
             result = std::regex_replace(result, re_word, renamed);
+            for (const auto& [retType, rawParams] : userProtos) {
+                forwarders += retType + " " + renamed + "(" + rawParams + ");\n";
+            }
+            forwarders += buildShadowBuiltinForwarders(bn, userSigs);
+        }
+        if (! forwarders.empty()) {
+            const size_t insertAt = findHeaderDirectiveEnd(result);
+            if (insertAt > 0 && result[insertAt - 1] != '\n') forwarders.insert(0, "\n");
+            result.insert(insertAt, forwarders);
         }
     }
 
@@ -2923,7 +3152,7 @@ inline std::string FixImplicitConversions(const std::string& src) {
                 std::string name           = (*it)[1].str();
                 std::string type           = (*it)[2].str();
                 int         dim            = type == "vec2" ? 2 : type == "vec3" ? 3 : 4;
-                func_first_param_dim[name] = dim;
+                func_first_param_dim[name] = std::max(func_first_param_dim[name], dim);
             }
         }
         std::map<std::string, int> varying_dim;
