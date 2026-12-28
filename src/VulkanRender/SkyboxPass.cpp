@@ -1,5 +1,6 @@
 #include "SkyboxPass.hpp"
 #include <cassert>
+#include "BuiltinPassShaders.hpp"
 #include "Vulkan/Shader.hpp"
 #include "Resource.hpp"
 #include "PassCommon.hpp"
@@ -7,69 +8,9 @@
 #include "Utils/Logging.h"
 #include "Utils/SceneProfiler.h"
 
-#include <mutex>
 #include <optional>
 
 using namespace wallpaper::vulkan;
-
-// Fullscreen quad.  Position is clip-space NDC; the vertex shader reconstructs a
-// world-space view direction from it via invViewProj.  Texcoord carries the raw
-// NDC so the reconstruction has the [-1,1] range regardless of the y-flip the
-// viewport applies.
-constexpr std::string_view vert_code = R"(#version 320 es
-layout(location = 0) in vec3 Position;
-layout(location = 1) in vec2 Texcoord;
-layout(location = 0) out vec3 v_WorldDir;
-
-layout(binding = 0) uniform UBO {
-    mat4 invViewProj;
-    float yawRad;
-    float _pad0;
-    float _pad1;
-    float _pad2;
-} ubo;
-
-void main()
-{
-    gl_Position = vec4(Position, 1.0);
-
-    // Reconstruct a world direction from the NDC position on the far plane.
-    // For Increment A invViewProj is identity, so this is a static background;
-    // a later increment feeds the scene camera's inverse view-projection.
-    vec4 farPoint = ubo.invViewProj * vec4(Position.xy, 1.0, 1.0);
-    vec3 dir = farPoint.xyz / farPoint.w;
-
-    // Constant yaw spin about the world up axis (yawRad = 0 in Increment A).
-    float s = sin(ubo.yawRad);
-    float c = cos(ubo.yawRad);
-    mat3 yaw = mat3(c, 0.0, -s,
-                    0.0, 1.0, 0.0,
-                    s, 0.0, c);
-    v_WorldDir = yaw * dir;
-}
-)";
-
-// Equirectangular sampling: mirror of SkyboxMath.hpp equirectUV so the
-// device-free unit tests pin the exact math the GPU runs.
-//   u = atan(dir.x, dir.z) / (2π) + 0.5
-//   v = acos(clamp(dir.y, -1, 1)) / π
-constexpr std::string_view frag_code = R"(#version 320 es
-precision highp float;
-layout(location = 0) in vec3 v_WorldDir;
-layout(location = 0) out vec4 out_FragColor;
-
-layout(binding = 1) uniform sampler2D u_Pano;
-
-const float PI = 3.14159265358979323846;
-
-void main()
-{
-    vec3 dir = normalize(v_WorldDir);
-    float u = atan(dir.x, dir.z) * (1.0 / (2.0 * PI)) + 0.5;
-    float v = acos(clamp(dir.y, -1.0, 1.0)) * (1.0 / PI);
-    out_FragColor = vec4(texture(u_Pano, vec2(u, v)).rgb, 1.0);
-}
-)";
 
 struct VertexInput {
     std::array<float, 3> pos;
@@ -218,21 +159,7 @@ void SkyboxPass::prepare(Scene& scene, const Device& device, RenderingResources&
     }
 
     std::vector<Uni_ShaderSpv> spvs;
-    {
-        ShaderCompOpt opt;
-        opt.client_ver             = glslang::EShTargetVulkan_1_1;
-        opt.relaxed_errors_glsl    = true;
-        opt.relaxed_rules_vulkan   = true;
-        opt.suppress_warnings_glsl = true;
-
-        std::array<ShaderCompUnit, 2> units;
-        units[0] = ShaderCompUnit { .stage = EShLangVertex, .src = std::string(vert_code) };
-        units[1] = ShaderCompUnit { .stage = EShLangFragment, .src = std::string(frag_code) };
-        {
-            std::lock_guard<std::mutex> lock(GlslangSerialiseMutex());
-            CompileAndLinkShaderUnits(units, opt, spvs);
-        }
-    }
+    if (! CompileBuiltinPassShaders("SkyboxPass", kSkyboxVertCode, kSkyboxFragCode, spvs)) return;
 
     VkVertexInputBindingDescription                bind_description;
     std::vector<VkVertexInputAttributeDescription> attr_descriptions;

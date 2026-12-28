@@ -1,71 +1,14 @@
 #include "FinPass.hpp"
 #include <cassert>
+#include "BuiltinPassShaders.hpp"
 #include "Vulkan/Shader.hpp"
 #include "Resource.hpp"
 #include "PassCommon.hpp"
 #include "Utils/SceneProfiler.h"
 
-#include <mutex>
 #include <optional>
 
 using namespace wallpaper::vulkan;
-
-constexpr std::string_view vert_code = R"(#version 320 es
-layout(location = 0) in vec3 Position;
-layout(location = 1) in vec2 Texcoord;
-layout(location = 0) out vec2 v_Texcoord;
-
-void main()
-{
-	v_Texcoord = Texcoord;
-	gl_Position = vec4(Position, 1.0);
-}
-)";
-
-constexpr std::string_view frag_code_sdr = R"(#version 320 es
-precision highp float;
-layout(location = 0) in vec2 v_Texcoord;
-layout(location = 0) out vec4 out_FragColor;
-
-// 0 is global ublock
-layout(binding = 1) uniform sampler2D u_Texture;
-
-// IEC 61966-2-1 sRGB encode (linear → display-encoded).  Matches the curve
-// the swapchain colorspace tag (SRGB_NONLINEAR_KHR / Qt SceneGraph) expects:
-// without this, linear RT data is interpreted by the compositor as already-
-// encoded sRGB and displays ~38% darker in midtones.
-vec3 srgb_encode(vec3 v)
-{
-	v = max(v, vec3(0.0));
-	vec3 lo = v * 12.92;
-	vec3 hi = 1.055 * pow(v, vec3(1.0/2.4)) - 0.055;
-	return mix(lo, hi, step(vec3(0.0031308), v));
-}
-
-void main()
-{
-	vec3 hdr = texture(u_Texture, v_Texcoord).rgb;
-	// Compose pass (combine_hdr) clamps to [0,1] linear when bloom is active;
-	// for non-bloom HDR scenes the data is unbounded linear, so saturate
-	// caps the upper end (hard clip — A2's full mip-chain bloom will absorb
-	// the energy properly).  Then sRGB-encode for display.
-	out_FragColor = vec4(srgb_encode(clamp(hdr, vec3(0.0), vec3(1.0))), 1.0);
-}
-)";
-
-constexpr std::string_view frag_code_hdr = R"(#version 320 es
-precision mediump float;
-layout(location = 0) in vec2 v_Texcoord;
-layout(location = 0) out vec4 out_FragColor;
-
-// 0 is global ublock
-layout(binding = 1) uniform sampler2D u_Texture;
-
-void main()
-{
-	out_FragColor = vec4(texture(u_Texture, v_Texcoord).rgb, 1.0);
-}
-)";
 
 struct VertexInput {
     std::array<float, 3> pos;
@@ -149,23 +92,10 @@ void FinPass::prepare(Scene& scene, const Device& device, RenderingResources& rr
     }
     std::vector<Uni_ShaderSpv> spvs;
     {
-        ShaderCompOpt opt;
-        opt.client_ver             = glslang::EShTargetVulkan_1_1;
-        opt.relaxed_errors_glsl    = true;
-        opt.relaxed_rules_vulkan   = true;
-        opt.suppress_warnings_glsl = true;
-
-        std::array<ShaderCompUnit, 2> units;
-        units[0] = ShaderCompUnit { .stage = EShLangVertex, .src = std::string(vert_code) };
         // Tonemap only when HDR content pipeline is active and output is SDR
-        bool use_tonemap = m_desc.hdr_content && ! m_desc.hdr_passthrough;
-        units[1] =
-            ShaderCompUnit { .stage = EShLangFragment,
-                             .src   = std::string(use_tonemap ? frag_code_sdr : frag_code_hdr) };
-        {
-            std::lock_guard<std::mutex> lock(GlslangSerialiseMutex());
-            CompileAndLinkShaderUnits(units, opt, spvs);
-        }
+        const bool             use_tonemap = m_desc.hdr_content && ! m_desc.hdr_passthrough;
+        const std::string_view frag_src = use_tonemap ? kFinPassFragSdrCode : kFinPassFragHdrCode;
+        if (! CompileBuiltinPassShaders("FinPass", kFinPassVertCode, frag_src, spvs)) return;
     }
 
     VkVertexInputBindingDescription                bind_description;

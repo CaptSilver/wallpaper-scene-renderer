@@ -32,6 +32,7 @@
 #include "Swapchain/ExInteropSync.hpp"
 
 #include "VulkanPass.hpp"
+#include "PassPrepareSummary.hpp"
 #include "PrePass.hpp"
 #include "FinPass.hpp"
 #include "VulkanRender/ReadbackPixels.hpp"
@@ -2005,26 +2006,7 @@ void VulkanRender::Impl::compileRenderGraph(Scene& scene, rg::RenderGraph& rg) {
     m_dyn_buf->setBroadcastMode(false);
 
     // Diagnostic: log pass prepare results
-    {
-        int prepared_count = 0, failed_count = 0;
-        for (size_t i = 0; i < nodes.size(); i++) {
-            auto* vpass = static_cast<VulkanPass*>(rg.getPass(nodes[i]));
-            auto* pnode = rg.getPassNode(nodes[i]);
-            if (! vpass->prepared()) {
-                LOG_ERROR("pass[%zu] '%.*s' FAILED to prepare",
-                          i,
-                          (int)pnode->name().size(),
-                          pnode->name().data());
-                failed_count++;
-            } else {
-                prepared_count++;
-            }
-        }
-        LOG_INFO("compileRenderGraph: %d passes prepared, %d FAILED, %zu total (+prepass+finpass)",
-                 prepared_count,
-                 failed_count,
-                 nodes.size());
-    }
+    LogPassPrepareSummary(rg, nodes, m_prepass.get(), m_finpass.get());
 
     // Pass-output cache gating: skip-on-reexec is safe ONLY when the
     // pass's cached output bytes remain valid at the moment downstream

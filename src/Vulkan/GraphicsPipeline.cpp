@@ -160,16 +160,25 @@ GraphicsPipeline& GraphicsPipeline::setTopology(VkPrimitiveTopology topology) {
 
 bool GraphicsPipeline::create(const Device& device, vvk::RenderPass& pass,
                               PipelineParameters& pipeline) {
+    return create(device.handle(), device.pipeline_cache(), pass, pipeline);
+}
+
+bool GraphicsPipeline::create(const vvk::Device& device, VkPipelineCache pipeline_cache,
+                              vvk::RenderPass& pass, PipelineParameters& pipeline) {
+    // A PipelineParameters describes exactly one pipeline. Start from empty so a
+    // caller that reuses the same instance across create() calls (FinPass does,
+    // by design, across every scene switch) can't accumulate stale layouts.
+    ResetPipelineParameters(pipeline);
+    if (m_stage_spv_map.empty()) {
+        LOG_ERROR("GraphicsPipeline::create: refusing to create pipeline with zero shader stages");
+        return false;
+    }
     VkPipelineDynamicStateCreateInfo dynamic_info {
         .sType             = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO,
         .pNext             = nullptr,
         .dynamicStateCount = (uint32_t)m_dynamic_states.size(),
         .pDynamicStates    = m_dynamic_states.data()
     };
-    // A PipelineParameters describes exactly one pipeline. Start from empty so a
-    // caller that reuses the same instance across create() calls (FinPass does,
-    // by design, across every scene switch) can't accumulate stale layouts.
-    ResetPipelineParameters(pipeline);
     for (auto& info : m_descriptor_set_infos) {
         VkDescriptorSetLayoutCreateInfo create_info {
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .pNext = nullptr
@@ -181,7 +190,7 @@ bool GraphicsPipeline::create(const Device& device, vvk::RenderPass& pass,
         create_info.pBindings    = info.bindings.data();
         create_info.flags        = flags;
         vvk::DescriptorSetLayout layout;
-        VVK_CHECK(device.handle().CreateDescriptorSetLayout(create_info, layout));
+        VVK_CHECK(device.CreateDescriptorSetLayout(create_info, layout));
         pipeline.descriptor_layouts.emplace_back(std::move(layout));
     }
     {
@@ -195,7 +204,7 @@ bool GraphicsPipeline::create(const Device& device, vvk::RenderPass& pass,
             .pSetLayouts    = layouts.data(),
         };
         LOG_DEBUG("GraphicsPipeline::create: setLayoutCount=%zu", layouts.size());
-        VVK_CHECK(device.handle().CreatePipelineLayout(ci, pipeline.layout));
+        VVK_CHECK(device.CreatePipelineLayout(ci, pipeline.layout));
     }
 
     std::vector<VkPipelineShaderStageCreateInfo> shaderStages;
@@ -208,7 +217,7 @@ bool GraphicsPipeline::create(const Device& device, vvk::RenderPass& pass,
             .stage = ::ToVkType(spv->stage),
             .pName = spv->entry_point.c_str()
         };
-        if (auto opt = CreateShaderModule(device.handle(), *spv); opt.has_value()) {
+        if (auto opt = CreateShaderModule(device, *spv); opt.has_value()) {
             shader_modules.emplace_back(std::move(opt.value()));
             info.module = *shader_modules.back();
         } else {
@@ -251,8 +260,7 @@ bool GraphicsPipeline::create(const Device& device, vvk::RenderPass& pass,
         .layout              = *pipeline.layout,
         .renderPass          = *pass,
     };
-    VVK_CHECK_BOOL_RE(
-        device.handle().CreateGraphicsPipeline(create, device.pipeline_cache(), pipeline.handle));
+    VVK_CHECK_BOOL_RE(device.CreateGraphicsPipeline(create, pipeline_cache, pipeline.handle));
     pipeline.pass = std::move(pass);
     return true;
 }

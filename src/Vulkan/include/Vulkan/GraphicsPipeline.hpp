@@ -38,6 +38,7 @@ public:
 
     void toDefault();
     bool create(const Device&, vvk::RenderPass&, PipelineParameters&);
+    bool create(const vvk::Device&, VkPipelineCache, vvk::RenderPass&, PipelineParameters&);
 
     VkPipelineMultisampleStateCreateInfo   multisample {};
     VkPipelineRasterizationStateCreateInfo raster {};
