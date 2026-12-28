@@ -33,7 +33,11 @@ static void addCopyPass(RenderGraph& rgraph, const TexNode::Desc& in, const TexN
         "copy",
         PassNode::Type::Copy,
         [&in, &out, flipY](RenderGraphBuilder& builder, vulkan::CopyPass::Desc& desc) {
-            auto* in_node  = builder.createTexNode(in);
+            auto* in_node = builder.createTexNode(in);
+            // Establish version 0 for an unwritten SpecTex read so a later
+            // write to `in` versions forward and orders after this copy
+            // (mirrors addTextureReads).
+            if (IsSpecTex(in.key)) builder.markVirtualWrite(in_node);
             auto* out_node = builder.createTexNode(out, true);
             desc.flipY     = flipY;
             doCopy(builder, desc, in_node, out_node);
@@ -122,6 +126,7 @@ struct ExtraInfo {
     rg::RenderGraph*           rgraph { nullptr };
     Scene*                     scene { nullptr };
     bool                       use_mipmap_framebuffer { false };
+    usize                      swap_tmp_counter { 0 };
 
     // Every (node id, effect index) pair that carries a script or
     // user-property visibility binding, built once from
@@ -257,6 +262,26 @@ static void ToGraphPass(SceneNode* node, std::string_view output, i32 imgId, Ext
                         const HideablePassInfo*   hideable = nullptr,
                         const ToGraphPassOptions& options  = {});
 
+// Emit the CopyPass(es) for one effect command.
+// Copy copies src -> dst.  Swap exchanges src <-> dst via a three-way copy
+// through a fresh temporary SpecTex RT so both mid-chain and trailing
+// frame-carryover swaps (e.g. fluidsimulation) preserve both sides instead of
+// overwriting dst with stale src.  Self-copy/self-swap is a no-op and would
+// otherwise introduce a self-loop edge in the render graph.
+static void emitEffectCommand(rg::RenderGraph& rgraph, ExtraInfo& extra,
+                              const SceneImageEffect::Command& cmd) {
+    if (cmd.src == cmd.dst) return;
+    if (cmd.cmd == SceneImageEffect::CmdType::Swap) {
+        const std::string tmp =
+            std::string(WE_SPEC_PREFIX) + "swap_tmp_" + std::to_string(extra.swap_tmp_counter++);
+        rg::addCopyPass(rgraph, rg::createTexDesc(cmd.src), rg::createTexDesc(tmp));
+        rg::addCopyPass(rgraph, rg::createTexDesc(cmd.dst), rg::createTexDesc(cmd.src));
+        rg::addCopyPass(rgraph, rg::createTexDesc(tmp), rg::createTexDesc(cmd.dst));
+        return;
+    }
+    rg::addCopyPass(rgraph, rg::createTexDesc(cmd.src), rg::createTexDesc(cmd.dst));
+}
+
 static void LoadEffectChain(SceneNode* node, SceneImageEffectLayer* effs, ExtraInfo& extra) {
     auto& rgraph = *extra.rgraph;
     auto& scene  = *extra.scene;
@@ -292,7 +317,21 @@ static void LoadEffectChain(SceneNode* node, SceneImageEffectLayer* effs, ExtraI
         auto& eff     = effs->GetEffect(i);
         auto  cmdItor = eff->commands.begin();
         auto  cmdEnd  = eff->commands.end();
-        int   nodePos = 0;
+        while (cmdItor != cmdEnd && cmdItor->afterpos < 0) {
+            LOG_ERROR("id=%d effect %zu command has out-of-range afterpos=%d (nodes=%zu), dropping",
+                      node->ID(),
+                      i,
+                      cmdItor->afterpos,
+                      eff->nodes.size());
+            ++cmdItor;
+        }
+        auto flushCommandsAt = [&](int pos) {
+            while (cmdItor != cmdEnd && cmdItor->afterpos == pos) {
+                emitEffectCommand(rgraph, extra, *cmdItor);
+                ++cmdItor;
+            }
+        };
+        int nodePos = 0;
         if (bound[i] && eff->chain_writer == nullptr) {
             LOG_INFO("id=%d effect %zu writes only private buffers; it cannot copy its input "
                      "when hidden",
@@ -300,11 +339,7 @@ static void LoadEffectChain(SceneNode* node, SceneImageEffectLayer* effs, ExtraI
                      i);
         }
         for (auto& n : eff->nodes) {
-            if (cmdItor != cmdEnd && nodePos == cmdItor->afterpos) {
-                rg::addCopyPass(
-                    rgraph, rg::createTexDesc(cmdItor->src), rg::createTexDesc(cmdItor->dst));
-                cmdItor++;
-            }
+            flushCommandsAt(nodePos);
             auto& name = n.output;
             if (n.sceneNode->HasMaterial()) {
                 auto&       texs = n.sceneNode->Mesh()->Material()->textures;
@@ -350,6 +385,14 @@ static void LoadEffectChain(SceneNode* node, SceneImageEffectLayer* effs, ExtraI
             options.link_from_slot0 = effs->IsIsolatedLink() && n.sceneNode.get() == terminal_node;
             ToGraphPass(n.sceneNode.get(), name, node->ID(), extra, infoPtr, options);
             nodePos++;
+        }
+        flushCommandsAt(nodePos);
+        for (; cmdItor != cmdEnd; ++cmdItor) {
+            LOG_ERROR("id=%d effect %zu command has out-of-range afterpos=%d (nodes=%zu), dropping",
+                      node->ID(),
+                      i,
+                      cmdItor->afterpos,
+                      eff->nodes.size());
         }
     }
 }
