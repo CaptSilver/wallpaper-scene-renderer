@@ -3290,6 +3290,51 @@ TEST_SUITE("WPSceneParser::Parse (end-to-end)") {
         CHECK(blend[3] == doctest::Approx(1.0f));
     }
 
+    TEST_CASE("E2E: shader colorBlendMode keeps base Translucent and resolves its terminal "
+              "passthrough to Normal") {
+        // Shader BLENDMODE passthroughs (e.g. BlendTint=30) blend against
+        // _rt_default in fragment code and write gl_FragColor.a = screen.a.
+        // The terminal pass must overwrite directly (Normal) so HDR screen.a > 1.0
+        // does not trigger negative (1 - src.a) subtraction, while the base draw
+        // into the cleared ping-pong keeps Translucent.
+        ensureGlslangInit();
+        auto                vfs     = makeIsolatedLinkVfs();
+        const std::string   objects = R"JSON(
+      { "id": 401, "name": "tinted",
+        "image": "models/_plain.json",
+        "origin": "0 0 0", "scale": "1 1 1", "angles": "0 0 0",
+        "colorBlendMode": 30,
+        "visible": true,
+        "effects": [
+          { "id": 11, "name": "tint", "visible": true, "file": "effects/tint.json" }
+        ] }
+    )JSON";
+        audio::SoundManager sm;
+        WPUserProperties    props {};
+        WPSceneParser       parser;
+        auto                scene =
+            parser.Parse("scene_color_blend_terminal", isolatedLinkScene(objects), *vfs, sm, props);
+        REQUIRE(scene != nullptr);
+
+        SceneNode* baseNode = nullptr;
+        for (const auto& ch : scene->sceneGraph->GetChildren()) {
+            if (ch && ch->ID() == 401) {
+                baseNode = ch.get();
+                break;
+            }
+        }
+        REQUIRE(baseNode != nullptr);
+        REQUIRE(baseNode->HasMaterial());
+        CHECK(baseNode->Mesh()->Material()->blenmode == BlendMode::Translucent);
+
+        REQUIRE(scene->nodeEffectLayerMap.count(401) == 1);
+        auto* layer = scene->nodeEffectLayerMap.at(401);
+        layer->ResolveEffect(scene->default_effect_mesh, "effect");
+        REQUIRE(layer->ResolvedLastOutput() != nullptr);
+        REQUIRE(layer->ResolvedLastOutput()->HasMaterial());
+        CHECK(layer->ResolvedLastOutput()->Mesh()->Material()->blenmode == BlendMode::Normal);
+    }
+
     // The isolation passthrough is stock material; if it cannot load, the
     // source falls back to the plain on-screen route instead of vanishing.
     TEST_CASE("E2E: a link source still parses when effectpassthrough.json is missing") {

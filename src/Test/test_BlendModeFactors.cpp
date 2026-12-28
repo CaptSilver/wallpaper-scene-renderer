@@ -276,3 +276,27 @@ TEST_SUITE("Blend math — two-step draw of a bare isolated source") {
         for (int c = 0; c < 4; c++) CHECK(got[c] == doctest::Approx(want[c]));
     }
 }
+
+TEST_SUITE("Blend math — HDR shader BLENDMODE terminal") {
+    TEST_CASE("Normal overwrites cleanly when HDR screen.a exceeds 1.0, unlike Translucent") {
+        // On RGBA16F targets, additive particles push _rt_default alpha past 1.0.
+        // genericimage3's BLENDMODE path writes gl_FragColor.a = screen.a after
+        // software blending; hardware Translucent then multiplies dst by (1 - src.a) < 0
+        // and subtracts red glyphs into black, whereas Normal writes the blended RGB verbatim.
+        const std::array<float, 4> dst { 2.7f, 0.7f, 0.7f, 2.0f };
+        const std::array<float, 4> blended { 1.35f, 0.0f, 0.35f, 2.0f };
+
+        auto translucent = makeState();
+        SetBlend(BlendMode::Translucent, translucent);
+        const auto bad = applyBlend(translucent, blended, dst);
+        CHECK(bad[0] == doctest::Approx(0.0f)); // 1.35*2 + 2.7*(-1) cancels out
+
+        auto normal = makeState();
+        SetBlend(BlendMode::Normal, normal);
+        const auto good = applyBlend(normal, blended, dst);
+        CHECK(good[0] == doctest::Approx(blended[0]));
+        CHECK(good[1] == doctest::Approx(blended[1]));
+        CHECK(good[2] == doctest::Approx(blended[2]));
+        CHECK(good[3] == doctest::Approx(blended[3]));
+    }
+}

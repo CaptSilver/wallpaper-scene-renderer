@@ -1668,15 +1668,22 @@ std::optional<BlendMode> applyColorBlendOverride(ParseContext&           context
             wpscene::WPMaterial colorMat = std::move(*loaded);
             colorMat.combos["BONECOUNT"] = 1;
             colorMat.combos["BLENDMODE"] = wpimgobj.colorBlendMode;
-            colorMat.blending            = "disabled";
+            // genericimage3's BLENDMODE path blends against _rt_default in the
+            // fragment shader and outputs gl_FragColor.a = screen.a.  The
+            // terminal pass must overwrite directly (Normal) so HDR targets
+            // where screen.a > 1.0 don't trigger negative (1 - src.a) hardware
+            // blending.
+            colorMat.blending = "normal";
             colorEffect.materials.push_back(colorMat);
             wpimgobj.effects.push_back(colorEffect);
+            colorBlendOverride = BlendMode::Normal;
             break;
         }
         }
         LOG_INFO("  colorBlendMode=%d hw_override=%d",
                  wpimgobj.colorBlendMode,
-                 colorBlendOverride != BlendMode::Disable);
+                 colorBlendOverride == BlendMode::Opaque ||
+                     colorBlendOverride == BlendMode::Additive);
     }
     return colorBlendOverride;
 }

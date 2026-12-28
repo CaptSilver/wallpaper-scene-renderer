@@ -31,4 +31,14 @@ TEST_SUITE("ColorBlendOverride") {
         CHECK(b.base == BlendMode::Additive);
         CHECK(b.final == BlendMode::Additive);
     }
+
+    TEST_CASE("a shader colorBlendMode override keeps base blend and forces Normal on final step") {
+        // Shader BLENDMODE passthroughs already mix against _rt_default in
+        // fragment code and output screen.a. The terminal must overwrite
+        // directly (Normal), while the base draw keeps Translucent into the
+        // cleared ping-pong buffer so transparent texels stay zeroed.
+        auto b = SplitColorBlendOverride(BlendMode::Translucent, BlendMode::Normal, true);
+        CHECK(b.base == BlendMode::Translucent);
+        CHECK(b.final == BlendMode::Normal);
+    }
 }
