@@ -1,21 +1,78 @@
 #include <doctest.h>
 
 #include "ShaderSourceScan.hpp"
+#include "WPShaderParser.hpp"
+#include "Fs/Fs.h"
+#include "Fs/MemBinaryStream.h"
+#include "Fs/VFS.h"
 
+#include <memory>
 #include <random>
 #include <regex>
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
 using namespace wallpaper;
 
 // The reference implementations below are the regex walks WPShaderParser used
-// before ShaderSourceScan.hpp, verbatim.  Every scan must agree with them on
-// every input, since their results decide where includes are pasted and which
-// stage inputs/outputs and texture slots a shader is linked with.
+// before ShaderSourceScan.hpp, with FindLastDeclarationLine extended to allow
+// leading spaces/tabs and a tab after the keyword.  Every scan must agree with
+// them on every input, since their results decide where includes are pasted
+// and which stage inputs/outputs and texture slots a shader is linked with.
 namespace
 {
+class MemFs : public fs::Fs {
+public:
+    void add(std::string path, std::string data) {
+        std::vector<uint8_t> bytes(data.begin(), data.end());
+        m_files[std::move(path)] = std::move(bytes);
+    }
+    bool Contains(std::string_view path) const override {
+        return m_files.count(std::string(path)) > 0;
+    }
+    std::shared_ptr<fs::IBinaryStream> Open(std::string_view path) override {
+        auto it = m_files.find(std::string(path));
+        if (it == m_files.end()) return nullptr;
+        auto copy = it->second;
+        return std::make_shared<fs::MemBinaryStream>(std::move(copy));
+    }
+    std::shared_ptr<fs::IBinaryStreamW> OpenW(std::string_view) override { return nullptr; }
+
+private:
+    std::unordered_map<std::string, std::vector<uint8_t>> m_files;
+};
+
+struct PreCompileResult {
+    bool        ok { false };
+    std::string preprocessed;
+};
+
+PreCompileResult
+compileFragmentWithHeaders(const std::vector<std::pair<std::string, std::string>>& headers,
+                           const std::string&                                      frag) {
+    static const bool initOnce = [] {
+        WPShaderParser::InitGlslang();
+        return true;
+    }();
+    (void)initOnce;
+
+    auto memfs = std::make_unique<MemFs>();
+    for (const auto& [path, body] : headers) memfs->add(path, body);
+    fs::VFS vfs;
+    REQUIRE(vfs.Mount("/assets", std::move(memfs)));
+
+    WPShaderInfo                 info;
+    std::vector<WPShaderTexInfo> texs;
+    std::string                  pre = WPShaderParser::PreShaderSrc(vfs, frag, &info, texs);
+    std::vector<WPShaderUnit>    units { { ShaderType::FRAGMENT, pre, {} } };
+    std::vector<ShaderCode>      codes;
+    bool ok = WPShaderParser::CompileToSpv("decl-hoist", units, codes, vfs, &info, texs);
+    return { ok, std::move(pre) };
+}
+
 std::size_t RefIfOrEndif(const std::string& p, std::size_t pos) {
     const std::regex re(R"((#if|#endif))");
     auto             startpos = p.begin() + (std::ptrdiff_t)pos;
@@ -27,7 +84,7 @@ std::size_t RefIfOrEndif(const std::string& p, std::size_t pos) {
 }
 
 std::size_t RefLastDeclarationLine(const std::string& p) {
-    const std::regex re(R"(\n(attribute|varying|uniform) )");
+    const std::regex re(R"(\n[ \t]*(attribute|varying|uniform)[ \t])");
     auto             startpos = p.begin();
     std::smatch      match;
     while (startpos < p.end() && std::regex_search(startpos, p.end(), match, re)) {
@@ -110,10 +167,38 @@ const std::vector<std::string> kHandWritten = {
     "x\nuniform ",
     "\nuniform x\nvarying y\nattribute z\n",
     "\nuniformx\n varying y\n",
+    "\n  uniform vec4 u_Color;\n",
+    "\n\tvarying\tvec2 v_TexCoord;\n",
+    "\n \tattribute\tvec3 a_Position;\n",
+    "\nuniform float a;\n  uniform\tfloat b;\n",
+    "\n  uniformx a;\n\t// uniform float b;\n",
 };
 } // namespace
 
 TEST_SUITE("ShaderSourceScan") {
+    TEST_CASE("IsDeclarationLine accepts leading whitespace and space or tab after keyword") {
+        CHECK(IsDeclarationLine("uniform float a;"));
+        CHECK(IsDeclarationLine("varying vec2 v;"));
+        CHECK(IsDeclarationLine("attribute vec3 p;"));
+        CHECK(IsDeclarationLine("  uniform float a;"));
+        CHECK(IsDeclarationLine("\tvarying vec2 v;"));
+        CHECK(IsDeclarationLine(" \t attribute vec3 p;"));
+        CHECK(IsDeclarationLine("uniform\tfloat a;"));
+        CHECK(IsDeclarationLine("varying\tvec2 v;"));
+        CHECK(IsDeclarationLine("attribute\tvec3 p;"));
+        CHECK(IsDeclarationLine("  \tuniform\tsampler2D g_Texture0;"));
+
+        CHECK_FALSE(IsDeclarationLine(""));
+        CHECK_FALSE(IsDeclarationLine("   \t  "));
+        CHECK_FALSE(IsDeclarationLine("uniform"));
+        CHECK_FALSE(IsDeclarationLine("uniformx float a;"));
+        CHECK_FALSE(IsDeclarationLine("  varying_x vec2 v;"));
+        CHECK_FALSE(IsDeclarationLine("// uniform float a;"));
+        CHECK_FALSE(IsDeclarationLine("/* uniform float a; */"));
+        CHECK_FALSE(IsDeclarationLine("in vec2 v;"));
+        CHECK_FALSE(IsDeclarationLine("uniform\r"));
+    }
+
     TEST_CASE("hand-written edge cases match the regex walks") {
         for (const auto& src : kHandWritten) CheckAllScans(src);
     }
@@ -134,6 +219,79 @@ TEST_SUITE("ShaderSourceScan") {
             std::string src;
             for (int n = len(rng); n > 0; n--) src += tokens[pick(rng)];
             CheckAllScans(src);
+        }
+    }
+
+    TEST_CASE("hoisted include lands after indented and tab-separated declarations") {
+        const std::string header =
+            "vec4 SampleTex(vec2 uv) { return texSample2D(g_Texture0, uv); }\n";
+
+        SUBCASE("indented uniform declaration") {
+            const std::string frag = "#include \"inc.h\"\n"
+                                     "varying vec2 v_TexCoord;\n"
+                                     "    uniform sampler2D g_Texture0;\n"
+                                     "void main() { gl_FragColor = SampleTex(v_TexCoord); }\n";
+            auto       res     = compileFragmentWithHeaders({ { "/shaders/inc.h", header } }, frag);
+            const auto declPos = res.preprocessed.find("uniform sampler2D g_Texture0;");
+            const auto fnPos   = res.preprocessed.find("SampleTex(vec2 uv)");
+            REQUIRE(declPos != std::string::npos);
+            REQUIRE(fnPos != std::string::npos);
+            CHECK(declPos < fnPos);
+            CHECK(res.ok);
+        }
+
+        SUBCASE("tab-separated uniform declaration") {
+            const std::string frag = "#include \"inc.h\"\n"
+                                     "varying vec2 v_TexCoord;\n"
+                                     "uniform\tsampler2D g_Texture0;\n"
+                                     "void main() { gl_FragColor = SampleTex(v_TexCoord); }\n";
+            auto       res     = compileFragmentWithHeaders({ { "/shaders/inc.h", header } }, frag);
+            const auto declPos = res.preprocessed.find("uniform\tsampler2D g_Texture0;");
+            const auto fnPos   = res.preprocessed.find("SampleTex(vec2 uv)");
+            REQUIRE(declPos != std::string::npos);
+            REQUIRE(fnPos != std::string::npos);
+            CHECK(declPos < fnPos);
+            CHECK(res.ok);
+        }
+    }
+
+    TEST_CASE("top-level indented or tab-separated declaration after #if blocks earlier hoisting") {
+        const std::string header =
+            "vec4 SampleTex(vec2 uv) { return texSample2D(g_Texture0, uv); }\n";
+        const std::string cond = "float CondHelper() { return 1.0; }\n";
+
+        SUBCASE("indented uniform between #if include and main") {
+            const std::string frag = "#include \"inc.h\"\n"
+                                     "#if FLAG\n"
+                                     "#include \"cond.h\"\n"
+                                     "#endif\n"
+                                     "    uniform sampler2D g_Texture0;\n"
+                                     "void main() { gl_FragColor = SampleTex(vec2(0.5)); }\n";
+            auto              res  = compileFragmentWithHeaders(
+                { { "/shaders/inc.h", header }, { "/shaders/cond.h", cond } }, frag);
+            const auto declPos = res.preprocessed.find("uniform sampler2D g_Texture0;");
+            const auto fnPos   = res.preprocessed.find("SampleTex(vec2 uv)");
+            REQUIRE(declPos != std::string::npos);
+            REQUIRE(fnPos != std::string::npos);
+            CHECK(declPos < fnPos);
+            CHECK(res.ok);
+        }
+
+        SUBCASE("tab-separated uniform between #if include and main") {
+            const std::string frag = "#include \"inc.h\"\n"
+                                     "#if FLAG\n"
+                                     "#include \"cond.h\"\n"
+                                     "#endif\n"
+                                     "\tuniform\tsampler2D g_Texture0;\n"
+                                     "void main() { gl_FragColor = SampleTex(vec2(0.5)); }\n";
+            auto              res  = compileFragmentWithHeaders(
+                { { "/shaders/inc.h", header }, { "/shaders/cond.h", cond } }, frag);
+            const auto declPos = res.preprocessed.find("uniform\tsampler2D g_Texture0;");
+            const auto fnPos   = res.preprocessed.find("SampleTex(vec2 uv)");
+            REQUIRE(declPos != std::string::npos);
+            REQUIRE(fnPos != std::string::npos);
+            CHECK(declPos < fnPos);
+            CHECK(res.ok);
         }
     }
 }

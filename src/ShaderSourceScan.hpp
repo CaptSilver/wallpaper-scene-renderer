@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <regex>
 #include <string>
+#include <string_view>
 
 namespace wallpaper
 {
@@ -20,16 +21,34 @@ inline std::size_t FindIfOrEndif(const std::string& src, std::size_t pos) {
     return std::min(src.find("#if", pos), src.find("#endif", pos));
 }
 
-// Start of the last line that begins with `attribute `, `varying ` or
-// `uniform ` after a newline (one past that `\n`); 0 when there is none,
-// npos when that position is the end of the string.  Same contract as the
-// old searchLast(src, "\n(attribute|varying|uniform) ").
+// True when `line` starts (after optional leading spaces or tabs) with
+// `attribute`, `varying`, or `uniform` followed by a space or tab.  Shared by
+// FindLastDeclarationLine and PreShaderSrc's top-level declaration scan so
+// include hoisting and its #if barrier agree on indented/tabbed lines.
+inline bool IsDeclarationLine(std::string_view line) {
+    const std::size_t first = line.find_first_not_of(" \t");
+    if (first == std::string_view::npos) return false;
+    const std::string_view rest          = line.substr(first);
+    auto                   startsKeyword = [rest](std::string_view kw) {
+        return rest.size() > kw.size() && rest.compare(0, kw.size(), kw) == 0 &&
+               (rest[kw.size()] == ' ' || rest[kw.size()] == '\t');
+    };
+    return startsKeyword("attribute") || startsKeyword("varying") || startsKeyword("uniform");
+}
+
+// Start of the last line after a newline (one past that `\n`) for which
+// IsDeclarationLine holds; 0 when there is none, npos when that position is
+// the end of the string.
 inline std::size_t FindLastDeclarationLine(const std::string& src) {
-    std::size_t last = std::string::npos;
-    for (std::size_t i = src.find('\n'); i != std::string::npos; i = src.find('\n', i + 1)) {
-        if (src.compare(i + 1, 10, "attribute ") == 0 || src.compare(i + 1, 8, "varying ") == 0 ||
-            src.compare(i + 1, 8, "uniform ") == 0)
-            last = i;
+    std::size_t            last = std::string::npos;
+    const std::string_view view(src);
+    for (std::size_t i = src.find('\n'); i != std::string::npos;) {
+        const std::size_t lineStart = i + 1;
+        const std::size_t nextNl    = src.find('\n', lineStart);
+        const std::size_t lineLen =
+            (nextNl == std::string::npos) ? src.size() - lineStart : nextNl - lineStart;
+        if (IsDeclarationLine(view.substr(lineStart, lineLen))) last = i;
+        i = nextNl;
     }
     const std::size_t start = last == std::string::npos ? 0 : last + 1;
     return start >= src.size() ? std::string::npos : start;

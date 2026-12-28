@@ -961,10 +961,7 @@ std::string WPShaderParser::PreShaderSrc(fs::VFS& vfs, const std::string& src,
                     code += src[i];
                 }
             }
-            if (ifStarts.empty() &&
-                (code.compare(0, 8, "uniform ") == 0 || code.compare(0, 8, "varying ") == 0 ||
-                 code.compare(0, 10, "attribute ") == 0))
-                topLevelDecls.push_back(depthScanned);
+            if (ifStarts.empty() && IsDeclarationLine(code)) topLevelDecls.push_back(depthScanned);
             auto hash = code.find_first_not_of(" \t");
             if (hash != std::string::npos && code[hash] == '#') {
                 auto w0 = code.find_first_not_of(" \t", hash + 1);
