@@ -814,6 +814,143 @@ inline std::string buildShadowBuiltinForwarders(const std::string&           bui
     return out;
 }
 
+// Map each function name in `src` (plus standard GLSL `out`-param builtins) to
+// the 0-based parameter indices qualified with `out` or `inout`.
+inline std::map<std::string, std::set<int>> collectOutParamIndices(const std::string& src) {
+    std::map<std::string, std::set<int>> out;
+    out["modf"].insert(1);
+    out["frexp"].insert(1);
+    thread_local const std::regex re_fn(R"(\b(\w+)\s+(\w+)\s*\(([^)]*)\)\s*[;{])");
+    thread_local const std::regex re_out_qual(R"(\b(?:out|inout)\b)");
+    for (auto it = std::sregex_iterator(src.begin(), src.end(), re_fn);
+         it != std::sregex_iterator();
+         ++it) {
+        const std::string ret = (*it)[1].str();
+        if (ret == "return" || ret == "else") continue;
+        const std::string params = (*it)[3].str();
+        if (params.find("out") == std::string::npos) continue;
+        const std::string fname = (*it)[2].str();
+        int               idx   = 0;
+        size_t            start = 0;
+        while (start <= params.size()) {
+            const size_t      comma = params.find(',', start);
+            const size_t      end   = (comma == std::string::npos) ? params.size() : comma;
+            const std::string slice = params.substr(start, end - start);
+            if (std::regex_search(slice, re_out_qual)) out[fname].insert(idx);
+            if (comma == std::string::npos) break;
+            start = comma + 1;
+            ++idx;
+        }
+    }
+    return out;
+}
+
+// True when the swizzle expression at [matchPos, matchEnd) stands alone as an
+// argument bound to an `out` or `inout` parameter of an enclosing call.
+inline bool isOutParamArgument(const std::string& src, size_t matchPos, size_t matchEnd,
+                               const std::map<std::string, std::set<int>>& outParams) {
+    if (outParams.empty()) return false;
+    auto isSpace = [](char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+    };
+    size_t l = matchPos;
+    size_t r = matchEnd;
+    // Allow chained swizzles (e.g. `foo(t.rgba.xy)`) to remain part of the l-value.
+    for (;;) {
+        while (r < src.size() && isSpace(src[r])) ++r;
+        if (r < src.size() && src[r] == '.') {
+            ++r;
+            while (r < src.size() &&
+                   (std::isalnum(static_cast<unsigned char>(src[r])) || src[r] == '_'))
+                ++r;
+            continue;
+        }
+        break;
+    }
+    for (;;) {
+        while (l > 0 && isSpace(src[l - 1])) --l;
+        while (r < src.size() && isSpace(src[r])) ++r;
+        if (l == 0 || r >= src.size()) return false;
+        const char lc = src[l - 1];
+        const char rc = src[r];
+        if (lc == '(' && rc == ')') {
+            // Unwrap grouping parens like `foo((t.xy))`, but stop at the call's `(`.
+            size_t ne = l - 1;
+            while (ne > 0 && isSpace(src[ne - 1])) --ne;
+            size_t ns = ne;
+            while (ns > 0 &&
+                   (std::isalnum(static_cast<unsigned char>(src[ns - 1])) || src[ns - 1] == '_'))
+                --ns;
+            if (ns == ne) {
+                --l;
+                ++r;
+                continue;
+            }
+        }
+        if ((lc != '(' && lc != ',') || (rc != ',' && rc != ')')) return false;
+        const CallInfo call = findEnclosingCallInfo(src, l);
+        auto           it   = outParams.find(call.funcName);
+        return it != outParams.end() && it->second.count(call.argIndex) > 0;
+    }
+}
+
+// Rewrite r-value scalar broadcast swizzles (`name.xy`/`.xyz`/`.xyzw`/`.rg`/`.rgb`/`.rgba`)
+// to `vecN(name)` while leaving l-value writes (plain/compound assignment, `++`/`--`,
+// `out`/`inout` call arguments) and struct member accesses (`s.name.rgb`) untouched.
+inline void rewriteScalarSwizzleBroadcasts(std::string&                 src,
+                                           const std::set<std::string>& float_locals) {
+    if (float_locals.empty()) return;
+    const auto outParams = collectOutParamIndices(src);
+    auto       isSpace   = [](char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+    };
+    thread_local const std::regex re_swiz(R"(\b(\w+)\.(xy|rg|xyz|rgb|xyzw|rgba)\b)");
+    regexTransformAll(src, re_swiz, [&](const std::smatch& m) -> std::string {
+        const std::string name = m[1].str();
+        if (! float_locals.count(name)) return m[0].str();
+        const size_t matchPos = (size_t)m.position();
+        const size_t matchEnd = matchPos + (size_t)m.length();
+
+        // Skip struct member access (`s.name.rgb`) and prefix `++`/`--` (`++name.xy`).
+        size_t before = matchPos;
+        while (before > 0 && isSpace(src[before - 1])) --before;
+        if (before > 0 && src[before - 1] == '.') return m[0].str();
+        if (before >= 2 && ((src[before - 2] == '+' && src[before - 1] == '+') ||
+                            (src[before - 2] == '-' && src[before - 1] == '-'))) {
+            return m[0].str();
+        }
+
+        // Skip plain/compound assignment targets (`=`, `+=`, `-=`, `*=`, `/=`, not `==`)
+        // and postfix `++`/`--` (including after chained swizzles like `t.rgba.rgb =`).
+        size_t after = matchEnd;
+        for (;;) {
+            while (after < src.size() && isSpace(src[after])) ++after;
+            if (after < src.size() && src[after] == '.') {
+                ++after;
+                while (after < src.size() &&
+                       (std::isalnum(static_cast<unsigned char>(src[after])) || src[after] == '_'))
+                    ++after;
+                continue;
+            }
+            break;
+        }
+        if (after < src.size()) {
+            const char c0            = src[after];
+            const char c1            = (after + 1 < src.size()) ? src[after + 1] : '\0';
+            const bool isPlainAssign = (c0 == '=' && c1 != '=');
+            const bool isCompoundAssign =
+                ((c0 == '+' || c0 == '-' || c0 == '*' || c0 == '/') && c1 == '=');
+            const bool isPostfixIncDec = ((c0 == '+' && c1 == '+') || (c0 == '-' && c1 == '-'));
+            if (isPlainAssign || isCompoundAssign || isPostfixIncDec) return m[0].str();
+        }
+
+        // Skip swizzles passed directly to `out` or `inout` parameters.
+        if (isOutParamArgument(src, matchPos, matchEnd, outParams)) return m[0].str();
+
+        return "vec" + std::to_string(m[2].length()) + "(" + name + ")";
+    });
+}
+
 // ---------------------------------------------------------------------------
 // FixImplicitConversions
 // ---------------------------------------------------------------------------
@@ -2020,18 +2157,7 @@ inline std::string FixImplicitConversions(const std::string& src) {
         for (auto it = std::sregex_iterator(result.begin(), result.end(), re_qual);
              it != std::sregex_iterator(); ++it)
             float_locals.insert((*it)[1].str());
-        // Per-name swizzle expansion
-        for (const auto& name : float_locals) {
-            // `name.xy` / `.rg` → vec2(name)
-            std::regex r2(R"(\b)" + name + R"(\.(?:xy|rg)\b)");
-            result = std::regex_replace(result, r2, "vec2(" + name + ")");
-            // `name.xyz` / `.rgb` → vec3(name)
-            std::regex r3(R"(\b)" + name + R"(\.(?:xyz|rgb)\b)");
-            result = std::regex_replace(result, r3, "vec3(" + name + ")");
-            // `name.xyzw` / `.rgba` → vec4(name)
-            std::regex r4(R"(\b)" + name + R"(\.(?:xyzw|rgba)\b)");
-            result = std::regex_replace(result, r4, "vec4(" + name + ")");
-        }
+        rewriteScalarSwizzleBroadcasts(result, float_locals);
     }
 
     // Fix: HLSL implicit vector→scalar truncation in `float VAR = vecN_expr;`.

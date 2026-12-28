@@ -2567,6 +2567,113 @@ TEST_SUITE("FixImplicitConversions.libraryAudit") {
         CHECK(result.find("= timer.xy") == std::string::npos);
     }
 
+    TEST_CASE("scalar swizzle broadcast leaves l-value swizzle assignments on same-named vec "
+              "intact") {
+        std::string in     = "float f() { float t = 1.0; return t; }\n"
+                             "void main() {\n"
+                             "  vec4 t = vec4(0.0);\n"
+                             "  t.rgb = t.rgb * 2.0;\n"
+                             "  t.xy *= 0.5;\n"
+                             "  t.rgba += vec4(0.1);\n"
+                             "  t.rg -= vec2(0.05);\n"
+                             "  t.xy /= 2.0;\n"
+                             "  bool eq = (t.xy == vec2(0.0));\n"
+                             "}\n";
+        auto        result = FixImplicitConversions(in);
+        CHECK(result.find("t.rgb =") != std::string::npos);
+        CHECK(result.find("vec3(t) =") == std::string::npos);
+        CHECK(result.find("t.xy *=") != std::string::npos);
+        CHECK(result.find("vec2(t) *=") == std::string::npos);
+        CHECK(result.find("t.rgba +=") != std::string::npos);
+        CHECK(result.find("vec4(t) +=") == std::string::npos);
+        CHECK(result.find("t.rg -=") != std::string::npos);
+        CHECK(result.find("t.xy /=") != std::string::npos);
+        // Read-side swizzles (RHS and == comparison) still broadcast.
+        CHECK(result.find("= vec3(t) * 2.0;") != std::string::npos);
+        CHECK(result.find("vec2(t) == vec2(0.0)") != std::string::npos);
+    }
+
+    TEST_CASE("scalar swizzle broadcast skips struct member access and inc/dec l-values") {
+        std::string in     = "struct S { vec4 t; };\n"
+                             "float f() { float t = 1.0; return t; }\n"
+                             "void main() {\n"
+                             "  S s;\n"
+                             "  s.t.rgb = vec3(1.0);\n"
+                             "  vec3 c = s.t.rgb;\n"
+                             "  vec4 t = vec4(0.0);\n"
+                             "  t.xy++;\n"
+                             "  ++t.xy;\n"
+                             "}\n";
+        auto        result = FixImplicitConversions(in);
+        CHECK(result.find("s.t.rgb = vec3(1.0);") != std::string::npos);
+        CHECK(result.find("vec3 c = s.t.rgb;") != std::string::npos);
+        CHECK(result.find("s.vec3(t)") == std::string::npos);
+        CHECK(result.find("t.xy++;") != std::string::npos);
+        CHECK(result.find("++t.xy;") != std::string::npos);
+    }
+
+    TEST_CASE("scalar swizzle broadcast skips out and inout argument swizzles") {
+        std::string in     = "void bump(inout vec2 p) { p += vec2(1.0); }\n"
+                             "void writeColor(float k, out vec3 c) { c = vec3(k); }\n"
+                             "vec3 readOnly(vec3 c) { return c; }\n"
+                             "float f() { float t = 1.0; return t; }\n"
+                             "void main() {\n"
+                             "  vec4 t = vec4(0.0);\n"
+                             "  bump(t.xy);\n"
+                             "  writeColor(1.0, t.rgb);\n"
+                             "  vec2 fracPart = modf(vec2(1.5), t.xy);\n"
+                             "  vec3 r = readOnly(t.rgb);\n"
+                             "}\n";
+        auto        result = FixImplicitConversions(in);
+        CHECK(result.find("bump(t.xy);") != std::string::npos);
+        CHECK(result.find("bump(vec2(t))") == std::string::npos);
+        CHECK(result.find("writeColor(1.0, t.rgb);") != std::string::npos);
+        CHECK(result.find("writeColor(1.0, vec3(t))") == std::string::npos);
+        CHECK(result.find("modf(vec2(1.5), t.xy);") != std::string::npos);
+        CHECK(result.find("readOnly(vec3(t));") != std::string::npos);
+    }
+
+    TEST_CASE("same-named float and vec with swizzle writes, member access, and out params "
+              "compile through glslang") {
+        std::string src = "struct Box { vec4 t; };\n"
+                          "void bump(inout vec2 p) { p += vec2(0.1); }\n"
+                          "void writeColor(float k, out vec3 c) { c = vec3(k); }\n"
+                          "float f() { float t = 1.0; return t; }\n"
+                          "void main() {\n"
+                          "  vec4 t = vec4(0.25);\n"
+                          "  t.rgb = t.rgb * 2.0;\n"
+                          "  t.xy *= 0.5;\n"
+                          "  bump(t.xy);\n"
+                          "  writeColor(f(), t.rgb);\n"
+                          "  vec2 fp = modf(vec2(1.5), t.xy);\n"
+                          "  Box b;\n"
+                          "  b.t = vec4(0.5);\n"
+                          "  b.t.rgb = vec3(0.25);\n"
+                          "  gl_FragColor = vec4(t.rgb + b.t.rgb + vec3(fp, 0.0), 1.0);\n"
+                          "}\n";
+        auto        res = compileSingleShaderFromSource(wallpaper::ShaderType::FRAGMENT, src, {});
+        CHECK(res.ok);
+    }
+
+    TEST_CASE("scalar swizzle broadcast helpers: out-param detection, chained swizzles, and "
+              "grouped l-values") {
+        std::string src  = "void f(in vec2 a, out vec3 b, inout vec4 c) {}\n"
+                           "void main() {\n"
+                           "  vec4 t = vec4(0.0);\n"
+                           "  f(t.xy, (t.rgb), t.rgba);\n"
+                           "  t.rgba.rgb = vec3(1.0);\n"
+                           "}\n";
+        const auto  outs = collectOutParamIndices(src);
+        REQUIRE(outs.count("f") == 1);
+        CHECK(outs.at("f").count(0) == 0);
+        CHECK(outs.at("f").count(1) == 1);
+        CHECK(outs.at("f").count(2) == 1);
+
+        rewriteScalarSwizzleBroadcasts(src, { "t" });
+        CHECK(src.find("f(vec2(t), (t.rgb), t.rgba);") != std::string::npos);
+        CHECK(src.find("t.rgba.rgb = vec3(1.0);") != std::string::npos);
+    }
+
 } // TEST_SUITE("FixImplicitConversions.libraryAudit")
 
 // ===========================================================================
