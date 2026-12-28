@@ -32,10 +32,11 @@ std::shared_ptr<SceneNode> makeHazardNode(const std::string& key, const std::str
 }
 
 // Every hazard copy this branch creates gets a generated "<src>_<version>_copy"
-// destination key (SceneToRenderGraph.cpp:46-59); this file's other addCopyPass
-// call sites (bloom scene-capture, link-texture resolution) pass an explicit
-// fixed dst that never carries that suffix, so filtering on it isolates hazard
-// copies from unrelated ones that happen to share a source key.
+// destination key in SceneToRenderGraph.cpp's addCopyPass(rgraph, in, out_desc)
+// overload; the other addCopyPass call sites (bloom scene-capture, link-texture
+// resolution) pass an explicit fixed dst that never carries that suffix, so
+// filtering on it isolates hazard copies from unrelated ones that happen to
+// share a source key.
 std::vector<std::string> hazardCopyDstKeys(rg::RenderGraph& rgraph, std::string_view src_key) {
     std::vector<std::string> keys;
     for (auto id : rgraph.topologicalOrder()) {

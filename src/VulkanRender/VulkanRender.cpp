@@ -127,7 +127,6 @@ struct VulkanRender::Impl {
 
     bool CreateRenderingResource(RenderingResources&, vvk::CommandBuffer cmd);
     bool CreateRenderFinishedSemaphores();
-    void DestroyRenderingResource(RenderingResources&);
 
     void clearLastRenderGraph(Scene* scene);
     void waitDeviceIdleBounded(const char* what);
@@ -1183,8 +1182,6 @@ bool VulkanRender::Impl::CreateRenderingResource(RenderingResources& rr, vvk::Co
     rr.dyn_buf    = m_dyn_buf.get();
     return true;
 }
-
-void VulkanRender::Impl::DestroyRenderingResource(RenderingResources&) {}
 
 // VulkanExSwapchain* VulkanRender::exSwapchain() const { return m_ex_swapchain.get(); }
 

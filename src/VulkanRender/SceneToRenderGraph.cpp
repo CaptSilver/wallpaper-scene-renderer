@@ -18,24 +18,17 @@ using namespace wallpaper;
 namespace wallpaper::rg
 {
 
-void doCopy(RenderGraphBuilder& builder, vulkan::CopyPass::Desc& desc, TexNode* in, TexNode* out) {
+static void doCopy(RenderGraphBuilder& builder, vulkan::CopyPass::Desc& desc, TexNode* in,
+                   TexNode* out) {
     builder.read(in);
     builder.write(out);
 
     desc.src = in->key();
     desc.dst = out->key();
 }
-void addCopyPass(RenderGraph& rgraph, TexNode* in, TexNode* out) {
-    rgraph.addPass<vulkan::CopyPass>(
-        "copy",
-        PassNode::Type::Copy,
-        [&in, &out](RenderGraphBuilder& builder, vulkan::CopyPass::Desc& desc) {
-            doCopy(builder, desc, in, out);
-        });
-}
 
-void addCopyPass(RenderGraph& rgraph, const TexNode::Desc& in, const TexNode::Desc& out,
-                 bool flipY = false) {
+static void addCopyPass(RenderGraph& rgraph, const TexNode::Desc& in, const TexNode::Desc& out,
+                        bool flipY = false) {
     rgraph.addPass<vulkan::CopyPass>(
         "copy",
         PassNode::Type::Copy,
@@ -47,7 +40,7 @@ void addCopyPass(RenderGraph& rgraph, const TexNode::Desc& in, const TexNode::De
         });
 }
 
-TexNode* addCopyPass(RenderGraph& rgraph, TexNode* in, TexNode::Desc* out_desc = nullptr) {
+static TexNode* addCopyPass(RenderGraph& rgraph, TexNode* in, TexNode::Desc* out_desc = nullptr) {
     TexNode* copy { nullptr };
     rgraph.addPass<vulkan::CopyPass>(
         "copy",
