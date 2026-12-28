@@ -227,3 +227,90 @@ TEST_SUITE("ConcurrentRenderers") {
         CHECK(reg.PixelsExcluding(&ghost) == 1000u);
     }
 }
+
+TEST_SUITE("ConcurrentRenderers::resolveMsaaForCompile") {
+    constexpr wallpaper::u32 kHeavyPasses = 206;
+
+    TEST_CASE("fixed-MSAA renderer registers its pixels so an auto screen drops its tier") {
+        wallpaper::ConcurrentRenderers reg;
+        int                            screenA = 0, screenB = 0;
+
+        Scene fixedScene;
+        fixedScene.msaaRequested = 4;
+        fixedScene.msaaSamples   = 4;
+        fixedScene.msaaAutoScale = false;
+
+        const auto resA =
+            wallpaper::resolveMsaaForCompile(fixedScene, reg, &screenA, 3840, 2160, kHeavyPasses);
+        CHECK(resA.samples == 4u);
+        CHECK_FALSE(resA.changed);
+        CHECK(fixedScene.msaaSamples == 4u);
+        CHECK(reg.PixelsExcluding(&screenB) == 3840ull * 2160ull);
+
+        Scene autoScene;
+        autoScene.msaaRequested = 4;
+        autoScene.msaaSamples   = 4;
+        autoScene.msaaAutoScale = true;
+
+        // Alone at 1440p auto picks 2x; alongside screenA's 4K fixed output
+        // (~12M px total) it must drop to 1x.
+        const auto resB =
+            wallpaper::resolveMsaaForCompile(autoScene, reg, &screenB, 2560, 1440, kHeavyPasses);
+        CHECK(resB.concurrent_pixels == 3840ull * 2160ull);
+        CHECK(resB.samples == 1u);
+        CHECK(resB.changed);
+        CHECK(autoScene.msaaSamples == 1u);
+    }
+
+    TEST_CASE("switching from auto to fixed and resizing replaces the stale extent") {
+        wallpaper::ConcurrentRenderers reg;
+        int                            screenA = 0, screenB = 0;
+
+        Scene sceneA;
+        sceneA.msaaRequested = 4;
+        sceneA.msaaSamples   = 4;
+        sceneA.msaaAutoScale = true;
+        wallpaper::resolveMsaaForCompile(sceneA, reg, &screenA, 3840, 2160, kHeavyPasses);
+        REQUIRE(reg.PixelsExcluding(&screenB) == 3840ull * 2160ull);
+
+        // User pins MSAA and moves screenA to 1080p: the old 4K entry must be
+        // replaced so screenB sees 1080p instead of stale 4K.
+        sceneA.msaaAutoScale = false;
+        sceneA.msaaRequested = 2;
+        sceneA.msaaSamples   = 2;
+        wallpaper::resolveMsaaForCompile(sceneA, reg, &screenA, 1920, 1080, kHeavyPasses);
+        CHECK(reg.PixelsExcluding(&screenB) == 1920ull * 1080ull);
+
+        Scene sceneB;
+        sceneB.msaaRequested = 4;
+        sceneB.msaaSamples   = 4;
+        sceneB.msaaAutoScale = true;
+        // Two 1080p screens (~4.15M px) fit the 2x tier; a stale 4K entry for
+        // screenA (~10.4M px total) would wrongly drop screenB to 1x.
+        const auto resB =
+            wallpaper::resolveMsaaForCompile(sceneB, reg, &screenB, 1920, 1080, kHeavyPasses);
+        CHECK(resB.concurrent_pixels == 1920ull * 1080ull);
+        CHECK(resB.samples == 2u);
+        CHECK(sceneB.msaaSamples == 2u);
+    }
+
+    TEST_CASE("auto-MSAA scene reports changed only when sample count actually changes") {
+        wallpaper::ConcurrentRenderers reg;
+        int                            screenA = 0;
+
+        Scene scene;
+        scene.msaaRequested = 4;
+        scene.msaaSamples   = 4;
+        scene.msaaAutoScale = true;
+
+        const auto first =
+            wallpaper::resolveMsaaForCompile(scene, reg, &screenA, 2560, 1440, kHeavyPasses);
+        CHECK(first.samples == 2u);
+        CHECK(first.changed);
+
+        const auto second =
+            wallpaper::resolveMsaaForCompile(scene, reg, &screenA, 2560, 1440, kHeavyPasses);
+        CHECK(second.samples == 2u);
+        CHECK_FALSE(second.changed);
+    }
+}

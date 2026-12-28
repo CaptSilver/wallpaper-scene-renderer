@@ -3,6 +3,7 @@
 #include <unordered_map>
 
 #include "Core/NoCopyMove.hpp"
+#include "Scene/Scene.h"
 #include "Type.hpp"
 
 namespace wallpaper
@@ -56,8 +57,33 @@ public:
     }
 
 private:
-    mutable std::mutex                       m_mutex;
-    std::unordered_map<const void*, u64>     m_pixels;
+    mutable std::mutex                   m_mutex;
+    std::unordered_map<const void*, u64> m_pixels;
 };
+
+struct MsaaCompileResolution {
+    u32  samples { 1 };
+    u64  concurrent_pixels { 0 };
+    bool changed { false };
+};
+
+// Registers `owner`'s current output extent unconditionally — even when MSAA is
+// pinned, the screen still loads the shared GPU — and resolves scene.msaaSamples
+// only when scene.msaaAutoScale is enabled.
+inline MsaaCompileResolution resolveMsaaForCompile(Scene& scene, ConcurrentRenderers& registry,
+                                                   const void* owner, u32 width, u32 height,
+                                                   u32 pass_count) {
+    registry.Set(owner, static_cast<u64>(width) * static_cast<u64>(height));
+    MsaaCompileResolution result {};
+    result.samples = scene.msaaSamples;
+    if (! scene.msaaAutoScale) return result;
+
+    result.concurrent_pixels = registry.PixelsExcluding(owner);
+    result.samples           = Scene::autoMsaaSamples(
+        scene.msaaRequested, width, height, pass_count, result.concurrent_pixels);
+    result.changed    = (result.samples != scene.msaaSamples);
+    scene.msaaSamples = result.samples;
+    return result;
+}
 
 } // namespace wallpaper

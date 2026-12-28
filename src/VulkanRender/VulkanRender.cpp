@@ -1815,25 +1815,23 @@ void VulkanRender::Impl::compileRenderGraph(Scene& scene, rg::RenderGraph& rg) {
 
     // Resolve MSAA here, the one point that knows both halves of its cost:
     // the output extent and how many passes will resolve into _rt_default.
-    // Always from msaaRequested, never from the previous answer, so a
-    // recompile at a lower resolution can raise the count back up.
-    if (scene.msaaAutoScale) {
-        const auto& out    = m_device->out_extent();
-        auto&       others = ConcurrentRenderers::Instance();
-        others.Set(this, (u64)out.width * (u64)out.height);
-        const u64 concurrent = others.PixelsExcluding(this);
-        const u32 msaa       = Scene::autoMsaaSamples(
-            scene.msaaRequested, out.width, out.height, (u32)nodes.size(), concurrent);
-        if (msaa != scene.msaaSamples) {
+    // Always register this renderer's extent (even when MSAA is pinned), so
+    // other screens on Auto see the true shared GPU load.  Always resolve from
+    // msaaRequested, never from the previous answer, so a recompile at a lower
+    // resolution can raise the count back up.
+    {
+        const auto& out = m_device->out_extent();
+        const auto  res = resolveMsaaForCompile(
+            scene, ConcurrentRenderers::Instance(), this, out.width, out.height, (u32)nodes.size());
+        if (res.changed) {
             LOG_INFO("MSAA resolved: x%u -> x%u (%ux%u, %zu passes, %llu px on other screens)",
                      scene.msaaRequested,
-                     msaa,
+                     res.samples,
                      out.width,
                      out.height,
                      nodes.size(),
-                     (unsigned long long)concurrent);
+                     (unsigned long long)res.concurrent_pixels);
         }
-        scene.msaaSamples = msaa;
     }
 
     m_passes.clear();
