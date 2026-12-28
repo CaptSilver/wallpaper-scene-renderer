@@ -31,10 +31,7 @@ namespace
 // and caching keeps the per-call cost to a static branch.
 bool ShouldValidateSpvImpl() {
 #ifdef NDEBUG
-    static const bool kEnabled = []() {
-        const char* env = std::getenv("WEK_DEBUG_SHADERS");
-        return env != nullptr && env[0] != '\0' && env[0] != '0';
-    }();
+    static const bool kEnabled = EnvFlag("WEK_DEBUG_SHADERS");
     return kEnabled;
 #else
     return true;

@@ -23,12 +23,11 @@ constexpr const char* level_names[] = { "INFO", "ERROR", "DEBUG" };
 constexpr const char* level_fmt[]   = { "%-5s", "%-5s %s:%d ", "%-5s %s:%d " };
 
 namespace wallpaper {
+bool EnvFlag(const char* name) noexcept { return name != nullptr && EnvFlagOn(std::getenv(name)); }
+
 namespace {
 std::atomic<bool>& debugLogFlag() {
-    static std::atomic<bool> flag = [] {
-        const char* v = std::getenv("WEKDE_LOG_DEBUG");
-        return v != nullptr && v[0] != '\0' && std::strcmp(v, "0") != 0;
-    }();
+    static std::atomic<bool> flag = EnvFlag("WEKDE_LOG_DEBUG");
     return flag;
 }
 std::atomic<bool>& infoLogFlag() {
@@ -49,8 +48,7 @@ constexpr const char* kInfoSwitches[] = {
 
 bool LogInfoEnabledFromEnv(const char* (*getenv_fn)(const char* name)) {
     for (const char* name : kInfoSwitches) {
-        const char* v = getenv_fn(name);
-        if (v != nullptr && v[0] != '\0' && std::strcmp(v, "0") != 0) return true;
+        if (EnvFlagOn(getenv_fn(name))) return true;
     }
     return false;
 }

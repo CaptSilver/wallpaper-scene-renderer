@@ -3876,8 +3876,7 @@ void SceneObject::setupTextScripts() {
         // (3509243656), whose chaotic 3-body integration the 8ms timer below was
         // written for.  Behavior is unchanged for every scene that does not ask.
         {
-            const char* hr = std::getenv("WEKDE_SCRIPT_HIGHRATE");
-            if (hr && hr[0] && hr[0] != '0') m_propertyHighRate = true;
+            if (wallpaper::EnvFlag("WEKDE_SCRIPT_HIGHRATE")) m_propertyHighRate = true;
             QString workshopId;
             if (m_source.isValid()) {
                 const QString localPath = m_source.toLocalFile();
@@ -5023,6 +5022,11 @@ void SceneObject::refreshAudioBuffers() {
     }
 }
 
+static bool scriptDiagEnabled() {
+    static const bool on = wallpaper::EnvFlag("WEKDE_SCRIPT_DIAG");
+    return on;
+}
+
 void SceneObject::evaluateTextScripts() {
     if (! m_jsEngine || m_textScriptStates.empty()) return;
     // A3-T2 — once the watchdog has disabled this wallpaper's text scripts (K
@@ -5053,10 +5057,7 @@ void SceneObject::evaluateTextScripts() {
     // accurate FPS readouts.
     refreshEngineTickGlobals(m_lastTextTickMs, 0.016, 2000);
 
-    static const bool s_textDiag = []() {
-        const char* v = std::getenv("WEKDE_SCRIPT_DIAG");
-        return v && v[0] && v[0] != '0';
-    }();
+    const bool s_textDiag = scriptDiagEnabled();
 
     int        updated = 0, errors = 0;
     static int s_textDebugCount = 0;
@@ -5428,10 +5429,7 @@ void SceneObject::evaluatePropertyScripts() {
     // Track cumulative microseconds per phase across ~90 ticks; dump under
     // WEKDE_SCRIPT_DIAG.  Zero overhead when diag is off (elapsed() is cheap;
     // the branch to accumulate is the only work).
-    static const bool s_probeTimings = []() {
-        const char* v = std::getenv("WEKDE_SCRIPT_DIAG");
-        return v && v[0] && v[0] != '0';
-    }();
+    const bool    s_probeTimings    = scriptDiagEnabled();
     static qint64 s_t_prelude       = 0;
     static qint64 s_t_scripts       = 0;
     static qint64 s_t_dirtyCollect  = 0;
@@ -5455,10 +5453,7 @@ void SceneObject::evaluatePropertyScripts() {
     // counter increment otherwise); intentionally noisy when on so that a
     // blank-screen bug like Three-Body (3509243656) exposes *what* the
     // scripts are actually computing.
-    static const bool s_scriptDiag = []() {
-        const char* v = std::getenv("WEKDE_SCRIPT_DIAG");
-        return v && v[0] && v[0] != '0';
-    }();
+    const bool s_scriptDiag     = scriptDiagEnabled();
     static int s_diagTick       = 0;
     static int s_updatesVec3    = 0;
     static int s_updatesAlpha   = 0;

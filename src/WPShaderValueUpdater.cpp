@@ -10,6 +10,7 @@
 #include "Audio/AudioAnalyzer.h"
 #include "Core/ArrayHelper.hpp"
 #include "Utils/Algorism.h"
+#include "Utils/Logging.h"
 #include "NormalMatrix.hpp"
 #include "Utils/SceneProfiler.h"
 
@@ -31,10 +32,7 @@ namespace
 // of the picture moves gives no clue why.  Read once, so the getenv cost stays
 // off the per-node path.
 bool shakeDiagEnabled() {
-    static const bool on = [] {
-        const char* v = std::getenv("WEKDE_DEBUG_SHAKE");
-        return v != nullptr && v[0] != '\0' && std::string_view(v) != "0";
-    }();
+    static const bool on = wallpaper::EnvFlag("WEKDE_DEBUG_SHAKE");
     return on;
 }
 
@@ -396,7 +394,7 @@ void WPShaderValueUpdater::UpdateUniforms(SceneNode* pNode, sprite_map_t& sprite
     // static scene logs ~100% cached after the first frame and a parallax
     // scene logs ~100% recompute, without instrumenting the production path.
     {
-        static const bool _unf_dbg = std::getenv("WEKDE_DEBUG_UNIFORM") != nullptr;
+        static const bool _unf_dbg = wallpaper::EnvFlag("WEKDE_DEBUG_UNIFORM");
         if (_unf_dbg) {
             static uint64_t _unf_recompute = 0, _unf_cached = 0;
             if (recompute)

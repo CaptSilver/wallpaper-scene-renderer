@@ -65,10 +65,7 @@ std::function<bool()> g_capture_init_hook;   // stands in for Init in null mode
 std::function<void()> g_teardown_gap_hook;   // runs between teardownAll's two sections
 std::function<void()> g_teardown_entry_hook; // runs between a deleter's unlock and teardownAll
 
-bool isNullCaptureMode() {
-    const char* e = std::getenv("WEK_TEST_AUDIO_NULL_CAPTURE");
-    return e && e[0] == '1';
-}
+bool isNullCaptureMode() { return wallpaper::EnvFlag("WEK_TEST_AUDIO_NULL_CAPTURE"); }
 
 // 60 Hz Process loop — the ONLY caller of analyzer->Process() in the
 // whole process.  Subscribers sample read-side spectrum APIs only,

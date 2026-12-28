@@ -17,7 +17,12 @@ using namespace wallpaper;
 namespace
 {
 thread_local const ParticleInstance* tl_spawn_instance { nullptr };
+
+bool particleDebugEnabled() {
+    static const bool on = EnvFlag("WEKDE_DEBUG_PARTICLE");
+    return on;
 }
+} // namespace
 
 namespace wallpaper::particle_spawn_context
 {
@@ -417,11 +422,7 @@ void ParticleSubSystem::EmittImpl(bool skip_spawn) {
         // the lifetime of the process — the `static thread_local` flag is
         // checked-and-set by name, so re-arming the subsystem (Reset → fresh
         // Emitt) won't repeat the line.
-        static const bool particle_debug_first_emit = [] {
-            const char* v = std::getenv("WEKDE_DEBUG_PARTICLE");
-            return v && v[0] != '\0' && v[0] != '0';
-        }();
-        if (particle_debug_first_emit && ! m_debug_name.empty() &&
+        if (particleDebugEnabled() && ! m_debug_name.empty() &&
             inst->ParticlesVec().size() > pre_emit_count) {
             static thread_local std::map<std::string, bool, std::less<>> first_emit_logged;
             auto& seen = first_emit_logged[m_debug_name];
@@ -587,11 +588,7 @@ void ParticleSubSystem::EmittImpl(bool skip_spawn) {
     // visible, then immediately culled).  A population whose particles die
     // before lifetime expiry shows life_left buckets all at the high end and
     // a low live count vs maxcount.
-    static const bool particle_debug_enabled = [] {
-        const char* v = std::getenv("WEKDE_DEBUG_PARTICLE");
-        return v && v[0] != '\0' && v[0] != '0';
-    }();
-    if (particle_debug_enabled && ! m_debug_name.empty()) {
+    if (particleDebugEnabled() && ! m_debug_name.empty()) {
         static thread_local std::map<std::string, u32, std::less<>> frame_counts;
         u32& fc = frame_counts[m_debug_name];
         if ((fc++ % 120) == 0) {

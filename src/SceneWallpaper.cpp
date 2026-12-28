@@ -1639,7 +1639,7 @@ private:
             m_scene_time.store(scene->elapsingTime, std::memory_order_relaxed);
 
             // DIAG: log elapsingTime vs wall clock drift
-            if (std::getenv("WEKDE_TIME_DIAG")) {
+            if (wallpaper::EnvFlag("WEKDE_TIME_DIAG")) {
                 m_timeDiagTicks++;
                 if (m_timeDiagTicks % 30 == 0) {
                     double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() -

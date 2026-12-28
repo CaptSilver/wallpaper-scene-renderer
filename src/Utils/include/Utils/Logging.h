@@ -64,6 +64,16 @@ enum
 void WallpaperLog(int level, const char* file, int line, const char* fmt, ...);
 
 namespace wallpaper {
+// True when an environment-variable value enables a boolean debug switch:
+// non-null, non-empty, and not literally "0".  Shared by the LOG_INFO /
+// LOG_DEBUG gates and every diagnostic feature switch so a value like "0"
+// or "00" never enables one without the other.
+constexpr bool EnvFlagOn(const char* v) noexcept {
+    return v != nullptr && v[0] != '\0' && (v[0] != '0' || v[1] != '\0');
+}
+// Look up `name` in the process environment and apply EnvFlagOn().
+bool EnvFlag(const char* name) noexcept;
+
 // Backed by a function-local std::atomic<bool>, seeded once from
 // getenv("WEKDE_LOG_DEBUG") (non-empty and not "0" enables it). Default off:
 // LOG_DEBUG exists for someone chasing a live bug, not for every install's

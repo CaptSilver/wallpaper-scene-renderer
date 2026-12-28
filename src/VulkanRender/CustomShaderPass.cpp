@@ -1023,10 +1023,7 @@ void CustomShaderPass::prepare(Scene& scene, const Device& device, RenderingReso
             thread_local std::set<std::string> _pipe_logged;
             auto key   = mesh.Material()->customShader.shader->name + "_" + m_desc.output;
             bool first = _pipe_logged.insert(key).second;
-            static const bool s_pipeDiag = []() {
-                const char* v = std::getenv("WEKDE_PIPELINE_DIAG");
-                return v && v[0] && v[0] != '0';
-            }();
+            static const bool s_pipeDiag = wallpaper::EnvFlag("WEKDE_PIPELINE_DIAG");
             int32_t node_id = m_desc.node ? m_desc.node->ID() : -1;
             if (first || s_pipeDiag) {
                 LOG_INFO("pipeline: shader='%s' out='%.*s' node_id=%d "

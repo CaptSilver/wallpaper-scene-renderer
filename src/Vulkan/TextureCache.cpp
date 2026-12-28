@@ -12,6 +12,7 @@
 #include "Core/ArrayHelper.hpp"
 #include "Utils/AutoDeletor.hpp"
 #include "Utils/Hash.h"
+#include "Utils/Logging.h"
 #include "include/Vulkan/Parameters.hpp"
 #include "vvk/vulkan_wrapper.hpp"
 #include "TexFormatVk.hpp"        // ToVkType(TextureFormat) — testable mapping (BC1 1-bit alpha)
@@ -715,7 +716,7 @@ ImageSlotsRef TextureCache::publishBuiltTex(Image& image, ImageSlots&& img_slots
     const auto publish = detail::planUploadPublish(slots_built,
                                                    image.slots.size(),
                                                    mayReleaseDecodedPayload(image) &&
-                                                       ! std::getenv("WEKDE_KEEP_TEXBYTES"));
+                                                       ! wallpaper::EnvFlag("WEKDE_KEEP_TEXBYTES"));
     if (! publish.cache) {
         LOG_ERROR("CreateTex '%s': upload stopped after %zu of %zu slots; not cached so a "
                   "later prepare can retry",
@@ -733,7 +734,7 @@ ImageSlotsRef TextureCache::publishBuiltTex(Image& image, ImageSlots&& img_slots
     // decoder, not from this image.  WEKDE_KEEP_TEXBYTES is a zero-rebuild
     // A/B / rollback escape hatch.
     if (publish.release) {
-        if (std::getenv("WEKDE_DEBUG_TEXBYTES")) {
+        if (wallpaper::EnvFlag("WEKDE_DEBUG_TEXBYTES")) {
             isize freed = 0;
             for (auto& s : image.slots)
                 for (auto& m : s.mipmaps) freed += m.size;
@@ -1034,7 +1035,7 @@ ImageSlotsRef TextureCache::ReplaceTex(const std::string& key, Image& image) {
     m_tex_map[key] = std::move(fresh);
     // The decoded bytes were the upload source and are dead now, as in
     // CreateTex; the image shell stays registered with the parser.
-    if (mayReleaseDecodedPayload(image) && ! std::getenv("WEKDE_KEEP_TEXBYTES"))
+    if (mayReleaseDecodedPayload(image) && ! wallpaper::EnvFlag("WEKDE_KEEP_TEXBYTES"))
         releaseDecodedPayload(image);
     return m_tex_map.at(key);
 }

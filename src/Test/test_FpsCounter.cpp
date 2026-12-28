@@ -22,6 +22,42 @@ TEST_SUITE("FpsCounter") {
         CHECK(snap.sampleCount == 0u);
     }
 
+    TEST_CASE("WEKDE_DEBUG_FRAMETIME follows the shared non-empty and not-0 rule") {
+        struct EnvRestore {
+            std::string old;
+            bool        had;
+            EnvRestore() {
+                const char* cur = std::getenv("WEKDE_DEBUG_FRAMETIME");
+                had             = cur != nullptr;
+                if (had) old = cur;
+            }
+            ~EnvRestore() {
+                if (had)
+                    ::setenv("WEKDE_DEBUG_FRAMETIME", old.c_str(), 1);
+                else
+                    ::unsetenv("WEKDE_DEBUG_FRAMETIME");
+            }
+        } restore;
+
+        auto sampleCountFor = [](const char* val) {
+            if (val != nullptr)
+                ::setenv("WEKDE_DEBUG_FRAMETIME", val, 1);
+            else
+                ::unsetenv("WEKDE_DEBUG_FRAMETIME");
+            FpsCounter c;
+            auto       t = std::chrono::steady_clock::now();
+            c.RegisterFrame(t);
+            c.RegisterFrame(t + 16ms);
+            return c.CollectHistogram().sampleCount;
+        };
+
+        CHECK(sampleCountFor(nullptr) == 0u);
+        CHECK(sampleCountFor("") == 0u);
+        CHECK(sampleCountFor("0") == 0u);
+        CHECK(sampleCountFor("1") == 1u);
+        CHECK(sampleCountFor("00") == 1u);
+    }
+
     TEST_CASE("histogram bins sub-2ms frame intervals into bucket 0") {
         ::setenv("WEKDE_DEBUG_FRAMETIME", "1", 1);
         FpsCounter c;

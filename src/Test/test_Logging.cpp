@@ -222,6 +222,8 @@ TEST_SUITE("LOG_INFO gating") {
                 return std::string(n) == s_only ? s_val : nullptr;
             };
             CHECK(LogInfoEnabledFromEnv(get));
+            s_val = "00";
+            CHECK(LogInfoEnabledFromEnv(get));
             s_val = "0";
             CHECK_FALSE(LogInfoEnabledFromEnv(get));
             s_val = "";
@@ -249,6 +251,39 @@ TEST_SUITE("LOG_INFO gating") {
         LOG_ERROR("%s", "err");
         CHECK(g_captured_level.load() == LOGLEVEL_ERROR);
         wallpaper::SetLogInfoEnabled(was);
+    }
+}
+
+TEST_SUITE("EnvFlag") {
+    TEST_CASE("EnvFlagOn treats non-empty values other than literal 0 as on") {
+        using wallpaper::EnvFlagOn;
+        CHECK_FALSE(EnvFlagOn(nullptr));
+        CHECK_FALSE(EnvFlagOn(""));
+        CHECK_FALSE(EnvFlagOn("0"));
+        CHECK(EnvFlagOn("1"));
+        CHECK(EnvFlagOn("00"));
+        CHECK(EnvFlagOn("01"));
+        CHECK(EnvFlagOn("yes"));
+        CHECK(EnvFlagOn("false"));
+    }
+
+    TEST_CASE("EnvFlag reads the named variable using EnvFlagOn rules") {
+        static constexpr const char* kVar = "WEK_TEST_ENV_FLAG_PROBE";
+        struct Guard {
+            ~Guard() { ::unsetenv(kVar); }
+        } guard;
+
+        CHECK_FALSE(wallpaper::EnvFlag(nullptr));
+        ::unsetenv(kVar);
+        CHECK_FALSE(wallpaper::EnvFlag(kVar));
+        ::setenv(kVar, "", 1);
+        CHECK_FALSE(wallpaper::EnvFlag(kVar));
+        ::setenv(kVar, "0", 1);
+        CHECK_FALSE(wallpaper::EnvFlag(kVar));
+        ::setenv(kVar, "00", 1);
+        CHECK(wallpaper::EnvFlag(kVar));
+        ::setenv(kVar, "1", 1);
+        CHECK(wallpaper::EnvFlag(kVar));
     }
 }
 

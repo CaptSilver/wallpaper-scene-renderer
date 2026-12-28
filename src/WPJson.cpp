@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "Utils/Identity.hpp"
+#include "Utils/Logging.h"
 #include "Utils/String.h"
 #include "UserPropUseRecorder.hpp"
 #include "WPUserProperties.hpp"
@@ -23,10 +24,7 @@ namespace
 // shippable build so future-wallpaper investigation can re-enable observation
 // without a rebuild.
 bool JsonLimitDebugEnabled() {
-    static const bool s_enabled = [] {
-        const char* v = std::getenv("WEKDE_DEBUG_JSON_LIMITS");
-        return v != nullptr && v[0] != '\0' && v[0] != '0';
-    }();
+    static const bool s_enabled = EnvFlag("WEKDE_DEBUG_JSON_LIMITS");
     return s_enabled;
 }
 

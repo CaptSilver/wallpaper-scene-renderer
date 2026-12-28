@@ -1,7 +1,7 @@
 #include "FpsCounter.h"
+#include "Utils/Logging.h"
 #include <chrono>
 #include <cmath>
-#include <cstdlib>
 #include <algorithm>
 #include <cstdint>
 
@@ -36,8 +36,7 @@ bool FpsCounter::histogramEnabled() const noexcept {
     // telemetry on a running plasmashell by re-launching it without a
     // rebuild.  If profiling ever shows this on a hot path, promote to a
     // cached std::atomic<int8_t> refreshed every N frames.
-    const char* env = std::getenv("WEKDE_DEBUG_FRAMETIME");
-    return env != nullptr && env[0] != '\0' && env[0] != '0';
+    return EnvFlag("WEKDE_DEBUG_FRAMETIME");
 }
 
 void FpsCounter::RegisterFrame() { RegisterFrame(steady_clock::now()); }
