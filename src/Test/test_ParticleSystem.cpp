@@ -149,50 +149,6 @@ TEST_SUITE("ParticleSubSystem") {
         }
     }
 
-    TEST_CASE("Controlpoints default runtime_flags to 0 (no operator has touched them yet)") {
-        ParticleFixture fx;
-        auto            sub = fx.makeSub();
-        auto            cps = sub->Controlpoints();
-        for (const auto& cp : cps) {
-            CHECK(cp.runtime_flags == 0u);
-        }
-    }
-
-    TEST_CASE("MarkCpReferenced ORs kCpReferencedFlag onto only the named slot") {
-        ParticleFixture fx;
-        auto            sub = fx.makeSub();
-        sub->MarkCpReferenced(2);
-        sub->MarkCpReferenced(5);
-        auto cps = sub->Controlpoints();
-        CHECK((cps[2].runtime_flags & kCpReferencedFlag) != 0u);
-        CHECK((cps[5].runtime_flags & kCpReferencedFlag) != 0u);
-        CHECK((cps[0].runtime_flags & kCpReferencedFlag) == 0u);
-        CHECK((cps[1].runtime_flags & kCpReferencedFlag) == 0u);
-        CHECK((cps[7].runtime_flags & kCpReferencedFlag) == 0u);
-    }
-
-    TEST_CASE("MarkCpReferenced is idempotent — same slot, multiple calls, one bit") {
-        ParticleFixture fx;
-        auto            sub = fx.makeSub();
-        sub->MarkCpReferenced(3);
-        sub->MarkCpReferenced(3);
-        sub->MarkCpReferenced(3);
-        auto cps = sub->Controlpoints();
-        CHECK((cps[3].runtime_flags & kCpReferencedFlag) != 0u);
-        // Only the high bit; lower authored bits remain untouched.
-        CHECK((cps[3].runtime_flags & 0xffu) == 0u);
-    }
-
-    TEST_CASE("MarkCpReferenced clamps out-of-range indices to 0..7") {
-        ParticleFixture fx;
-        auto            sub = fx.makeSub();
-        sub->MarkCpReferenced(99); // → slot 7
-        sub->MarkCpReferenced(-3); // → slot 0
-        auto cps = sub->Controlpoints();
-        CHECK((cps[7].runtime_flags & kCpReferencedFlag) != 0u);
-        CHECK((cps[0].runtime_flags & kCpReferencedFlag) != 0u);
-    }
-
     TEST_CASE("CpStartShift defaults to 0 (no shift on bare subsystems)") {
         ParticleFixture fx;
         auto            sub = fx.makeSub();

@@ -17,15 +17,13 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
-#include <vector>
-#include <algorithm>
 
 namespace wallpaper
 {
 
-// `kCpReferencedFlag`, `kMaxCpIndex`, `ClampCpIndex` live in
-// Particle/ParticleEmitter.h so the runtime doesn't need a JSON dep just to read
-// the constant.  This header pulls them in transitively.
+// `kMaxCpIndex` and `ClampCpIndex` live in Particle/ParticleEmitter.h so the
+// runtime doesn't need a JSON dep just to read the bounds.  This header pulls
+// them in transitively.
 
 // `limitbehavior` is parsed as a string by the engine but only the literal
 // "mirror" turns the cycle into back-and-forth.  Every other value
@@ -102,40 +100,6 @@ inline MapSequenceAroundParams ParseAroundParams(const nlohmann::json& j) {
 
     GET_JSON_NAME_VALUE_NOWARN(j, "axis", p.axis);
     return p;
-}
-
-// Walk an operator / initializer JSON block and return every CP slot index
-// it names.  The parser uses this to OR `kCpReferencedFlag` into the
-// runtime flags of every CP that any operator touches — independent of
-// what the operator actually does with that CP at simulation time.
-//
-// Indices are clamped into [0..7] so a referenced-but-out-of-range slot
-// still trips the bit on the highest valid slot, matching the engine's
-// own clamp-on-read idiom.
-inline std::vector<int32_t> CollectCpReferences(const nlohmann::json& op) {
-    std::vector<int32_t> refs;
-    auto                 push_if_present = [&](const char* key) {
-        if (op.contains(key) && op.at(key).is_number_integer()) {
-            int32_t v = op.at(key).get<int32_t>();
-            refs.push_back(ClampCpIndex(v));
-        }
-    };
-    // Singular form — controlpointforce / controlpointattract /
-    // maintaindistancetocontrolpoint / reducemovementnearcontrolpoint /
-    // mapsequencearoundcontrolpoint / inheritcontrolpointvelocity all use
-    // the same field name.
-    push_if_present("controlpoint");
-    // Pair form used by the *_betweencontrolpoints operators.
-    push_if_present("controlpointstart");
-    push_if_present("controlpointend");
-    // remapinitialvalue with input=distancetocontrolpoint reads input/output
-    // CP pairs.  Output indices are accepted but not consumed by the
-    // engine; we still record them so the referenced-flag mark is complete.
-    push_if_present("inputcontrolpoint0");
-    push_if_present("inputcontrolpoint1");
-    push_if_present("outputcontrolpoint0");
-    push_if_present("outputcontrolpoint1");
-    return refs;
 }
 
 } // namespace wallpaper

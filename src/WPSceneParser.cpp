@@ -41,7 +41,6 @@
 #include "TexFormatCombo.hpp"
 #include "WPMediaSystemTexture.hpp"
 #include "WPParticleParser.hpp"
-#include "WPMapSequenceParse.hpp"
 #include "WPSoundParser.hpp"
 #include "WPMdlParser.hpp"
 #include "WPSceneAttachmentCompose.hpp"
@@ -568,7 +567,6 @@ void LoadInitializer(ParticleSubSystem& pSys, const wpscene::Particle& wp,
             iniCopy["name"] == "mapsequencebetweencontrolpoints") {
             iniCopy["count"] = rope_count;
         }
-        for (int32_t cp : CollectCpReferences(iniCopy)) pSys.MarkCpReferenced(cp);
         pSys.AddInitializer(WPParticleParser::genParticleInitOp(iniCopy, pSys.Controlpoints()));
     }
     if (over.enabled) pSys.AddInitializer(WPParticleParser::genOverrideInitOp(over));
@@ -576,7 +574,6 @@ void LoadInitializer(ParticleSubSystem& pSys, const wpscene::Particle& wp,
 void LoadOperator(ParticleSubSystem& pSys, const wpscene::Particle& wp,
                   const wpscene::ParticleInstanceoverride& over) {
     for (const auto& op : wp.operators) {
-        for (int32_t cp : CollectCpReferences(op)) pSys.MarkCpReferenced(cp);
         pSys.AddOperator(WPParticleParser::genParticleOperatorOp(op, over));
     }
 }

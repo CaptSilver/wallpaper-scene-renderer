@@ -204,12 +204,6 @@ public:
     std::span<const ParticleControlpoint> Controlpoints() const;
     std::span<ParticleControlpoint>       Controlpoints();
 
-    // OR `kCpReferencedFlag` into the runtime flags of CP slot `idx`.  Indices outside
-    // [0..7] are clamped — the engine accepts any integer and silently maps it to the
-    // nearest valid slot, so the marker behaves the same way.  Called once per CP
-    // reference discovered while parsing operators / initializers.
-    void MarkCpReferenced(int32_t idx);
-
     // Per-child CP shift authored on the parent's child block (`controlpointstartindex`
     // in the JSON).  Stored verbatim — the engine applies the shift at chain-resolve
     // time, layered on top of authored `parent_cp_index` rather than folded into it.

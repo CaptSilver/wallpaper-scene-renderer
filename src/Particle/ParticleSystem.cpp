@@ -109,11 +109,6 @@ std::span<const ParticleControlpoint> ParticleSubSystem::Controlpoints() const {
 }
 std::span<ParticleControlpoint> ParticleSubSystem::Controlpoints() { return m_controlpoints; };
 
-void ParticleSubSystem::MarkCpReferenced(int32_t idx) {
-    int32_t clamped = ClampCpIndex(idx);
-    m_controlpoints[static_cast<size_t>(clamped)].runtime_flags |= kCpReferencedFlag;
-}
-
 ParticleSubSystem::SpawnType ParticleSubSystem::Type() const { return m_spawn_type; }
 
 u32 ParticleSubSystem::MaxInstanceCount() const { return m_maxcount_instance; };
