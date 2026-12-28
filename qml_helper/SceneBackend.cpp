@@ -1422,6 +1422,8 @@ qint64 SceneObject::frameIndex() const { return m_scene ? (qint64)m_scene->getFr
 
 bool SceneObject::screenshotDone() const { return m_scene ? m_scene->screenshotDone() : false; }
 
+bool SceneObject::screenshotOk() const { return m_scene ? m_scene->screenshotOk() : false; }
+
 void SceneObject::requestPassDump(const QString& dir) {
     if (m_scene) m_scene->requestPassDump(dir.toStdString());
 }

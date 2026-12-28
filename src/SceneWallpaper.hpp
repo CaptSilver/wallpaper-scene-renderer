@@ -427,9 +427,12 @@ public:
     std::shared_ptr<audio::AudioAnalyzer> audioAnalyzer() const;
 
     // Screenshot capture: request a PPM dump of the next presented swapchain
-    // image.  screenshotDone() flips true once the file is written.
+    // image.  screenshotDone() flips true once the current request's capture
+    // attempt finishes (succeeded or failed); screenshotOk() is true only when
+    // that attempt wrote the file.
     void requestScreenshot(const std::string& path);
     bool screenshotDone() const;
+    bool screenshotOk() const;
     // Frame-indexed capture: fire exactly when the render thread's monotonic
     // frame counter reaches `frame` (race-free, deterministic with the
     // --deterministic render mode).  Used by the render oracle for

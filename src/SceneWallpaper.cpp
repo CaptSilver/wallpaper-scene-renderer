@@ -520,6 +520,13 @@ public:
         });
         return done;
     }
+    bool screenshotOk() const {
+        bool ok = false;
+        m_render.with([&](vulkan::VulkanRender& r) {
+            ok = r.screenshotOk();
+        });
+        return ok;
+    }
 
     // Arm a screenshot to fire on the render thread exactly when the monotonic
     // frame counter reaches `frame`.  Unlike requestScreenshot() (which captures
@@ -2786,6 +2793,10 @@ void SceneWallpaper::requestScreenshotAtFrame(const std::string& path, uint64_t 
 
 bool SceneWallpaper::screenshotDone() const {
     return m_main_handler->renderHandler()->screenshotDone();
+}
+
+bool SceneWallpaper::screenshotOk() const {
+    return m_main_handler->renderHandler()->screenshotOk();
 }
 
 void SceneWallpaper::setHidePattern(const std::string& pat) { m_main_handler->setHidePattern(pat); }

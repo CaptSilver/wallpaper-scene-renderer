@@ -68,11 +68,14 @@ public:
     void setSceneHdrContent(bool hdr);
 
     // Screenshot support: record a path, then takeScreenshotIfRequested()
-    // will capture the most recently presented swapchain image to a PPM file
-    // and clear the path.  Thread-safe; called from the render thread right
-    // after WaitIdle in drawFrameSwapchain.
+    // attempts to capture the most recently presented swapchain image to a PPM
+    // file.  screenshotDone() flips true once the current request finishes
+    // (whether it succeeded or failed); screenshotOk() is true only when that
+    // attempt wrote the file.  Thread-safe; called from the render thread
+    // after WaitIdle.
     void setScreenshotPath(const std::string& path);
     bool screenshotDone() const;
+    bool screenshotOk() const;
 
     // Per-pass dump: after the NEXT frame finishes, iterate all
     // CustomShaderPasses and write each one's output render target to

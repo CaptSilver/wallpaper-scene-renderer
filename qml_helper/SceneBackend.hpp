@@ -168,6 +168,7 @@ public:
     // The render thread's frame counter, or -1 with no scene.
     Q_INVOKABLE qint64 frameIndex() const;
     Q_INVOKABLE bool   screenshotDone() const;
+    Q_INVOKABLE bool   screenshotOk() const;
     Q_INVOKABLE void   requestPassDump(const QString& dir);
     Q_INVOKABLE bool   passDumpDone() const;
     // Debug: pass through to SceneWallpaper::setHidePattern so

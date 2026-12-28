@@ -12,6 +12,7 @@
 #include <csignal>
 #include <atomic>
 #include <filesystem>
+#include <memory>
 #include <cstdlib>
 #include <sys/statfs.h>
 #include <linux/magic.h>
@@ -424,6 +425,40 @@ int main(int argc, char** argv) {
         double      interval_s      = program.get<double>(OPT_SCREENSHOT_INTERVAL);
         double      max_time_s      = program.get<double>(OPT_SCREENSHOT_MAX_TIME);
 
+        // Poll screenshotDone() every 20ms, inspect screenshotOk() once finished,
+        // and exit non-zero on write failure, prior interval failure, or timeout.
+        auto poll_screenshot_and_exit = [sv, &app](const std::string& path,
+                                                   const char*        label,
+                                                   int                timeout_ms,
+                                                   bool               prior_failed) {
+            auto* poll     = new QTimer(&app);
+            auto  finished = std::make_shared<bool>(false);
+            QObject::connect(
+                poll, &QTimer::timeout, [sv, poll, finished, path, label, prior_failed, &app]() {
+                    bool done = false;
+                    QMetaObject::invokeMethod(
+                        sv, "screenshotDone", Qt::DirectConnection, Q_RETURN_ARG(bool, done));
+                    if (! done) return;
+                    *finished = true;
+                    poll->stop();
+                    bool ok = false;
+                    QMetaObject::invokeMethod(
+                        sv, "screenshotOk", Qt::DirectConnection, Q_RETURN_ARG(bool, ok));
+                    if (! ok) {
+                        std::cerr << label << " failed: " << path << std::endl;
+                    }
+                    app.exit((ok && ! prior_failed) ? 0 : 1);
+                });
+            poll->start(20);
+            QTimer::singleShot(timeout_ms, &app, [poll, finished, path, label, &app]() {
+                if (*finished) return;
+                *finished = true;
+                poll->stop();
+                std::cerr << label << " timed out: " << path << std::endl;
+                app.exit(1);
+            });
+        };
+
         if (! screenshot_path.empty() && interval_s > 0.0) {
             // Interval (time-lapse) mode.  Fire a screenshot every
             // interval_s seconds; each one writes to `<base>_<ms>.ppm`
@@ -444,24 +479,47 @@ int main(int argc, char** argv) {
 
             auto* clock      = new IntervalClock {};
             auto* shot_timer = new QTimer(&app);
+            auto  any_failed = std::make_shared<bool>(false);
+            auto  last_path  = std::make_shared<std::string>();
             shot_timer->setSingleShot(false);
             QObject::connect(
                 shot_timer,
                 &QTimer::timeout,
-                [sv, base, ext, max_time_s, clock, shot_timer, &app]() {
+                [sv,
+                 base,
+                 ext,
+                 max_time_s,
+                 clock,
+                 shot_timer,
+                 any_failed,
+                 last_path,
+                 poll_screenshot_and_exit]() {
+                    if (! last_path->empty()) {
+                        bool prev_done = false;
+                        bool prev_ok   = false;
+                        QMetaObject::invokeMethod(sv,
+                                                  "screenshotDone",
+                                                  Qt::DirectConnection,
+                                                  Q_RETURN_ARG(bool, prev_done));
+                        QMetaObject::invokeMethod(
+                            sv, "screenshotOk", Qt::DirectConnection, Q_RETURN_ARG(bool, prev_ok));
+                        if (! prev_done || ! prev_ok) {
+                            std::cerr << "interval screenshot failed or timed out: " << *last_path
+                                      << std::endl;
+                            *any_failed = true;
+                        }
+                    }
                     const int64_t elapsed_ms =
                         clock->ElapsedMs(QDateTime::currentMSecsSinceEpoch());
                     std::string path = base + IntervalShotSuffix(elapsed_ms) + ext;
                     std::cout << "interval screenshot @ " << ((double)elapsed_ms / 1000.0)
                               << "s -> " << path << std::endl;
+                    *last_path = path;
                     QMetaObject::invokeMethod(
                         sv, "requestScreenshot", Q_ARG(QString, QString::fromStdString(path)));
                     if (IntervalWindowDone(elapsed_ms, max_time_s)) {
                         shot_timer->stop();
-                        // give the last capture time to flush before quitting
-                        QTimer::singleShot(500, &app, [&app]() {
-                            app.quit();
-                        });
+                        poll_screenshot_and_exit(path, "interval screenshot", 5000, *any_failed);
                     }
                 });
 
@@ -475,7 +533,7 @@ int main(int argc, char** argv) {
                                    std::cout << "interval screenshot: no first frame after "
                                              << kIntervalFirstFrameDeadlineS << "s, quitting"
                                              << std::endl;
-                                   app.quit();
+                                   app.exit(1);
                                });
             QObject::connect(sv,
                              &scenebackend::SceneObject::sceneLoadFailed,
@@ -484,7 +542,7 @@ int main(int argc, char** argv) {
                                  if (clock->started()) return;
                                  std::cout << "interval screenshot: scene load failed ("
                                            << reason.toStdString() << "), quitting" << std::endl;
-                                 app.quit();
+                                 app.exit(1);
                              });
 
             QObject::connect(sv,
@@ -502,29 +560,15 @@ int main(int argc, char** argv) {
                                  });
                              });
         } else if (! screenshot_path.empty()) {
-            // Polls screenshotDone() every 20ms and force-quits after 30s
-            // regardless — shared by both capture modes below.  Bumped to
-            // 30s so heavy scenes (~80 effects, ~200 shaders — SAO,
-            // Cyberpunk Lucy, NieR 2B) have time to finish parsing before
-            // main unwinds. Otherwise the parser thread is still mid-Parse
-            // when atexit handlers fire and tear down glslang's static
-            // keyword unordered_set, producing a teardown UAF in
-            // tokenizeIdentifier.  See glslang-thread-safety.md.
-            auto arm_poll = [sv, &app]() {
-                auto* poll = new QTimer(&app);
-                QObject::connect(poll, &QTimer::timeout, [sv, poll, &app]() {
-                    bool done = false;
-                    QMetaObject::invokeMethod(
-                        sv, "screenshotDone", Qt::DirectConnection, Q_RETURN_ARG(bool, done));
-                    if (done) {
-                        poll->stop();
-                        app.quit();
-                    }
-                });
-                poll->start(20);
-                QTimer::singleShot(30000, &app, [&app]() {
-                    app.quit();
-                });
+            // Polls screenshotDone() every 20ms and force-quits with rc=1 after
+            // 30s — shared by both capture modes below.  Bumped to 30s so heavy
+            // scenes (~80 effects, ~200 shaders — SAO, Cyberpunk Lucy, NieR 2B)
+            // have time to finish parsing before main unwinds. Otherwise the
+            // parser thread is still mid-Parse when atexit handlers fire and
+            // tear down glslang's static keyword unordered_set, producing a
+            // teardown UAF in tokenizeIdentifier.
+            auto arm_poll = [poll_screenshot_and_exit, screenshot_path]() {
+                poll_screenshot_and_exit(screenshot_path, "screenshot", 30000, false);
             };
 
             int32_t at_frame = program.get<int32_t>(OPT_SCREENSHOT_AT_FRAME);

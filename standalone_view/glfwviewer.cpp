@@ -8,6 +8,7 @@
 #define GLFW_INCLUDE_VULKAN
 #include <GLFW/glfw3.h>
 #include <atomic>
+#include <memory>
 #include "arg.hpp"
 #include "pause_toggle.hpp"
 #include "screenshot_clock.hpp"
@@ -248,6 +249,7 @@ int main(int argc, char** argv) {
     std::string screenshot_path = program.get<std::string>(OPT_SCREENSHOT);
     double      interval_s      = program.get<double>(OPT_SCREENSHOT_INTERVAL);
     double      max_time_s      = program.get<double>(OPT_SCREENSHOT_MAX_TIME);
+    auto        exit_code       = std::make_shared<std::atomic<int>>(0);
 
     if (! screenshot_path.empty() && interval_s > 0.0) {
         max_time_s = IntervalMaxTimeS(interval_s, max_time_s);
@@ -259,14 +261,15 @@ int main(int argc, char** argv) {
             base = base.substr(0, base.size() - 4);
         }
 
-        screenshot_thread =
-            std::thread([psw, first_frame, stop_token, base, ext, interval_s, max_time_s]() {
+        screenshot_thread = std::thread(
+            [psw, first_frame, stop_token, exit_code, base, ext, interval_s, max_time_s]() {
                 // A slow load or an authored fade-in would otherwise be captured
                 // as black, so the clock starts at the first rendered frame.
                 if (! first_frame->WaitFor(kIntervalFirstFrameDeadlineS)) {
                     if (stop_token->stopped()) return;
                     std::cerr << "no first frame within " << kIntervalFirstFrameDeadlineS
                               << "s; giving up on interval screenshots" << std::endl;
+                    exit_code->store(1, std::memory_order_release);
                     if (GLFWwindow* win = g_window.load()) glfwSetWindowShouldClose(win, GLFW_TRUE);
                     glfwPostEmptyEvent();
                     return;
@@ -285,7 +288,7 @@ int main(int argc, char** argv) {
                     psw->requestScreenshot(path);
                     // Wait for the backend to write it out before scheduling the
                     // next one, so two requests never collide.
-                    PollUntil(
+                    const bool finished = PollUntil(
                         [psw] {
                             return psw->screenshotDone();
                         },
@@ -293,6 +296,13 @@ int main(int argc, char** argv) {
                         std::chrono::milliseconds(10),
                         *stop_token);
                     if (stop_token->stopped()) return;
+                    if (! finished) {
+                        std::cerr << "interval screenshot timed out: " << path << std::endl;
+                        exit_code->store(1, std::memory_order_release);
+                    } else if (! psw->screenshotOk()) {
+                        std::cerr << "interval screenshot failed: " << path << std::endl;
+                        exit_code->store(1, std::memory_order_release);
+                    }
                     if (IntervalWindowDone((int64_t)elapsed_ms, max_time_s)) break;
                     next_at += std::chrono::milliseconds((int64_t)(interval_s * 1000.0));
                     if (stop_token->WaitUntil(next_at)) return;
@@ -302,42 +312,51 @@ int main(int argc, char** argv) {
             });
     } else if (! screenshot_path.empty()) {
         int32_t at_frame  = program.get<int32_t>(OPT_SCREENSHOT_AT_FRAME);
-        screenshot_thread = std::thread([psw, stop_token, screenshot_path, &program, at_frame]() {
-            if (at_frame > 0) {
-                // Frame-exact capture: the render thread fires the readback when
-                // its monotonic frame counter reaches `at_frame`.  Deterministic
-                // and race-free, so a slow cold run and a fast warm run capture
-                // the SAME scene-frame regardless of wall-clock / shader compile
-                // time — the byte-identical warm==cold prerequisite.
-                psw->requestScreenshotAtFrame(screenshot_path, (uint64_t)at_frame);
-            } else {
-                int32_t frames_to_wait = program.get<int32_t>(OPT_SCREENSHOT_FRAMES);
-                if (frames_to_wait < 1) frames_to_wait = 30;
-                // A simple wall-clock wait tied to --fps gives enough frames
-                // without a frame counter hook.  At default 60fps, 30 frames
-                // ~ 0.5s.  (Not reproducible run-to-run — use --screenshot-at-frame
-                // with --deterministic for that.)
-                const int32_t fps          = FpsOrDefault(program.get<int32_t>(OPT_FPS));
-                double wait_seconds = (double)frames_to_wait / (double)fps + 0.3;
-                if (stop_token->WaitFor(std::chrono::milliseconds((int64_t)(wait_seconds * 1000))))
-                    return;
-                psw->requestScreenshot(screenshot_path);
-            }
-            // Poll for completion.  Frame-exact mode may legitimately wait a
-            // long time for a high target frame after a slow cold compile, so
-            // give it a longer cap (30s) than the wall-clock path (5s).
-            int max_polls = at_frame > 0 ? 3000 : 500; // *10ms
-            PollUntil(
-                [psw] {
-                    return psw->screenshotDone();
-                },
-                max_polls,
-                std::chrono::milliseconds(10),
-                *stop_token);
-            if (stop_token->stopped()) return;
-            if (GLFWwindow* win = g_window.load()) glfwSetWindowShouldClose(win, GLFW_TRUE);
-            glfwPostEmptyEvent();
-        });
+        screenshot_thread =
+            std::thread([psw, stop_token, exit_code, screenshot_path, &program, at_frame]() {
+                if (at_frame > 0) {
+                    // Frame-exact capture: the render thread fires the readback when
+                    // its monotonic frame counter reaches `at_frame`.  Deterministic
+                    // and race-free, so a slow cold run and a fast warm run capture
+                    // the SAME scene-frame regardless of wall-clock / shader compile
+                    // time — the byte-identical warm==cold prerequisite.
+                    psw->requestScreenshotAtFrame(screenshot_path, (uint64_t)at_frame);
+                } else {
+                    int32_t frames_to_wait = program.get<int32_t>(OPT_SCREENSHOT_FRAMES);
+                    if (frames_to_wait < 1) frames_to_wait = 30;
+                    // A simple wall-clock wait tied to --fps gives enough frames
+                    // without a frame counter hook.  At default 60fps, 30 frames
+                    // ~ 0.5s.  (Not reproducible run-to-run — use --screenshot-at-frame
+                    // with --deterministic for that.)
+                    const int32_t fps          = FpsOrDefault(program.get<int32_t>(OPT_FPS));
+                    double        wait_seconds = (double)frames_to_wait / (double)fps + 0.3;
+                    if (stop_token->WaitFor(
+                            std::chrono::milliseconds((int64_t)(wait_seconds * 1000))))
+                        return;
+                    psw->requestScreenshot(screenshot_path);
+                }
+                // Poll for completion.  Frame-exact mode may legitimately wait a
+                // long time for a high target frame after a slow cold compile, so
+                // give it a longer cap (30s) than the wall-clock path (5s).
+                int        max_polls = at_frame > 0 ? 3000 : 500; // *10ms
+                const bool finished  = PollUntil(
+                    [psw] {
+                        return psw->screenshotDone();
+                    },
+                    max_polls,
+                    std::chrono::milliseconds(10),
+                    *stop_token);
+                if (stop_token->stopped()) return;
+                if (! finished) {
+                    std::cerr << "screenshot timed out: " << screenshot_path << std::endl;
+                    exit_code->store(1, std::memory_order_release);
+                } else if (! psw->screenshotOk()) {
+                    std::cerr << "screenshot failed: " << screenshot_path << std::endl;
+                    exit_code->store(1, std::memory_order_release);
+                }
+                if (GLFWwindow* win = g_window.load()) glfwSetWindowShouldClose(win, GLFW_TRUE);
+                glfwPostEmptyEvent();
+            });
     }
 
     while (! glfwWindowShouldClose(window)) {
@@ -358,5 +377,5 @@ int main(int argc, char** argv) {
     // wgl.Clear();
     glfwDestroyWindow(window);
     glfwTerminate();
-    return 0;
+    return exit_code->load(std::memory_order_acquire);
 }

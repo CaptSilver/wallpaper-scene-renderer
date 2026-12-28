@@ -36,6 +36,7 @@
 #include "PrePass.hpp"
 #include "FinPass.hpp"
 #include "VulkanRender/ReadbackPixels.hpp"
+#include "VulkanRender/ScreenshotState.hpp"
 #include "SwapchainRecreate.hpp"
 #include "CustomShaderPass.hpp"
 #include "SkyboxPass.hpp"
@@ -256,10 +257,9 @@ struct VulkanRender::Impl {
     std::unordered_set<ResidencyKey> m_rewritten_last_frame;
 
     // Screenshot request.  Set from any thread via setScreenshotPath;
-    // consumed on the render thread inside drawFrameSwapchain after WaitIdle.
-    std::mutex        m_screenshot_mutex;
-    std::string       m_pending_screenshot_path;
-    std::atomic<bool> m_screenshot_done { false };
+    // consumed on the render thread inside drawFrameSwapchain / drawFrameOffscreen
+    // after WaitIdle.  Tracks per-request sequence and write outcome.
+    ScreenshotState m_screenshot;
 
     // Per-pass RT dump request.  When set, after the next frame's WaitIdle
     // we iterate every CustomShaderPass, read back its output image, and
@@ -446,16 +446,20 @@ static bool writeSwapchainToPPM(Device& device, VkImage swap_image, VkFormat swa
         staging.handle.UnMapMemory();
         return false;
     }
-    std::fprintf(f, "P6\n%u %u\n255\n", width, height);
+    bool write_ok = std::fprintf(f, "P6\n%u %u\n255\n", width, height) > 0;
 
     const auto*          pixels = static_cast<const uint8_t*>(mapped);
     std::vector<uint8_t> row(static_cast<size_t>(width) * 3);
-    for (uint32_t y = 0; y < height; y++) {
+    for (uint32_t y = 0; y < height && write_ok; y++) {
         SwapchainRowToRGB8(pixels + (size_t)y * width * bpp, swap_format, width, row.data());
-        std::fwrite(row.data(), 1, row.size(), f);
+        if (std::fwrite(row.data(), 1, row.size(), f) != row.size()) write_ok = false;
     }
-    std::fclose(f);
+    if (std::fclose(f) != 0) write_ok = false;
     staging.handle.UnMapMemory();
+    if (! write_ok) {
+        LOG_ERROR("Screenshot: failed writing '%s'", path.c_str());
+        return false;
+    }
 
     LOG_NOTICE("Screenshot saved: %s (%ux%u)", path.c_str(), width, height);
     return true;
@@ -463,17 +467,11 @@ static bool writeSwapchainToPPM(Device& device, VkImage swap_image, VkFormat swa
 
 void VulkanRender::Impl::takeScreenshotIfRequested(VkImage swap_image, VkFormat swap_format,
                                                    uint32_t width, uint32_t height) {
-    std::string path;
-    {
-        std::lock_guard<std::mutex> lk(m_screenshot_mutex);
-        path = std::move(m_pending_screenshot_path);
-        m_pending_screenshot_path.clear();
-    }
-    if (path.empty()) return;
-    const auto layout =
-        readbackLayout(classifyPresentTarget(m_with_surface, m_ex_swapchain != nullptr));
-    writeSwapchainToPPM(*m_device, swap_image, swap_format, width, height, layout, path);
-    m_screenshot_done.store(true, std::memory_order_release);
+    m_screenshot.runIfPending([&](const std::string& path) {
+        const auto layout =
+            readbackLayout(classifyPresentTarget(m_with_surface, m_ex_swapchain != nullptr));
+        return writeSwapchainToPPM(*m_device, swap_image, swap_format, width, height, layout, path);
+    });
 }
 
 // Per-pass dump state.  CustomShaderPass::execute pushes an entry + records
@@ -852,14 +850,9 @@ void VulkanRender::UpdateCameraFillMode(Scene& scene, wallpaper::FillMode fill) 
 
 wallpaper::ExSwapchain* VulkanRender::exSwapchain() const { return pImpl->m_ex_swapchain.get(); };
 
-void VulkanRender::setScreenshotPath(const std::string& path) {
-    std::lock_guard<std::mutex> lk(pImpl->m_screenshot_mutex);
-    pImpl->m_pending_screenshot_path = path;
-    pImpl->m_screenshot_done.store(false, std::memory_order_release);
-}
-bool VulkanRender::screenshotDone() const {
-    return pImpl->m_screenshot_done.load(std::memory_order_acquire);
-}
+void VulkanRender::setScreenshotPath(const std::string& path) { pImpl->m_screenshot.request(path); }
+bool VulkanRender::screenshotDone() const { return pImpl->m_screenshot.done(); }
+bool VulkanRender::screenshotOk() const { return pImpl->m_screenshot.ok(); }
 
 void VulkanRender::setPassDumpDir(const std::string& dir) {
     std::lock_guard<std::mutex> lk(pImpl->m_pass_dump_mutex);
@@ -1339,10 +1332,7 @@ bool VulkanRender::Impl::runSlotFenceCycle(RenderingResources&              rr,
 }
 
 bool VulkanRender::Impl::readbackPending() {
-    {
-        std::lock_guard<std::mutex> lock(m_screenshot_mutex);
-        if (! m_pending_screenshot_path.empty()) return true;
-    }
+    if (m_screenshot.hasPending()) return true;
     {
         std::lock_guard<std::mutex> lock(m_pass_dump_mutex);
         return ! m_pending_pass_dump_dir.empty();
