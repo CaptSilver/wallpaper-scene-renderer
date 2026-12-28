@@ -953,10 +953,7 @@ private:
                 for (auto& [id, newSize] : batch.pointsize) {
                     for (auto& tl : scene->textLayers) {
                         if (tl.id != id) continue;
-                        if (newSize > 0.0f && std::abs(tl.pointsize - newSize) > 0.01f) {
-                            tl.pointsize      = newSize;
-                            tl.pointsizeDirty = true;
-                        }
+                        if (ApplyRuntimePointsize(tl.pointsize, newSize)) tl.pointsizeDirty = true;
                         break;
                     }
                 }
@@ -3134,11 +3131,13 @@ bool MainHandler::applyUserPropsRuntime(const std::string& newJson) {
 
     m_render_handler->postUserPropUniforms(scene, props);
 
-    // Text layers bound to a pointsize property.  The layer itself belongs to
-    // the render thread (its drain writes pointsize and currentText), so this
-    // only posts the new size; the drain re-rasters with the text it holds.
+    // Growable text layers bound to a pointsize property.  Non-growable layers
+    // (effect chains) trigger a scene reload below instead of clipping in place.
+    // The layer itself belongs to the render thread (its drain writes pointsize
+    // and currentText), so this only posts the new size; the drain re-rasters
+    // with the text it holds.
     for (const auto& tl : scene.textLayers) {
-        if (tl.pointsizeUserProp.empty()) continue;
+        if (! tl.growable || tl.pointsizeUserProp.empty()) continue;
         if (! props.contains(tl.pointsizeUserProp)) continue;
         try {
             const float newPointsize = props[tl.pointsizeUserProp].get<float>();
@@ -3195,6 +3194,7 @@ std::set<std::string> activeUserPropBindingNames(const std::set<std::string>& al
     std::set<std::string> active;
     for (const auto& name : allPropNames) {
         if (wek::userPropHasRuntimeBinding(scene, name) || wek::userPropHasStaticUse(scene, name) ||
+            wek::userPropHasFixedTextPointsize(scene, name) ||
             wek::userPropReferencedInScript(scene, name))
             active.insert(name);
     }

@@ -4217,6 +4217,11 @@ void assembleTextEffectChain(ParseContext& context, const wpscene::WPTextObject&
 // and dropped every update silently.
 void registerTextLayerInfo(ParseContext& context, const wpscene::WPTextObject& textObj,
                            TextLayerInfo&& tli) {
+    // Effect-chain text layers cut their ping-pong render targets from the
+    // parse-time canvas and cannot grow at runtime, so a pointsize user
+    // property on one must reload the scene instead of clipping.
+    if (! tli.growable && ! tli.pointsizeUserProp.empty())
+        recordUserPropStaticUse(tli.pointsizeUserProp, "pointsize");
     context.scene->SetTextLayerBox(tli.id, tli.layoutW, tli.layoutH);
     context.scene->textLayers.push_back(std::move(tli));
     LOG_INFO("  registered text layer id=%d for script evaluation%s",

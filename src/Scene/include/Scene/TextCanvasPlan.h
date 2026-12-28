@@ -170,8 +170,8 @@ inline TextCanvasGrowth GrowTextCanvas(const TextCanvasPlan& cur, i32 needW, i32
 inline TextCanvasPlan ReplanForPointsize(const TextCanvasPlan& cur, i32 contentW, i32 contentH,
                                          i32 rowPitch, double emUnits, const TextLimits& limits,
                                          i32 limW = kMaxTextGrowUnits, i32 limH = kMaxTextGrowUnits,
-                                         bool* capped = nullptr) {
-    const auto fresh = PlanTextCanvas(contentW, contentH, rowPitch, emUnits, limits);
+                                         bool* capped = nullptr, TextPadding padding = {}) {
+    const auto fresh = PlanTextCanvas(contentW, contentH, rowPitch, emUnits, limits, padding);
     if (capped) *capped = fresh.boxW > limW || fresh.boxH > limH;
     return FinishTextCanvasPlan(std::max(cur.boxW, std::min(fresh.boxW, limW)),
                                 std::max(cur.boxH, std::min(fresh.boxH, limH)),

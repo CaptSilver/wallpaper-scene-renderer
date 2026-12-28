@@ -109,7 +109,8 @@ inline TextRasterOutcome RasterizeTextLayerGrowing(TextLayerInfo& tl, const std:
                                                    tl.limits,
                                                    limW,
                                                    limH,
-                                                   &replanCapped);
+                                                   &replanCapped,
+                                                   tl.padding);
             if (replanCapped)
                 LOG_INFO("text layer id=%d point-size re-plan held to its growth budget %dx%d",
                          tl.id,

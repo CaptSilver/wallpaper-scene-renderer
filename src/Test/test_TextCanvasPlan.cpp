@@ -339,6 +339,36 @@ TEST_SUITE("TextCanvasPlan") {
         CHECK(r.marginY == 40);
     }
 
+    TEST_CASE("a pointsize re-plan forwards explicit authored padding") {
+        auto cur = PlanTextCanvas(100, 40, 40, 30.0, TextLimits {}, { 50, 10 });
+        auto r   = ReplanForPointsize(cur,
+                                      200,
+                                      80,
+                                      80,
+                                      60.0,
+                                      TextLimits {},
+                                      kMaxTextGrowUnits,
+                                      kMaxTextGrowUnits,
+                                      nullptr,
+                                      TextPadding { 50, 10 });
+        CHECK(r.marginX == 50);
+        CHECK(r.marginY == 10);
+
+        auto mixedCur = PlanTextCanvas(100, 40, 40, 30.0, TextLimits {}, { 0, 10 });
+        auto mixed    = ReplanForPointsize(mixedCur,
+                                           200,
+                                           80,
+                                           80,
+                                           60.0,
+                                           TextLimits {},
+                                           kMaxTextGrowUnits,
+                                           kMaxTextGrowUnits,
+                                           nullptr,
+                                           TextPadding { 0, 10 });
+        CHECK(mixed.marginX == 40);
+        CHECK(mixed.marginY == 10);
+    }
+
     TEST_CASE("huge padding clamps to the growth limit without overflowing canvas units") {
         auto p = PlanTextCanvas(100, 40, 40, 30.0, TextLimits {}, { 2000000000, 2000000000 });
         CHECK(p.marginX >= 0);

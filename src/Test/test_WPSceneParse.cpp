@@ -5653,6 +5653,70 @@ void main() {
         }
     }
 
+    TEST_CASE("an effect-chain text layer pointsize binding is recorded as static and reloads") {
+        const auto fontPath =
+            wallpaper::test::test_data_root() / "fonts" / "RobotoMono-Regular.ttf";
+        if (! wallpaper::test::font_fixtures_present()) {
+            MESSAGE("skipped: missing font fixture " << fontPath);
+            return;
+        }
+        std::ifstream fontIn(fontPath, std::ios::binary);
+        REQUIRE_MESSAGE(fontIn.good(), "missing font fixture " << fontPath);
+        const std::string fontBytes((std::istreambuf_iterator<char>(fontIn)),
+                                    std::istreambuf_iterator<char>());
+
+        auto textObj = [](int id, const char* name, const std::string& extra) {
+            return R"JSON({ "id": )JSON" + std::to_string(id) + R"JSON(, "name": ")JSON" + name +
+                   R"JSON(", "origin": "100 200 0", "scale": "1 1 1", "angles": "0 0 0",
+      "size": "256 64", "font": "fonts/RobotoMono-Regular.ttf",
+      "pointsize": { "user": "sizeprop", "value": 24 },
+      "text": { "value": "12:00" }, "visible": true)JSON" +
+                   extra + " }";
+        };
+        const std::string fx = R"JSON(, "effects": [ { "id": 10, "name": "tint", "visible": true,
+            "file": "effects/tint.json" } ])JSON";
+
+        SUBCASE("effect-chain text layer alone records static use and forces reload") {
+            auto scene = parseStaticUseScene(textObj(720, "fx_text", fx),
+                                             R"({"sizeprop":{"value":24,"type":"slider"}})",
+                                             { { "/fonts/RobotoMono-Regular.ttf", fontBytes },
+                                               { "/effects/tint.json", kEffectFileJson } });
+            REQUIRE(scene != nullptr);
+            REQUIRE(scene->textLayers.size() == 1u);
+            CHECK_FALSE(scene->textLayers[0].growable);
+            CHECK(scene->textLayers[0].pointsizeUserProp == "sizeprop");
+            CHECK(scene->userPropStaticUses.count("sizeprop") == 1u);
+            if (scene->userPropStaticUses.count("sizeprop") == 1u)
+                CHECK(scene->userPropStaticUses.at("sizeprop").count("pointsize") == 1u);
+            CHECK(wek::userPropsNeedingReload(*scene, { "sizeprop" }) ==
+                  std::vector<std::string> { "sizeprop" });
+        }
+
+        SUBCASE("effect-chain text layer sharing property with a growable layer still reloads") {
+            auto scene = parseStaticUseScene(textObj(720, "fx_text", fx) + ", " +
+                                                 textObj(721, "plain_text", ""),
+                                             R"({"sizeprop":{"value":24,"type":"slider"}})",
+                                             { { "/fonts/RobotoMono-Regular.ttf", fontBytes },
+                                               { "/effects/tint.json", kEffectFileJson } });
+            REQUIRE(scene != nullptr);
+            REQUIRE(scene->textLayers.size() == 2u);
+            CHECK(scene->userPropStaticUses.count("sizeprop") == 1u);
+            CHECK(wek::userPropsNeedingReload(*scene, { "sizeprop" }) ==
+                  std::vector<std::string> { "sizeprop" });
+        }
+
+        SUBCASE("growable text layer alone does not trigger reload") {
+            auto scene = parseStaticUseScene(textObj(721, "plain_text", ""),
+                                             R"({"sizeprop":{"value":24,"type":"slider"}})",
+                                             { { "/fonts/RobotoMono-Regular.ttf", fontBytes } });
+            REQUIRE(scene != nullptr);
+            REQUIRE(scene->textLayers.size() == 1u);
+            CHECK(scene->textLayers[0].growable);
+            CHECK(scene->userPropStaticUses.count("sizeprop") == 0u);
+            CHECK(wek::userPropsNeedingReload(*scene, { "sizeprop" }).empty());
+        }
+    }
+
     TEST_CASE("fields parsing consumes once are static uses") {
         SUBCASE("an object color") {
             auto scene = parseStaticUseScene(

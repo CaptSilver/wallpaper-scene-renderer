@@ -153,6 +153,38 @@ TEST_SUITE("UserPropRuntimeUpdate") {
         CHECK(wek::userPropStaticFields(scene, "p") == "color, parallaxDepth");
         CHECK(wek::userPropStaticFields(scene, "unknown").empty());
     }
+
+    TEST_CASE("a non-growable text pointsize binding is not live and forces reload") {
+        Scene         scene;
+        TextLayerInfo text;
+        text.growable          = false;
+        text.pointsizeUserProp = "clocksize";
+        scene.textLayers.push_back(text);
+
+        CHECK_FALSE(wek::userPropHasRuntimeBinding(scene, "clocksize"));
+        CHECK(wek::userPropsNeedingReload(scene, { "clocksize" }) ==
+              std::vector<std::string> { "clocksize" });
+    }
+
+    TEST_CASE("a non-growable text pointsize forces reload even when shared with live bindings") {
+        Scene scene;
+        auto  mesh = std::make_shared<SceneMesh>();
+        mesh->AddMaterial(SceneMaterial {});
+        scene.userPropUniformBindings["sharedsize"].push_back({ mesh, "g_Size" });
+
+        TextLayerInfo fixedText;
+        fixedText.growable          = false;
+        fixedText.pointsizeUserProp = "sharedsize";
+        TextLayerInfo liveText;
+        liveText.growable          = true;
+        liveText.pointsizeUserProp = "sharedsize";
+        scene.textLayers.push_back(fixedText);
+        scene.textLayers.push_back(liveText);
+
+        CHECK(wek::userPropHasRuntimeBinding(scene, "sharedsize"));
+        CHECK(wek::userPropsNeedingReload(scene, { "sharedsize" }) ==
+              std::vector<std::string> { "sharedsize" });
+    }
 }
 
 TEST_SUITE("ResolveVisibilityFromJson") {

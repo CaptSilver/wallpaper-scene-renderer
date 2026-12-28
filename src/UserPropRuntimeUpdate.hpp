@@ -3,8 +3,8 @@
 // Deciding whether a user-property change can be applied to the live scene.
 //
 // The parser records three kinds of runtime binding: a layer's `visible` field,
-// re-resolved against the property, and a shader uniform fed by it.  Text
-// layers additionally re-rasterise when their pointsize property moves.
+// re-resolved against the property, and a shader uniform fed by it.  Growable
+// text layers additionally re-rasterise when their pointsize property moves.
 // Everything else a property feeds is baked in at parse time (an object's
 // color, a texture variant, a property script's scriptProperties, which are
 // seeded once when the script is compiled, ...), and the parser lists those in
@@ -60,7 +60,19 @@ inline bool userPropHasRuntimeBinding(const Scene& scene, const std::string& nam
     if (scene.userPropEffectVisBindings.count(name) != 0) return true;
     if (scene.userPropUniformBindings.count(name) != 0) return true;
     for (const auto& tl : scene.textLayers) {
-        if (tl.pointsizeUserProp == name) return true;
+        if (tl.growable && tl.pointsizeUserProp == name) return true;
+    }
+    return false;
+}
+
+// True when any non-growable text layer (for example one with an effect chain
+// whose ping-pong render targets are fixed to the parse-time canvas) binds
+// `name` to its pointsize.  Updating such a layer in place clips enlarged
+// glyphs, so changing `name` must reload even when another live binding shares
+// the property.
+inline bool userPropHasFixedTextPointsize(const Scene& scene, const std::string& name) {
+    for (const auto& tl : scene.textLayers) {
+        if (! tl.growable && tl.pointsizeUserProp == name) return true;
     }
     return false;
 }
@@ -92,7 +104,8 @@ inline std::vector<std::string> userPropsNeedingReload(const Scene&             
                                                        const std::vector<std::string>& changed) {
     std::vector<std::string> needReload;
     for (const auto& name : changed) {
-        if (! userPropHasRuntimeBinding(scene, name) || userPropHasStaticUse(scene, name))
+        if (! userPropHasRuntimeBinding(scene, name) || userPropHasStaticUse(scene, name) ||
+            userPropHasFixedTextPointsize(scene, name))
             needReload.push_back(name);
     }
     return needReload;

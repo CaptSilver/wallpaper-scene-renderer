@@ -3,6 +3,7 @@
 #include <cmath>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <string>
 
 #include "Scene/Scene.h"
@@ -275,6 +276,58 @@ TEST_SUITE("TextLayerGrowth" * doctest::skip(! wallpaper::test::font_fixtures_pr
         CHECK(out.image->header.width == f.tl.canvas.texW);
     }
 
+    TEST_CASE("a pointsize re-plan preserves authored padding smaller than the default margin") {
+        Fixture f;
+        f.tl.padding  = { 50, 10 };
+        const auto e0 = WPTextRenderer::MeasureTextBox(
+            f.tl.fontData, f.tl.pointsize, f.tl.unitsPerPoint, f.tl.currentText, f.tl.limits);
+        f.tl.canvas = PlanTextCanvas(e0.width,
+                                     e0.height,
+                                     e0.rowPitch,
+                                     TextEmUnits(f.tl.pointsize, f.tl.unitsPerPoint),
+                                     f.tl.limits,
+                                     f.tl.padding);
+        REQUIRE(f.tl.canvas.marginX == 50);
+        REQUIRE(f.tl.canvas.marginY == 10);
+
+        f.tl.pointsize      = 20.0f;
+        f.tl.pointsizeDirty = true;
+        const auto e1       = WPTextRenderer::MeasureTextBox(
+            f.tl.fontData, f.tl.pointsize, f.tl.unitsPerPoint, "hi", f.tl.limits);
+        REQUIRE(TextCanvasMargin(e1.rowPitch) > 10);
+
+        auto out = RasterizeTextLayerGrowing(f.tl, "hi");
+        REQUIRE(out.image);
+        CHECK(out.plan.marginX == 50);
+        CHECK(out.plan.marginY == 10);
+    }
+
+    TEST_CASE("a pointsize re-plan grows a zero-padding axis while keeping an explicit axis") {
+        Fixture f;
+        f.tl.padding  = { 0, 10 };
+        const auto e0 = WPTextRenderer::MeasureTextBox(
+            f.tl.fontData, f.tl.pointsize, f.tl.unitsPerPoint, f.tl.currentText, f.tl.limits);
+        f.tl.canvas = PlanTextCanvas(e0.width,
+                                     e0.height,
+                                     e0.rowPitch,
+                                     TextEmUnits(f.tl.pointsize, f.tl.unitsPerPoint),
+                                     f.tl.limits,
+                                     f.tl.padding);
+        REQUIRE(f.tl.canvas.marginY == 10);
+
+        f.tl.pointsize      = 20.0f;
+        f.tl.pointsizeDirty = true;
+        const auto e1       = WPTextRenderer::MeasureTextBox(
+            f.tl.fontData, f.tl.pointsize, f.tl.unitsPerPoint, "hi", f.tl.limits);
+        const i32 expectedDefault = TextCanvasMargin(e1.rowPitch);
+        REQUIRE(expectedDefault > 10);
+
+        auto out = RasterizeTextLayerGrowing(f.tl, "hi");
+        REQUIRE(out.image);
+        CHECK(out.plan.marginX == expectedDefault);
+        CHECK(out.plan.marginY == 10);
+    }
+
     // A layer whose effect chain cuts its render targets from the parse-time
     // canvas cannot be replaced at runtime: it clips instead.
     TEST_CASE("a layer that is not growable keeps its canvas and clips") {
@@ -501,5 +554,57 @@ TEST_SUITE("TextPointsizePost") {
 
     TEST_CASE("a size that is not a number is never posted") {
         CHECK_FALSE(NextPointsizePost(10.0f, std::nanf("")).has_value());
+    }
+
+    TEST_CASE("infinite sizes are never posted") {
+        const float inf = std::numeric_limits<float>::infinity();
+        CHECK_FALSE(NextPointsizePost(10.0f, inf).has_value());
+        CHECK_FALSE(NextPointsizePost(10.0f, -inf).has_value());
+    }
+
+    TEST_CASE("oversized finite sizes clamp to the growth limit and deduplicate") {
+        const auto first = NextPointsizePost(10.0f, 1e9f);
+        REQUIRE(first.has_value());
+        CHECK(*first == doctest::Approx(static_cast<float>(kMaxTextGrowUnits)));
+        CHECK_FALSE(NextPointsizePost(*first, 2e9f).has_value());
+    }
+
+    TEST_CASE("SanitizeRuntimePointsize rejects non-finite and non-positive values and clamps") {
+        const float inf = std::numeric_limits<float>::infinity();
+        CHECK_FALSE(SanitizeRuntimePointsize(0.0f).has_value());
+        CHECK_FALSE(SanitizeRuntimePointsize(-1.0f).has_value());
+        CHECK_FALSE(SanitizeRuntimePointsize(inf).has_value());
+        CHECK_FALSE(SanitizeRuntimePointsize(-inf).has_value());
+        CHECK_FALSE(SanitizeRuntimePointsize(std::nanf("")).has_value());
+
+        const auto ok = SanitizeRuntimePointsize(24.5f);
+        REQUIRE(ok.has_value());
+        CHECK(*ok == doctest::Approx(24.5f));
+
+        const auto clamped = SanitizeRuntimePointsize(1e9f);
+        REQUIRE(clamped.has_value());
+        CHECK(*clamped == doctest::Approx(static_cast<float>(kMaxTextGrowUnits)));
+    }
+
+    TEST_CASE(
+        "ApplyRuntimePointsize ignores invalid sizes, clamps huge ones, and tracks threshold") {
+        const float inf = std::numeric_limits<float>::infinity();
+        float       cur = 10.0f;
+
+        CHECK_FALSE(ApplyRuntimePointsize(cur, inf));
+        CHECK_FALSE(ApplyRuntimePointsize(cur, -inf));
+        CHECK_FALSE(ApplyRuntimePointsize(cur, std::nanf("")));
+        CHECK_FALSE(ApplyRuntimePointsize(cur, 0.0f));
+        CHECK_FALSE(ApplyRuntimePointsize(cur, -5.0f));
+        CHECK_FALSE(ApplyRuntimePointsize(cur, 10.005f));
+        CHECK(cur == doctest::Approx(10.0f));
+
+        CHECK(ApplyRuntimePointsize(cur, 18.0f));
+        CHECK(cur == doctest::Approx(18.0f));
+
+        CHECK(ApplyRuntimePointsize(cur, 1e9f));
+        CHECK(cur == doctest::Approx(static_cast<float>(kMaxTextGrowUnits)));
+        CHECK_FALSE(ApplyRuntimePointsize(cur, 2e9f));
+        CHECK(cur == doctest::Approx(static_cast<float>(kMaxTextGrowUnits)));
     }
 }
