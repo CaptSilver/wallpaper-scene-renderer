@@ -182,9 +182,7 @@ bool UploadTextLayerRaster(Scene& scene, TextLayerInfo& tl, TextRasterOutcome& o
     if (auto* parser = dynamic_cast<WPTexImageParser*>(scene.imageParser.get()))
         parser->RegisterImage(tl.textureKey, out.image);
 
-    tl.canvas    = out.plan;
-    tl.texWidth  = out.plan.texW;
-    tl.texHeight = out.plan.texH;
+    tl.canvas = out.plan;
     if (! ApplyTextCanvasToNode(tl, out.plan) || ! render.rewriteNodeMesh(tl.node))
         LOG_ERROR("text layer id=%d grew its texture but its card could not be refreshed", tl.id);
     PublishTextLayerBox(scene, tl, out);

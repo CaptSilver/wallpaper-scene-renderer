@@ -55,8 +55,6 @@ struct TextLayerInfo {
                           // when the JS proxy swaps the font at runtime.
     float       pointsize;
     float       initialPointsize { 0.0f }; // as parsed; never written after
-    i32         texWidth;
-    i32         texHeight;
     // The editor's padding round the text box, per axis, in layer units; zero for
     // a layer that draws straight to the screen.
     TextPadding padding;
@@ -66,7 +64,7 @@ struct TextLayerInfo {
     i32        layoutW { 0 }, layoutH { 0 };
     TextLimits limits; // authored width/row limits, applied on every re-raster
     // Every layer draws into a canvas planned at parse from the layout of its
-    // text (see PlanTextCanvas).  Its extent is texWidth x texHeight.  A
+    // text (see PlanTextCanvas).  Its extent is canvas.texW x canvas.texH.  A
     // growable layer replaces it when text outgrows it and is clipped only past
     // the growth limits; a layer whose effect chain cuts its render targets from
     // the canvas is not growable and clips instead.

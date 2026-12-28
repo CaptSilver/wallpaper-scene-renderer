@@ -2473,8 +2473,8 @@ TEST_SUITE("WPSceneParser::Parse (end-to-end)") {
                 m.width, m.height, m.rowPitch, TextEmUnits(6.0f, tl.unitsPerPoint), noLimits);
             CHECK(tl.canvas.boxW == expected.boxW);
             CHECK(tl.canvas.boxH == expected.boxH);
-            CHECK(tl.texWidth == expected.texW);
-            CHECK(tl.texHeight == expected.texH);
+            CHECK(tl.canvas.texW == expected.texW);
+            CHECK(tl.canvas.texH == expected.texH);
             // An unlimited layer has room to grow even when it starts short.
             CHECK(tl.canvas.boxW >= static_cast<int>(16 * TextEmUnits(6.0f, tl.unitsPerPoint)));
             CHECK(tl.canvas.boxH >= 2 * m.rowPitch);
@@ -2518,8 +2518,8 @@ TEST_SUITE("WPSceneParser::Parse (end-to-end)") {
             const auto& tl = scene->textLayers[0];
             CHECK(tl.growable);
             CHECK(tl.canvas.boxW >= static_cast<int>(16 * TextEmUnits(6.0f, tl.unitsPerPoint)));
-            CHECK(tl.texWidth > 2);
-            CHECK(tl.texHeight > 2);
+            CHECK(tl.canvas.texW > 2);
+            CHECK(tl.canvas.texH > 2);
         }
 
         const std::string trailEffect = R"("effects": [ { "id": 11, "name": "trail",
@@ -2556,8 +2556,6 @@ TEST_SUITE("WPSceneParser::Parse (end-to-end)") {
             CHECK(tl.canvas.marginY == 12);
             CHECK(tl.canvas.unitsW == bare.boxW + 80);
             CHECK(tl.canvas.unitsH == bare.boxH + 24);
-            CHECK(tl.texWidth == tl.canvas.texW);
-            CHECK(tl.texHeight == tl.canvas.texH);
             CHECK_FALSE(tl.growable);
             CHECK(tl.node == nullptr);
         }

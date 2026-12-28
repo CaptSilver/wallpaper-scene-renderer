@@ -47,8 +47,6 @@ struct Fixture {
             tl.fontData, tl.pointsize, tl.unitsPerPoint, tl.currentText, tl.limits);
         tl.canvas = PlanTextCanvas(
             e.width, e.height, e.rowPitch, TextEmUnits(tl.pointsize, tl.unitsPerPoint), tl.limits);
-        tl.texWidth  = tl.canvas.texW;
-        tl.texHeight = tl.canvas.texH;
 
         node      = std::make_shared<SceneNode>();
         auto mesh = std::make_shared<SceneMesh>();
@@ -332,8 +330,8 @@ TEST_SUITE("TextLayerGrowth" * doctest::skip(! wallpaper::test::font_fixtures_pr
         CHECK(r.reuploads == 0);
         CHECK(r.refreshes == 1);
         CHECK(f.tl.canvas.boxW == out.plan.boxW);
-        CHECK(f.tl.texWidth == out.plan.texW);
-        CHECK(f.tl.texHeight == out.plan.texH);
+        CHECK(f.tl.canvas.texW == out.plan.texW);
+        CHECK(f.tl.canvas.texH == out.plan.texH);
         // halign left: the ink edge stays at the origin, the card gets wider.
         CHECK(f.posX(0) == doctest::Approx(-static_cast<float>(out.plan.marginX)));
         CHECK(f.posX(2) > oldRight);
@@ -478,8 +476,8 @@ TEST_SUITE("TextLayerGrowth" * doctest::skip(! wallpaper::test::font_fixtures_pr
         CHECK(cs.constValuesDirty);
         const auto& v = cs.constValues.at("g_Texture0Resolution");
         CHECK(v.size() >= 2);
-        CHECK(v[0] == doctest::Approx(static_cast<float>(f.tl.texWidth)));
-        CHECK(v[1] == doctest::Approx(static_cast<float>(f.tl.texHeight)));
+        CHECK(v[0] == doctest::Approx(static_cast<float>(f.tl.canvas.texW)));
+        CHECK(v[1] == doctest::Approx(static_cast<float>(f.tl.canvas.texH)));
     }
 }
 

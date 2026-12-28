@@ -321,8 +321,6 @@ TEST_SUITE("RasterizeTextLayer" * doctest::skip(! wallpaper::test::font_fixtures
         tl.halign        = "left";
         tl.valign        = "top";
         tl.canvas        = planFor("Hello", {});
-        tl.texWidth      = tl.canvas.texW;
-        tl.texHeight     = tl.canvas.texH;
         return tl;
     }
 

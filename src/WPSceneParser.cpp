@@ -3978,8 +3978,6 @@ TextLayerInfo buildTextLayerInfo(const wpscene::WPTextObject& textObj, const std
                                    TextEmUnits(tli.pointsize, tli.unitsPerPoint),
                                    tli.limits,
                                    tli.padding);
-    tli.texWidth  = tli.canvas.texW;
-    tli.texHeight = tli.canvas.texH;
     return tli;
 }
 
