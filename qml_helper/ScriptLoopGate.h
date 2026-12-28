@@ -27,6 +27,14 @@ namespace scenebackend
 // The loop runs iff there is something to run AND we are not paused.
 inline bool scriptLoopShouldRun(bool hasStates, bool paused) { return hasStates && ! paused; }
 
+// Whether SceneObject::play() should restart a script loop's QTimer.
+// A loop latched off by the watchdog (`disabled == true`) must stay stopped
+// across pause()/play() cycles so its timer does not wake the GUI thread
+// only to return immediately on the latch.
+inline bool scriptTimerShouldRestart(bool hasTimer, bool disabled, bool isActive) {
+    return hasTimer && ! disabled && ! isActive;
+}
+
 // Does this scene carry any author script at all?  setupTextScripts() builds
 // the QJSEngine and every proxy only when this is true, so a script kind left
 // out of it is silently inert: nothing compiles, nothing logs, and the value it

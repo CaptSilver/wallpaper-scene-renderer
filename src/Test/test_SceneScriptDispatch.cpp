@@ -14,7 +14,9 @@
 
 #include "SceneBackend.hpp"
 #include "SceneScriptBridge.h"
+#include "ScriptLoopGate.h"
 #include "IPropertyDispatchSink.hpp"
+#include "JsWatchdog.h"
 #include "Utils/Logging.h"
 
 // Drives the real 30 Hz SceneScript property/text/color dispatch in
@@ -934,5 +936,143 @@ TEST_SUITE("media state replay for late-loading scenes") {
         startLog(*obj);
         obj->replayMediaStateForTesting();
         CHECK(mediaLog(*obj) == "status:true,props:t/a,thumb:false,play:1,time:12");
+    }
+}
+
+TEST_SUITE("SceneObject pause/play script timer gating") {
+    TEST_CASE("scriptTimerShouldRestart requires an existing, unlatched, stopped timer") {
+        using scenebackend::scriptTimerShouldRestart;
+        CHECK(scriptTimerShouldRestart(/*hasTimer=*/true, /*disabled=*/false, /*isActive=*/false));
+        CHECK_FALSE(scriptTimerShouldRestart(false, false, false));
+        CHECK_FALSE(scriptTimerShouldRestart(true, true, false));
+        CHECK_FALSE(scriptTimerShouldRestart(true, false, true));
+        CHECK_FALSE(scriptTimerShouldRestart(true, true, true));
+    }
+
+    TEST_CASE("pause and play without a scene or timers stay safe no-ops") {
+        RecordingDispatchSink* sink = nullptr;
+        auto                   obj  = makeObj(&sink);
+
+        CHECK_FALSE(obj->isPausedForTesting());
+        obj->pause();
+        CHECK(obj->isPausedForTesting());
+        CHECK_FALSE(obj->propertyTimerActiveForTesting());
+        CHECK_FALSE(obj->textTimerActiveForTesting());
+        CHECK_FALSE(obj->colorTimerActiveForTesting());
+
+        obj->play();
+        CHECK_FALSE(obj->isPausedForTesting());
+        CHECK_FALSE(obj->propertyTimerActiveForTesting());
+        CHECK_FALSE(obj->textTimerActiveForTesting());
+        CHECK_FALSE(obj->colorTimerActiveForTesting());
+    }
+
+    TEST_CASE("pause stops all three script timers and blocks eval; play restarts them") {
+        RecordingDispatchSink* sink = nullptr;
+        auto                   obj  = makeObj(&sink);
+        obj->seedPropertyScriptForTesting(5, Kind::Alpha, "alpha", "(function(v){ return 0.25; })");
+        obj->seedColorScriptForTesting(7, "(function(c){ return new Vec3(0.5, 0.25, 0.1); })");
+        obj->startScriptTimersForTesting();
+
+        REQUIRE(obj->propertyTimerActiveForTesting());
+        REQUIRE(obj->textTimerActiveForTesting());
+        REQUIRE(obj->colorTimerActiveForTesting());
+        REQUIRE_FALSE(obj->isPausedForTesting());
+
+        obj->pause();
+        CHECK(obj->isPausedForTesting());
+        CHECK_FALSE(obj->propertyTimerActiveForTesting());
+        CHECK_FALSE(obj->textTimerActiveForTesting());
+        CHECK_FALSE(obj->colorTimerActiveForTesting());
+
+        // While paused, already-queued ticks stay idle.
+        obj->evaluatePropertyScriptsForTesting();
+        obj->evaluateColorScriptsForTesting();
+        CHECK(sink->calls.empty());
+
+        obj->play();
+        CHECK_FALSE(obj->isPausedForTesting());
+        CHECK(obj->propertyTimerActiveForTesting());
+        CHECK(obj->textTimerActiveForTesting());
+        CHECK(obj->colorTimerActiveForTesting());
+
+        // Calling play() again when already active is a harmless no-op.
+        obj->play();
+        CHECK(obj->propertyTimerActiveForTesting());
+        CHECK(obj->textTimerActiveForTesting());
+        CHECK(obj->colorTimerActiveForTesting());
+
+        obj->evaluatePropertyScriptsForTesting();
+        CHECK(sink->count("updateNodeAlpha") == 1);
+    }
+
+    TEST_CASE("play leaves a watchdog-latched property timer stopped") {
+        RecordingDispatchSink* sink = nullptr;
+        auto                   obj  = makeObj(&sink);
+        obj->setWatchdogBudgetMsForTesting(15);
+        obj->seedPropertyScriptForTesting(
+            5, Kind::Alpha, "alpha", "(function(v){ while (true) {} })");
+        obj->startScriptTimersForTesting();
+
+        for (int i = 0; i < scenebackend::JsWatchdog::kDisableAfterInterrupts; ++i)
+            obj->evaluatePropertyScriptsForTesting();
+
+        REQUIRE_FALSE(obj->propertyTimerActiveForTesting());
+        REQUIRE(obj->textTimerActiveForTesting());
+        REQUIRE(obj->colorTimerActiveForTesting());
+
+        obj->pause();
+        CHECK_FALSE(obj->textTimerActiveForTesting());
+        CHECK_FALSE(obj->colorTimerActiveForTesting());
+
+        obj->play();
+        CHECK_FALSE(obj->isPausedForTesting());
+        CHECK_FALSE(obj->propertyTimerActiveForTesting());
+        CHECK(obj->textTimerActiveForTesting());
+        CHECK(obj->colorTimerActiveForTesting());
+    }
+
+    TEST_CASE("play leaves a watchdog-latched text timer stopped") {
+        RecordingDispatchSink* sink = nullptr;
+        auto                   obj  = makeObj(&sink);
+        obj->setWatchdogBudgetMsForTesting(15);
+        obj->seedTextScriptFromSourceForTesting(5, "export function update(v) { while (true) {} }");
+        obj->startScriptTimersForTesting();
+
+        for (int i = 0; i < scenebackend::JsWatchdog::kDisableAfterInterrupts; ++i)
+            obj->evaluateTextScriptsForTesting();
+
+        REQUIRE_FALSE(obj->textTimerActiveForTesting());
+        REQUIRE(obj->propertyTimerActiveForTesting());
+        REQUIRE(obj->colorTimerActiveForTesting());
+
+        obj->pause();
+        obj->play();
+        CHECK_FALSE(obj->isPausedForTesting());
+        CHECK_FALSE(obj->textTimerActiveForTesting());
+        CHECK(obj->propertyTimerActiveForTesting());
+        CHECK(obj->colorTimerActiveForTesting());
+    }
+
+    TEST_CASE("play leaves a watchdog-latched color timer stopped") {
+        RecordingDispatchSink* sink = nullptr;
+        auto                   obj  = makeObj(&sink);
+        obj->setWatchdogBudgetMsForTesting(15);
+        obj->seedColorScriptForTesting(7, "(function(c){ while (true) {} })");
+        obj->startScriptTimersForTesting();
+
+        for (int i = 0; i < scenebackend::JsWatchdog::kDisableAfterInterrupts; ++i)
+            obj->evaluateColorScriptsForTesting();
+
+        REQUIRE_FALSE(obj->colorTimerActiveForTesting());
+        REQUIRE(obj->propertyTimerActiveForTesting());
+        REQUIRE(obj->textTimerActiveForTesting());
+
+        obj->pause();
+        obj->play();
+        CHECK_FALSE(obj->isPausedForTesting());
+        CHECK_FALSE(obj->colorTimerActiveForTesting());
+        CHECK(obj->propertyTimerActiveForTesting());
+        CHECK(obj->textTimerActiveForTesting());
     }
 }

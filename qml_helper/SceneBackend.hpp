@@ -509,6 +509,20 @@ public:
     void evaluatePropertyScriptsForTesting();
     void evaluateTextScriptsForTesting();
     void evaluateColorScriptsForTesting();
+    // Create and start m_propertyTimer, m_textTimer, and m_colorTimer so
+    // pause()/play() and watchdog latch-off can be tested under WEKDE_TEST_NO_SCENE.
+    void startScriptTimersForTesting();
+    void setWatchdogBudgetMsForTesting(int64_t ms) { m_jsWatchdogBudgetMs = ms; }
+    bool isPausedForTesting() const { return m_paused; }
+    bool propertyTimerActiveForTesting() const {
+        return m_propertyTimer != nullptr && m_propertyTimer->isActive();
+    }
+    bool textTimerActiveForTesting() const {
+        return m_textTimer != nullptr && m_textTimer->isActive();
+    }
+    bool colorTimerActiveForTesting() const {
+        return m_colorTimer != nullptr && m_colorTimer->isActive();
+    }
     // Re-runs the __sceneBridge install the way fireDestroyEvent does before it
     // calls destroy handlers.  Not Q_INVOKABLE — scripts never see SceneObject.
     void reinstallSceneBridgeForTesting();

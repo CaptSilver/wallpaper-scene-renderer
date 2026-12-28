@@ -1249,19 +1249,24 @@ void SceneObject::replayMediaState() {
         mediaTimelineChanged(st.timeline->position, st.timeline->duration, st.timeline->state);
 }
 
+static void restartScriptTimerIfAllowed(QTimer* timer, bool disabled) {
+    if (scriptTimerShouldRestart(timer != nullptr, disabled, timer && timer->isActive()))
+        timer->start();
+}
+
 void SceneObject::play() {
-    m_scene->play();
-    // Resume the GUI-thread script loops the matching pause() stopped (F19).
-    // Restart only timers that were actually created (a scene with no
-    // property/color/text scripts never allocates the timer) and that are not
-    // already running, so play()-without-pause or double-play stays a no-op.
+    if (m_scene) m_scene->play();
+    // Resume the GUI-thread script loops the matching pause() stopped.
+    // Restart only timers that exist, were not disabled by the watchdog latch,
+    // and are not already active, so play()-without-pause, double-play, and
+    // latched-off loops stay idle.
     m_paused = false;
-    if (m_propertyTimer && ! m_propertyTimer->isActive()) m_propertyTimer->start();
-    if (m_colorTimer && ! m_colorTimer->isActive()) m_colorTimer->start();
-    if (m_textTimer && ! m_textTimer->isActive()) m_textTimer->start();
+    restartScriptTimerIfAllowed(m_propertyTimer, m_propertyScriptsDisabled);
+    restartScriptTimerIfAllowed(m_colorTimer, m_colorScriptsDisabled);
+    restartScriptTimerIfAllowed(m_textTimer, m_textScriptsDisabled);
 }
 void SceneObject::pause() {
-    m_scene->pause();
+    if (m_scene) m_scene->pause();
     // Stop the GUI-thread script loops while paused (TTY-switch / suspend /
     // battery / occlusion).  Without this, the property loop kept evaluating
     // every author script at ~125Hz and the color loop at ~30Hz, dispatching
@@ -6874,6 +6879,31 @@ void SceneObject::reinstallSceneBridgeForTesting() { installSceneBridge(); }
 void SceneObject::evaluatePropertyScriptsForTesting() { evaluatePropertyScripts(); }
 void SceneObject::evaluateTextScriptsForTesting() { evaluateTextScripts(); }
 void SceneObject::evaluateColorScriptsForTesting() { evaluateColorScripts(); }
+
+void SceneObject::startScriptTimersForTesting() {
+    if (! m_propertyTimer) {
+        m_propertyTimer = new QTimer(this);
+        m_propertyTimer->setTimerType(Qt::PreciseTimer);
+        m_propertyTimer->setInterval(8);
+        connect(m_propertyTimer, &QTimer::timeout, this, &SceneObject::evaluatePropertyScripts);
+    }
+    if (! m_propertyTimer->isActive()) m_propertyTimer->start();
+
+    if (! m_textTimer) {
+        m_textTimer = new QTimer(this);
+        m_textTimer->setTimerType(Qt::PreciseTimer);
+        m_textTimer->setInterval(8);
+        connect(m_textTimer, &QTimer::timeout, this, &SceneObject::evaluateTextScripts);
+    }
+    if (! m_textTimer->isActive()) m_textTimer->start();
+
+    if (! m_colorTimer) {
+        m_colorTimer = new QTimer(this);
+        m_colorTimer->setInterval(33);
+        connect(m_colorTimer, &QTimer::timeout, this, &SceneObject::evaluateColorScripts);
+    }
+    if (! m_colorTimer->isActive()) m_colorTimer->start();
+}
 
 void SceneObject::flushLocalStorageForTesting() { flushLocalStorage(); }
 bool SceneObject::localStorageDirtyForTesting(bool global) const {
