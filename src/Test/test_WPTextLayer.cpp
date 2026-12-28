@@ -1,9 +1,11 @@
 #include <doctest.h>
+#include <limits>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <regex>
 
 #include "Fs/VFS.h"
+#include "Scene/TextCanvasPlan.h"
 #include "wpscene/WPTextObject.h"
 #include "wpscene/WPAnimationJson.h"
 
@@ -367,6 +369,20 @@ TEST_SUITE("Text stub size rule") {
         CHECK(wallpaper::IsAutosizeTextBox(400.0f, 8.0f, 1.0f));
         CHECK_FALSE(wallpaper::IsAutosizeTextBox(400.0f, 9.0f, 1.0f));
     }
+
+    TEST_CASE("absurdly large size, pointsize, and non-finite inputs resolve deterministically") {
+        const float inf = std::numeric_limits<float>::infinity();
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+
+        CHECK_FALSE(wallpaper::IsAutosizeTextBox(1e10f, 1e10f, 12.0f));
+        CHECK(wallpaper::IsAutosizeTextBox(100.0f, 100.0f, 1e10f));
+        CHECK_FALSE(wallpaper::IsAutosizeTextBox(inf, inf, 12.0f));
+        CHECK(wallpaper::IsAutosizeTextBox(100.0f, 100.0f, inf));
+        CHECK(wallpaper::IsAutosizeTextBox(nan, 100.0f, 12.0f));
+        CHECK(wallpaper::IsAutosizeTextBox(100.0f, nan, 12.0f));
+        CHECK(wallpaper::IsAutosizeTextBox(100.0f, 100.0f, nan));
+        CHECK(wallpaper::IsAutosizeTextBox(-1e10f, 100.0f, 12.0f));
+    }
 }
 
 TEST_SUITE("Text width and row limits parse") {
@@ -445,6 +461,34 @@ TEST_SUITE("Text width and row limits parse") {
         REQUIRE(obj.FromJson(j, vfs));
         CHECK(obj.padding[0] == doctest::Approx(12.0f));
         CHECK(obj.padding[1] == doctest::Approx(12.0f));
+    }
+
+    TEST_CASE("absurd padding, size, and pointsize are clamped on FromJson") {
+        wpscene::WPTextObject obj;
+        fs::VFS               vfs;
+        nlohmann::json        j = {
+            { "id", 4 }, { "padding", 1.5e9 }, { "size", "1e10 1e10" }, { "pointsize", 1e9 }
+        };
+        REQUIRE(obj.FromJson(j, vfs));
+        CHECK(obj.padding[0] == doctest::Approx(static_cast<float>(kMaxTextGrowUnits)));
+        CHECK(obj.padding[1] == doctest::Approx(static_cast<float>(kMaxTextGrowUnits)));
+        CHECK(obj.size[0] >= 0.0f);
+        CHECK(obj.size[0] <= 1e6f);
+        CHECK(obj.size[1] >= 0.0f);
+        CHECK(obj.size[1] <= 1e6f);
+        CHECK(obj.pointsize >= 0.0f);
+        CHECK(obj.pointsize <= static_cast<float>(kMaxTextGrowUnits));
+
+        wpscene::WPTextObject neg;
+        nlohmann::json        jNeg = {
+            { "id", 5 }, { "padding", "-50 2000000000" }, { "size", "-10 -20" }, { "pointsize", -5 }
+        };
+        REQUIRE(neg.FromJson(jNeg, vfs));
+        CHECK(neg.padding[0] == doctest::Approx(0.0f));
+        CHECK(neg.padding[1] == doctest::Approx(static_cast<float>(kMaxTextGrowUnits)));
+        CHECK(neg.size[0] == doctest::Approx(0.0f));
+        CHECK(neg.size[1] == doctest::Approx(0.0f));
+        CHECK(neg.pointsize == doctest::Approx(0.0f));
     }
 }
 

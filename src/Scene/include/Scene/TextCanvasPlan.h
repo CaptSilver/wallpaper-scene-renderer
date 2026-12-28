@@ -1,6 +1,8 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
+#include <limits>
 
 #include "Core/Literals.hpp"
 #include "TextLimits.h"
@@ -38,11 +40,12 @@ inline constexpr i32 kMaxTextGrowUnits = 16384;
 // and the scale the cap forces.  Shared by planning and growth so both agree
 // on how an oversized box is reduced.
 inline TextCanvasPlan FinishTextCanvasPlan(i32 boxW, i32 boxH, i32 marginX, i32 marginY) {
+    constexpr i32  kMaxPlanBox = std::numeric_limits<i32>::max() - 2 * kMaxTextGrowUnits;
     TextCanvasPlan p;
-    p.boxW    = std::max<i32>(1, boxW);
-    p.boxH    = std::max<i32>(1, boxH);
-    p.marginX = marginX;
-    p.marginY = marginY;
+    p.boxW    = std::clamp<i32>(boxW, 1, kMaxPlanBox);
+    p.boxH    = std::clamp<i32>(boxH, 1, kMaxPlanBox);
+    p.marginX = std::clamp<i32>(marginX, 0, kMaxTextGrowUnits);
+    p.marginY = std::clamp<i32>(marginY, 0, kMaxTextGrowUnits);
     p.unitsW  = p.boxW + 2 * p.marginX;
     p.unitsH  = p.boxH + 2 * p.marginY;
 
@@ -58,7 +61,10 @@ inline TextCanvasPlan FinishTextCanvasPlan(i32 boxW, i32 boxH, i32 marginX, i32 
 
 // Half a row on every side: enough for an italic or script overhang, a
 // negative left bearing, or accents stacked above the ascender.
-inline i32 TextCanvasMargin(i32 rowPitch) { return std::max<i32>(2, (rowPitch + 1) / 2); }
+inline i32 TextCanvasMargin(i32 rowPitch) {
+    const i32 safePitch = std::clamp<i32>(rowPitch, 0, kMaxTextGrowUnits);
+    return std::max<i32>(2, (safePitch + 1) / 2);
+}
 
 // The editor's padding for a layer that is drawn through an offscreen pass
 // (effects, a colour blend mode, an opaque background), in layer units per
@@ -68,25 +74,50 @@ struct TextPadding {
     i32 x { 0 }, y { 0 };
 };
 
+// Convert authored float padding (layer units per axis) into a safe
+// TextPadding.  Non-finite or non-positive values become 0 (keeping the
+// default half-row margin); huge values clamp to kMaxTextGrowUnits in float
+// before rounding so downstream 2 * margin arithmetic cannot overflow i32.
+inline TextPadding ClampTextPadding(float x, float y) {
+    auto axis = [](float v) -> i32 {
+        if (! std::isfinite(v) || v <= 0.0f) return 0;
+        const float clamped = std::min(v, static_cast<float>(kMaxTextGrowUnits));
+        return static_cast<i32>(std::lround(clamped));
+    };
+    return { axis(x), axis(y) };
+}
+
 // Capacity of a text layer, per axis: a limited axis gets its limit, an
 // unlimited one the floor, and neither is smaller than the initial text.
 // contentW/H are the laid-out initial text, rowPitch and emUnits its metrics.
 inline TextCanvasPlan PlanTextCanvas(i32 contentW, i32 contentH, i32 rowPitch, double emUnits,
                                      const TextLimits& limits, TextPadding padding = {}) {
-    const i32 defaultMargin = TextCanvasMargin(rowPitch);
-    const i32 marginX       = padding.x > 0 ? padding.x : defaultMargin;
-    const i32 marginY       = padding.y > 0 ? padding.y : defaultMargin;
+    const i32 safeRowPitch  = std::clamp<i32>(rowPitch, 0, kMaxTextGrowUnits);
+    const i32 defaultMargin = TextCanvasMargin(safeRowPitch);
+    const i32 marginX = padding.x > 0 ? std::min<i32>(padding.x, kMaxTextGrowUnits) : defaultMargin;
+    const i32 marginY = padding.y > 0 ? std::min<i32>(padding.y, kMaxTextGrowUnits) : defaultMargin;
 
     // The floor is headroom for later growth, so it never costs resolution on
     // its own: capped to what the canvas holds at scale 1.
-    const i32 floorW = std::min<i32>(static_cast<i32>(std::ceil(kTextFloorEms * emUnits)),
-                                     kMaxTextCanvasSide - 2 * marginX);
-    const i32 floorH = std::min<i32>(kTextFloorRows * rowPitch, kMaxTextCanvasSide - 2 * marginY);
+    const double emFloor =
+        (std::isfinite(emUnits) && emUnits > 0.0)
+            ? std::min(std::ceil(kTextFloorEms * emUnits), static_cast<double>(kMaxTextCanvasSide))
+            : 0.0;
+    const i32 floorW = std::min<i32>(static_cast<i32>(emFloor),
+                                     std::max<i32>(0, kMaxTextCanvasSide - 2 * marginX));
+    const i32 floorH = std::min<i32>(kTextFloorRows * safeRowPitch,
+                                     std::max<i32>(0, kMaxTextCanvasSide - 2 * marginY));
 
-    const i32 wantW = (limits.limitWidth && limits.maxWidth > 0.0f)
-                          ? static_cast<i32>(std::floor(limits.maxWidth))
-                          : floorW;
-    const i32 wantH = limits.maxRows > 0 ? limits.maxRows * rowPitch : floorH;
+    const i32 wantW =
+        (limits.limitWidth && std::isfinite(limits.maxWidth) && limits.maxWidth > 0.0f)
+            ? static_cast<i32>(std::min<double>(std::floor(limits.maxWidth),
+                                                static_cast<double>(kMaxTextGrowUnits)))
+            : floorW;
+    const i32 wantH =
+        limits.maxRows > 0
+            ? static_cast<i32>(std::min<int64_t>(
+                  static_cast<int64_t>(limits.maxRows) * safeRowPitch, kMaxTextGrowUnits))
+            : floorH;
     return FinishTextCanvasPlan(std::max<i32>({ 1, contentW, wantW }),
                                 std::max<i32>({ 1, contentH, wantH }),
                                 marginX,

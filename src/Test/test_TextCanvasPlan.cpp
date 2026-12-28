@@ -1,5 +1,6 @@
 #include <doctest.h>
 #include <cmath>
+#include <limits>
 
 #include "Scene/TextCanvasPlan.h"
 
@@ -336,5 +337,73 @@ TEST_SUITE("TextCanvasPlan") {
         auto r = ReplanForPointsize(cur, 200, 80, 80, 60.0, TextLimits {});
         CHECK(r.marginX == 50);
         CHECK(r.marginY == 40);
+    }
+
+    TEST_CASE("huge padding clamps to the growth limit without overflowing canvas units") {
+        auto p = PlanTextCanvas(100, 40, 40, 30.0, TextLimits {}, { 2000000000, 2000000000 });
+        CHECK(p.marginX >= 0);
+        CHECK(p.marginX <= kMaxTextGrowUnits);
+        CHECK(p.marginY >= 0);
+        CHECK(p.marginY <= kMaxTextGrowUnits);
+        CHECK(p.unitsW > 0);
+        CHECK(p.unitsH > 0);
+        CHECK(p.texW >= 1);
+        CHECK(p.texW <= kMaxTextCanvasSide);
+        CHECK(p.texH >= 1);
+        CHECK(p.texH <= kMaxTextCanvasSide);
+        CHECK(p.marginXPx >= 0);
+        CHECK(p.marginYPx >= 0);
+        CHECK(p.pxPerUnit > 0.0f);
+    }
+
+    TEST_CASE("huge or non-finite emUnits and limits stay within canvas bounds") {
+        const double inf = std::numeric_limits<double>::infinity();
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+
+        for (double em : { 1e12, inf, -inf, nan }) {
+            auto p = PlanTextCanvas(100, 40, 40, em, TextLimits {});
+            CHECK(p.boxW >= 1);
+            CHECK(p.boxH >= 1);
+            CHECK(p.unitsW > 0);
+            CHECK(p.unitsH > 0);
+            CHECK(p.texW >= 1);
+            CHECK(p.texW <= kMaxTextCanvasSide);
+            CHECK(p.texH >= 1);
+            CHECK(p.texH <= kMaxTextCanvasSide);
+            CHECK(p.pxPerUnit > 0.0f);
+        }
+
+        auto pLim = PlanTextCanvas(100, 40, 40, 30.0, limitsOf(true, 1e12f, 100000000));
+        CHECK(pLim.boxW >= 1);
+        CHECK(pLim.boxW <= kMaxTextGrowUnits);
+        CHECK(pLim.boxH >= 1);
+        CHECK(pLim.boxH <= kMaxTextGrowUnits);
+        CHECK(pLim.unitsW > 0);
+        CHECK(pLim.unitsH > 0);
+        CHECK(pLim.texW >= 1);
+        CHECK(pLim.texW <= kMaxTextCanvasSide);
+        CHECK(pLim.texH >= 1);
+        CHECK(pLim.texH <= kMaxTextCanvasSide);
+    }
+
+    TEST_CASE("ClampTextPadding rejects non-finite or non-positive values and caps huge ones") {
+        const float inf = std::numeric_limits<float>::infinity();
+        const float nan = std::numeric_limits<float>::quiet_NaN();
+
+        auto huge = ClampTextPadding(1.5e9f, 2.0e9f);
+        CHECK(huge.x == kMaxTextGrowUnits);
+        CHECK(huge.y == kMaxTextGrowUnits);
+
+        auto infs = ClampTextPadding(inf, -inf);
+        CHECK(infs.x == 0);
+        CHECK(infs.y == 0);
+
+        auto nans = ClampTextPadding(nan, -10.0f);
+        CHECK(nans.x == 0);
+        CHECK(nans.y == 0);
+
+        auto normal = ClampTextPadding(32.4f, 12.6f);
+        CHECK(normal.x == 32);
+        CHECK(normal.y == 13);
     }
 }

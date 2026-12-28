@@ -3895,10 +3895,7 @@ bool needsOffscreenTextCanvas(const wpscene::WPTextObject& textObj) {
 // straight to the screen.
 TextPadding textPaddingOf(const wpscene::WPTextObject& textObj) {
     if (! needsOffscreenTextCanvas(textObj)) return {};
-    auto axis = [](float v) {
-        return std::max<i32>(0, static_cast<i32>(std::lround(v)));
-    };
-    return { axis(textObj.padding[0]), axis(textObj.padding[1]) };
+    return ClampTextPadding(textObj.padding[0], textObj.padding[1]);
 }
 
 // The scene axis scale a layer's units are drawn at: its own scale times the

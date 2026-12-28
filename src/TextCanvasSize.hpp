@@ -1,4 +1,5 @@
 #pragma once
+#include <cmath>
 #include "Core/Literals.hpp"
 
 namespace wallpaper
@@ -22,14 +23,18 @@ namespace wallpaper
 // UTC line beside it, same widget and maxwidth but a wider box, has to resolve
 // the same way.
 inline bool IsAutosizeTextBox(float size_w, float size_h, float pointsize) {
-    const i32 texW                  = static_cast<i32>(size_w);
-    const i32 texH                  = static_cast<i32>(size_h);
-    const i32 placeholder_threshold = 8;
+    if (std::isnan(size_w) || std::isnan(size_h) || std::isnan(pointsize)) return true;
 
-    const float line_height    = pointsize * (96.0f / 72.0f) * 1.4f;
-    const bool  box_too_narrow = (texW < static_cast<i32>(line_height * 3.0f));
+    // Compare in double using std::trunc rather than casting to i32 so absurd
+    // authored sizes or pointsizes cannot trigger float-to-int overflow UB.
+    constexpr double kPlaceholderThreshold = 8.0;
+    const double     w                     = std::trunc(static_cast<double>(size_w));
+    const double     h                     = std::trunc(static_cast<double>(size_h));
+    if (w <= kPlaceholderThreshold || h <= kPlaceholderThreshold) return true;
 
-    return texW <= placeholder_threshold || texH <= placeholder_threshold || box_too_narrow;
+    const double line_height = static_cast<double>(pointsize) * (96.0 / 72.0) * 1.4;
+    const double min_width   = std::trunc(line_height * 3.0);
+    return w < min_width;
 }
 
 } // namespace wallpaper

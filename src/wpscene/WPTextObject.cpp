@@ -1,8 +1,11 @@
 #include "WPTextObject.h"
 #include "WPAnimationJson.h"
+#include "Scene/TextCanvasPlan.h"
 #include "Utils/Logging.h"
 #include "Fs/VFS.h"
 
+#include <algorithm>
+#include <cmath>
 #include <optional>
 #include <sstream>
 
@@ -10,22 +13,36 @@ using namespace wallpaper::wpscene;
 
 namespace
 {
+constexpr float kMaxAuthoredTextSize = 1e6f;
+
+float clampFinite(float v, float lo, float hi, float fallback) {
+    if (! std::isfinite(v)) return fallback;
+    return std::clamp(v, lo, hi);
+}
+
 // A bare number pads both axes; "x" does too; "x y" sets each.  Anything else
-// leaves the default.
+// leaves the default.  Clamp to [0, kMaxTextGrowUnits] and drop non-finite
+// values at parse time so downstream padding math stays bounded.
 std::array<float, 2> readPadding(const nlohmann::json& json, std::array<float, 2> fallback) {
+    constexpr float               kMaxPad = static_cast<float>(wallpaper::kMaxTextGrowUnits);
     std::optional<nlohmann::json> storage;
     const nlohmann::json&         v =
         wallpaper::ResolveUserPropertyRef(json.at("padding"), storage, "padding");
     if (v.is_number()) {
         const float n = v.get<float>();
-        return { n, n };
+        if (! std::isfinite(n)) return fallback;
+        const float c = std::clamp(n, 0.0f, kMaxPad);
+        return { c, c };
     }
     if (v.is_string()) {
         std::istringstream in(v.get<std::string>());
         float              x = 0.0f, y = 0.0f;
-        if (! (in >> x)) return fallback;
-        if (! (in >> y)) y = x;
-        return { x, y };
+        if (! (in >> x) || ! std::isfinite(x)) return fallback;
+        if (! (in >> y))
+            y = x;
+        else if (! std::isfinite(y))
+            return fallback;
+        return { std::clamp(x, 0.0f, kMaxPad), std::clamp(y, 0.0f, kMaxPad) };
     }
     return fallback;
 }
@@ -47,6 +64,8 @@ bool WPTextObject::FromJson(const nlohmann::json& json, fs::VFS& vfs) {
     GET_JSON_NAME_VALUE_NOWARN(json, "scale", scale);
     GET_JSON_NAME_VALUE_NOWARN(json, "angles", angles);
     GET_JSON_NAME_VALUE_NOWARN(json, "size", size);
+    size[0] = clampFinite(size[0], 0.0f, kMaxAuthoredTextSize, 0.0f);
+    size[1] = clampFinite(size[1], 0.0f, kMaxAuthoredTextSize, 0.0f);
     GET_JSON_NAME_VALUE_NOWARN(json, "color", color);
     GET_JSON_NAME_VALUE_NOWARN(json, "alpha", alpha);
     // GET_JSON_NAME_VALUE_NOWARN keeps only the static `value` of an animated
@@ -70,6 +89,8 @@ bool WPTextObject::FromJson(const nlohmann::json& json, fs::VFS& vfs) {
         if (! pointsizeUserProp.empty()) live.emplace();
         GET_JSON_NAME_VALUE_NOWARN(json, "pointsize", pointsize);
     }
+    pointsize =
+        clampFinite(pointsize, 0.0f, static_cast<float>(wallpaper::kMaxTextGrowUnits), 32.0f);
     GET_JSON_NAME_VALUE_NOWARN(json, "horizontalalign", horizontalalign);
     GET_JSON_NAME_VALUE_NOWARN(json, "verticalalign", verticalalign);
     GET_JSON_NAME_VALUE_NOWARN(json, "anchor", anchor);
