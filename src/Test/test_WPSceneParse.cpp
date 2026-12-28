@@ -37,6 +37,7 @@
 #include "Scene/SceneMesh.h"
 #include "Scene/SceneNode.h"
 #include "EffectUniformAnimation.hpp"
+#include "EffectIndexLookup.hpp"
 #include "SpecTexs.hpp"
 #include "SystemFontFallback.hpp"
 #include "UserPropRuntimeUpdate.hpp"
@@ -8041,5 +8042,158 @@ TEST_SUITE("CreatePhysicalFs") {
         const auto dir = std::filesystem::path(wallpaper::test::ScratchDir("physfs", ::getpid()));
         CHECK(fs::CreatePhysicalFs(dir.string(), false) != nullptr);
         CHECK(fs::CreatePhysicalFs(dir.string(), true) != nullptr);
+    }
+}
+
+TEST_SUITE("EffectIndexLookup") {
+    namespace
+    {
+    std::shared_ptr<SceneImageEffect> makeLookupEffect(std::string             name,
+                                                       std::vector<ShaderCode> codes) {
+        auto          node = std::make_shared<SceneNode>();
+        auto          mesh = std::make_shared<SceneMesh>();
+        SceneMaterial mat;
+        mat.customShader.shader        = std::make_shared<SceneShader>();
+        mat.customShader.shader->codes = std::move(codes);
+        mesh->AddMaterial(std::move(mat));
+        node->AddMesh(mesh);
+
+        auto eff  = std::make_shared<SceneImageEffect>();
+        eff->name = std::move(name);
+        eff->nodes.push_back({ "_rt_effect_pingpong_b_", std::move(node) });
+        return eff;
+    }
+    } // namespace
+
+    TEST_CASE("findEffectIndex returns the live post-compaction index for a hit") {
+        const ShaderCode      good { 0x07230203 };
+        auto                  worldNode = std::make_shared<SceneNode>();
+        SceneImageEffectLayer layer(worldNode.get(), "_rt_a", "_rt_b");
+
+        auto first  = makeLookupEffect("first", { good });
+        auto broken = makeLookupEffect("broken", {});
+        auto middle = makeLookupEffect("middle", { good });
+        auto last   = makeLookupEffect("last", { good });
+        layer.AddEffect(first);
+        layer.AddEffect(broken);
+        layer.AddEffect(middle);
+        layer.AddEffect(last);
+        REQUIRE(layer.RemoveFailedEffects() == 1);
+
+        std::unordered_map<i32, SceneImageEffectLayer*> nodeMap { { 42, &layer } };
+
+        CHECK(wek::findEffectIndex(nodeMap, 42, first.get()) == std::optional<std::size_t> { 0 });
+        CHECK(wek::findEffectIndex(nodeMap, 42, middle.get()) == std::optional<std::size_t> { 1 });
+        CHECK(wek::findEffectIndex(nodeMap, 42, last.get()) == std::optional<std::size_t> { 2 });
+    }
+
+    TEST_CASE("findEffectIndex returns nullopt for removed effect, missing node, null layer, or "
+              "null effect") {
+        const ShaderCode      good { 0x07230203 };
+        auto                  worldNode = std::make_shared<SceneNode>();
+        SceneImageEffectLayer layer(worldNode.get(), "_rt_a", "_rt_b");
+
+        auto kept   = makeLookupEffect("kept", { good });
+        auto broken = makeLookupEffect("broken", {});
+        layer.AddEffect(kept);
+        layer.AddEffect(broken);
+        REQUIRE(layer.RemoveFailedEffects() == 1);
+
+        std::unordered_map<i32, SceneImageEffectLayer*> nodeMap { { 42, &layer }, { 99, nullptr } };
+
+        CHECK_FALSE(wek::findEffectIndex(nodeMap, 42, broken.get()).has_value());
+        CHECK_FALSE(wek::findEffectIndex(nodeMap, 777, kept.get()).has_value());
+        CHECK_FALSE(wek::findEffectIndex(nodeMap, 99, kept.get()).has_value());
+        CHECK_FALSE(wek::findEffectIndex(nodeMap, 42, nullptr).has_value());
+    }
+}
+
+TEST_SUITE("WPSceneParser user-property visibility binding") {
+    TEST_CASE("userPropVisBindings defaultVisible matches ResolveVisibilityFromJson across "
+              "string, number, and bool values") {
+        ensureGlslangInit();
+
+        const char* sceneJson = R"JSON(
+{
+  "camera": { "center": "0 0 0", "eye": "0 0 1", "up": "0 1 0" },
+  "general": {
+    "clearcolor": "0 0 0",
+    "orthogonalprojection": { "width": 1280, "height": 720 },
+    "zoom": 1.0
+  },
+  "objects": [
+    {
+      "id": 1,
+      "name": "bound_layer",
+      "origin": "0 0 0",
+      "scale": "1 1 1",
+      "angles": "0 0 0",
+      "visible": { "user": "vis_prop" }
+    }
+  ]
+}
+)JSON";
+
+        const std::vector<nlohmann::json> cases {
+            nlohmann::json(""),      nlohmann::json("0"),  nlohmann::json("false"),
+            nlohmann::json("False"), nlohmann::json("1"),  nlohmann::json("true"),
+            nlohmann::json(0.0),     nlohmann::json(0.5),  nlohmann::json(-2.5),
+            nlohmann::json(false),   nlohmann::json(true),
+        };
+
+        for (const auto& val : cases) {
+            CAPTURE(val.dump());
+            auto                vfs = makeEmptyAssetsVfs();
+            audio::SoundManager sm;
+            WPUserProperties    props;
+            props.SetProperty("vis_prop", val);
+
+            WPSceneParser parser;
+            auto          scene = parser.Parse("vis_prop_parity", sceneJson, *vfs, sm, props);
+            REQUIRE(scene != nullptr);
+            REQUIRE(scene->userPropVisBindings.count("vis_prop") == 1);
+            REQUIRE(scene->userPropVisBindings.at("vis_prop").size() == 1);
+
+            const bool expected = wek::ResolveVisibilityFromJson(val, true);
+            CHECK(scene->userPropVisBindings.at("vis_prop")[0].defaultVisible == expected);
+            REQUIRE(scene->nodeById.count(1) == 1);
+            CHECK(scene->nodeById.at(1)->IsVisible() == expected);
+            REQUIRE(scene->layerInitialStates.count("bound_layer") == 1);
+            CHECK(scene->layerInitialStates.at("bound_layer").visible == expected);
+        }
+
+        // Absent user property with string "false" authored value must also
+        // resolve through ResolveVisibilityFromJson (hidden, not visible).
+        const char*         fallbackJson = R"JSON(
+{
+  "camera": { "center": "0 0 0", "eye": "0 0 1", "up": "0 1 0" },
+  "general": {
+    "clearcolor": "0 0 0",
+    "orthogonalprojection": { "width": 1280, "height": 720 },
+    "zoom": 1.0
+  },
+  "objects": [
+    {
+      "id": 1,
+      "name": "bound_layer",
+      "origin": "0 0 0",
+      "scale": "1 1 1",
+      "angles": "0 0 0",
+      "visible": { "user": "unset_prop", "value": "false" }
+    }
+  ]
+}
+)JSON";
+        auto                vfs          = makeEmptyAssetsVfs();
+        audio::SoundManager sm;
+        WPUserProperties    emptyProps;
+        WPSceneParser       parser;
+        auto scene = parser.Parse("vis_prop_fallback", fallbackJson, *vfs, sm, emptyProps);
+        REQUIRE(scene != nullptr);
+        REQUIRE(scene->userPropVisBindings.count("unset_prop") == 1);
+        REQUIRE(scene->userPropVisBindings.at("unset_prop").size() == 1);
+        CHECK(scene->userPropVisBindings.at("unset_prop")[0].defaultVisible ==
+              wek::ResolveVisibilityFromJson(nlohmann::json("false"), true));
+        CHECK_FALSE(scene->userPropVisBindings.at("unset_prop")[0].defaultVisible);
     }
 }

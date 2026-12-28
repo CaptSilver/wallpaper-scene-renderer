@@ -18,6 +18,7 @@
 #include "ScriptEffectVisResolve.hpp"
 #include "WPScriptEffectTargetScan.hpp"
 #include "UserPropEffectVisResolve.hpp"
+#include "UserPropRuntimeUpdate.hpp"
 #include "UserPropScriptReference.hpp"
 #include "UserPropUniformBinding.hpp"
 #include "UserPropUseRecorder.hpp"
@@ -68,6 +69,7 @@
 #include "Fs/VFS.h"
 
 #include <algorithm>
+#include <cassert>
 #include <iostream>
 #include <limits>
 #include <sstream>
@@ -5338,33 +5340,21 @@ void registerObjectBindings(ParseContext& context, const nlohmann::json& json,
 
                 // defaultVis must reflect the CURRENT user-property value
                 // (override if any, else project.json default), not the
-                // scene.json literal.  Otherwise persisted/--set overrides
-                // of visibility-bound props don't take effect until the
-                // next runtime applyUserPropsRuntime() — which never fires
-                // for the INITIAL value at load.  Same resolver the runtime
-                // path at SceneWallpaper::applyUserPropsRuntime uses.
+                // scene.json literal.  Parse always installs
+                // UserPropertiesScope(&userProps) before calling
+                // registerObjectBindings, so g_currentUserProperties is
+                // non-null here; delegate to wek::ResolveVisibilityFromJson
+                // so load-time defaults and runtime toggles share one rule.
+                assert(g_currentUserProperties != nullptr);
                 bool defaultVis = true;
-                if (g_currentUserProperties) {
-                    nlohmann::json resolved =
-                        g_currentUserProperties->ResolveValue(obj.at("visible"));
-                    if (resolved.is_boolean()) {
-                        defaultVis = resolved.get<bool>();
-                    } else if (resolved.is_number()) {
-                        defaultVis = resolved.get<double>() != 0.0;
-                    } else if (resolved.is_string()) {
-                        auto s     = resolved.get<std::string>();
-                        defaultVis = ! s.empty() && s != "0" && s != "false";
-                    }
-                } else if (obj.at("visible").contains("value")) {
-                    const auto& visValue = obj.at("visible").at("value");
-                    if (visValue.is_boolean())
-                        defaultVis = visValue.get<bool>();
-                    else if (visValue.is_number_integer())
-                        defaultVis = visValue.get<int>() != 0;
-                    else if (visValue.is_string()) {
-                        auto s     = visValue.get<std::string>();
-                        defaultVis = ! s.empty() && s != "0";
-                    }
+                if (g_currentUserProperties != nullptr) {
+                    defaultVis = wek::ResolveVisibilityFromJson(
+                        g_currentUserProperties->ResolveValue(obj.at("visible")), true);
+                } else {
+                    LOG_ERROR("registerObjectBindings: g_currentUserProperties not set for "
+                              "node id=%d prop='%s'",
+                              id,
+                              propName.c_str());
                 }
                 // Store raw visible JSON for runtime re-resolution
                 std::string rawVisJson = obj.at("visible").dump();

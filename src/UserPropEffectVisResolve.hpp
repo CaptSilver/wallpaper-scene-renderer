@@ -23,6 +23,7 @@
 // pipeline for a hidden terminal (a Terminal-kind hideable pass) instead of taking
 // that skip path, so the terminal position is safe to bind like any other.
 
+#include "EffectIndexLookup.hpp"
 #include "Scene/Scene.h"
 #include "Scene/SceneImageEffectLayer.h"
 
@@ -63,15 +64,10 @@ inline void resolvePendingUserPropEffectVis(
     const std::unordered_map<i32, SceneImageEffectLayer*>& nodeEffectLayerMap,
     std::unordered_map<std::string, std::vector<Scene::UserPropEffectVisibility>>& bindings) {
     for (const auto& p : pending) {
-        auto it = nodeEffectLayerMap.find(p.nodeId);
-        if (it == nodeEffectLayerMap.end() || ! it->second) continue;
-        auto* layer = it->second;
-        for (std::size_t i = 0; i < layer->EffectCount(); i++) {
-            if (layer->GetEffect(i).get() != p.effect) continue;
-            bindings[p.propName].push_back(
-                { p.nodeId, (i32)i, p.defaultVisible, p.rawVisibleJson });
-            break;
-        }
+        auto idx = findEffectIndex(nodeEffectLayerMap, p.nodeId, p.effect);
+        if (! idx) continue;
+        bindings[p.propName].push_back(
+            { p.nodeId, static_cast<i32>(*idx), p.defaultVisible, p.rawVisibleJson });
     }
 }
 

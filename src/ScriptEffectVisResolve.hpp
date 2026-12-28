@@ -8,6 +8,7 @@
 // Scene::userPropEffectVisBindings, since a script-bound effect is dispatched
 // through the SceneScript engine, not the runtime user-property apply path.
 
+#include "EffectIndexLookup.hpp"
 #include "Scene/Scene.h"
 #include "Scene/SceneImageEffectLayer.h"
 
@@ -51,23 +52,18 @@ inline void resolvePendingScriptEffectVis(
     const std::unordered_map<i32, SceneImageEffectLayer*>& nodeEffectLayerMap,
     std::vector<ScenePropertyScript>&                      out) {
     for (const auto& p : pending) {
-        auto it = nodeEffectLayerMap.find(p.nodeId);
-        if (it == nodeEffectLayerMap.end() || ! it->second) continue;
-        auto* layer = it->second;
-        for (std::size_t i = 0; i < layer->EffectCount(); i++) {
-            if (layer->GetEffect(i).get() != p.effect) continue;
-            ScenePropertyScript sps;
-            sps.id               = p.nodeId;
-            sps.property         = "visible";
-            sps.script           = p.script;
-            sps.scriptProperties = p.scriptProperties;
-            sps.layerName        = p.layerName;
-            sps.initialVisible   = p.initialVisible;
-            sps.attachment       = ScenePropertyScript::Attachment::Effect;
-            sps.effectIndex      = (i32)i;
-            out.push_back(std::move(sps));
-            break;
-        }
+        auto idx = findEffectIndex(nodeEffectLayerMap, p.nodeId, p.effect);
+        if (! idx) continue;
+        ScenePropertyScript sps;
+        sps.id               = p.nodeId;
+        sps.property         = "visible";
+        sps.script           = p.script;
+        sps.scriptProperties = p.scriptProperties;
+        sps.layerName        = p.layerName;
+        sps.initialVisible   = p.initialVisible;
+        sps.attachment       = ScenePropertyScript::Attachment::Effect;
+        sps.effectIndex      = static_cast<i32>(*idx);
+        out.push_back(std::move(sps));
     }
 }
 
