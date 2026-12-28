@@ -16,6 +16,8 @@
 #include <array>
 #include <cmath>
 #include <cstring>
+#include <ctime>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -99,6 +101,20 @@ SceneCamera* installActiveCamera(Scene& scene, double w = 1920.0, double h = 108
     scene.cameras["__test__"] = cam;
     scene.activeCamera        = cam.get();
     return cam.get();
+}
+// Build a time_t representing HH:MM:SS in the current local timezone so
+// localtime_r() recovers the exact same hour/minute/second regardless of
+// machine TZ.  Mid-June avoids DST transition ambiguities.
+std::time_t makeLocalTime(int hour, int min, int sec) {
+    std::tm tm {};
+    tm.tm_year  = 2026 - 1900;
+    tm.tm_mon   = 5;
+    tm.tm_mday  = 15;
+    tm.tm_hour  = hour;
+    tm.tm_min   = min;
+    tm.tm_sec   = sec;
+    tm.tm_isdst = -1;
+    return std::mktime(&tm);
 }
 } // namespace
 
@@ -217,11 +233,51 @@ TEST_SUITE("WPShaderValueUpdater::Uniforms::time_and_screen") {
         CHECK(cap.find("g_TextureReductionScale") == nullptr);
     }
 
-    TEST_CASE("g_DayTime defaults to 0 when no time-of-day source is set") {
-        // WPShaderValueUpdater's m_dayTime defaults to 0 and is only ever
-        // recomputed via a commented-out wall-clock block; in the shipped
-        // build it stays at 0.  Pin that behaviour: the writer always
-        // pushes the current m_dayTime as a single scalar.
+    TEST_CASE("g_DayTime uploads local time-of-day fraction from FrameBegin") {
+        Scene scene;
+        installActiveCamera(scene);
+
+        auto f = NodeFixture::make();
+        scene.sceneGraph->AppendChild(f.node);
+
+        std::time_t          fake_now = makeLocalTime(12, 0, 0);
+        WPShaderValueUpdater updater(&scene);
+        updater.SetWallClock([&]() {
+            return fake_now;
+        });
+        updater.InitUniforms(f.node.get(), makeExistsOp({ G_DAYTIME }));
+
+        auto sampleDayTime = [&]() {
+            updater.FrameBegin();
+            UniformCapture cap;
+            sprite_map_t   sprites;
+            updater.UpdateUniforms(f.node.get(), sprites, cap.op());
+            const auto* w = cap.find(G_DAYTIME);
+            REQUIRE(w != nullptr);
+            REQUIRE(w->values.size() == 1);
+            return w->values[0];
+        };
+
+        CHECK(sampleDayTime() == doctest::Approx(0.5f));
+
+        fake_now = makeLocalTime(0, 0, 0);
+        CHECK(sampleDayTime() == doctest::Approx(0.0f));
+
+        fake_now = makeLocalTime(6, 0, 0);
+        CHECK(sampleDayTime() == doctest::Approx(0.25f));
+
+        fake_now = makeLocalTime(18, 30, 45);
+        CHECK(sampleDayTime() == doctest::Approx((18 * 3600 + 30 * 60 + 45) / 86400.0f));
+
+        fake_now = makeLocalTime(23, 59, 59);
+        CHECK(sampleDayTime() == doctest::Approx(86399.0f / 86400.0f));
+
+        // Unrepresentable timestamp (localtime_r returns nullptr) falls back to 0.
+        CHECK(localDayTimeFraction(std::numeric_limits<std::time_t>::max()) ==
+              doctest::Approx(0.0));
+    }
+
+    TEST_CASE("g_DayTime reads system local clock in [0, 1) when no clock is injected") {
         Scene scene;
         installActiveCamera(scene);
 
@@ -231,6 +287,10 @@ TEST_SUITE("WPShaderValueUpdater::Uniforms::time_and_screen") {
         WPShaderValueUpdater updater(&scene);
         updater.InitUniforms(f.node.get(), makeExistsOp({ G_DAYTIME }));
 
+        const std::time_t before =
+            std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+        updater.FrameBegin();
+
         UniformCapture cap;
         sprite_map_t   sprites;
         updater.UpdateUniforms(f.node.get(), sprites, cap.op());
@@ -238,7 +298,39 @@ TEST_SUITE("WPShaderValueUpdater::Uniforms::time_and_screen") {
         const auto* w = cap.find(G_DAYTIME);
         REQUIRE(w != nullptr);
         REQUIRE(w->values.size() == 1);
-        CHECK(w->values[0] == doctest::Approx(0.0f));
+        CHECK(w->values[0] >= 0.0f);
+        CHECK(w->values[0] < 1.0f);
+
+        std::tm local_tm {};
+        REQUIRE(localtime_r(&before, &local_tm) != nullptr);
+        const float expected =
+            static_cast<float>((local_tm.tm_hour * 60 + local_tm.tm_min) * 60 + local_tm.tm_sec) /
+            86400.0f;
+        // Handle wrap across midnight cleanly while still proving FrameBegin
+        // tracks the real local clock rather than staying pinned at 0.
+        float diff = std::fabs(w->values[0] - expected);
+        if (diff > 0.5f) diff = 1.0f - diff;
+        CHECK(diff < (5.0f / 86400.0f));
+    }
+
+    TEST_CASE("g_EffectTextureProjectionMatrix uniforms are not rewritten per frame") {
+        // Effect passes receive constant Identity matrices from the parser;
+        // WPShaderValueUpdater does not emit per-frame uploads for them.
+        Scene scene;
+        installActiveCamera(scene);
+
+        auto f = NodeFixture::make();
+        scene.sceneGraph->AppendChild(f.node);
+
+        WPShaderValueUpdater updater(&scene);
+        updater.InitUniforms(f.node.get(), makeExistsOp({ G_ETVP, G_ETVPI }));
+
+        UniformCapture cap;
+        sprite_map_t   sprites;
+        updater.UpdateUniforms(f.node.get(), sprites, cap.op());
+
+        CHECK(cap.find(G_ETVP) == nullptr);
+        CHECK(cap.find(G_ETVPI) == nullptr);
     }
 
     TEST_CASE("g_PointerPosition forwards interpolated mouse position") {

@@ -8,6 +8,8 @@
 #include <cstdint>
 #include <chrono>
 #include <cmath>
+#include <ctime>
+#include <functional>
 #include <string>
 #include <utility>
 
@@ -61,6 +63,16 @@ inline float            wrappedSceneTimeF(double elapsingTime) {
     return static_cast<float>(std::fmod(elapsingTime, kSceneTimeWrapPeriodSec));
 }
 
+// Fraction of the local 24-hour day in [0, 1), matching Wallpaper Engine's
+// g_DayTime contract.  Uses localtime_r because FrameBegin runs on the render
+// thread where std::localtime's shared static buffer is not thread-safe.
+inline double localDayTimeFraction(std::time_t now) {
+    std::tm local_tm {};
+    if (localtime_r(&now, &local_tm) == nullptr) return 0.0;
+    return static_cast<double>((local_tm.tm_hour * 60 + local_tm.tm_min) * 60 + local_tm.tm_sec) /
+           86400.0;
+}
+
 struct WPUniformInfo {
     bool has_MI { false };
     bool has_NM { false };
@@ -68,8 +80,6 @@ struct WPUniformInfo {
     bool has_AM { false };
     bool has_MVP { false };
     bool has_MVPI { false };
-    bool has_ETVP { false };
-    bool has_ETVPI { false };
     bool has_VP { false };
 
     bool has_BONES { false };
@@ -276,15 +286,20 @@ public:
     // chain.
     void UpdateVolumetricLightUniforms(const WritePerLightVarOp& op);
 
+    // Override the wall clock read by FrameBegin() for g_DayTime.  When unset,
+    // FrameBegin() reads std::chrono::system_clock::now().
+    void SetWallClock(std::function<std::time_t()> clock) { m_wallClock = std::move(clock); }
+
     // Get interpolated mouse position in normalized coordinates (0-1)
     std::array<float, 2> GetMousePosition() const { return m_mousePos; }
 
 private:
-    Scene*               m_scene;
-    WPCameraParallax     m_parallax;
-    WPCameraShake        m_shake;
-    Eigen::Vector2f      m_shakeOffset { 0.0f, 0.0f };
-    double               m_dayTime { 0.0f };
+    Scene*                       m_scene;
+    WPCameraParallax             m_parallax;
+    WPCameraShake                m_shake;
+    Eigen::Vector2f              m_shakeOffset { 0.0f, 0.0f };
+    double                       m_dayTime { 0.0 };
+    std::function<std::time_t()> m_wallClock;
     std::array<float, 2> m_texelSize { 1.0f / 1920.0f, 1.0f / 1080.0f };
 
     std::array<float, 2> m_mousePos { 0.5f, 0.5f };

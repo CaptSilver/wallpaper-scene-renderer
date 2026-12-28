@@ -54,14 +54,10 @@ using namespace Eigen;
 
 void WPShaderValueUpdater::FrameBegin() {
     WEK_PROFILE_SCOPE("WPShaderValueUpdater::FrameBegin");
-    /*
-        using namespace std::chrono;
-        auto nowTime = system_clock::to_time_t(system_clock::now());
-        auto cTime   = std::localtime(&nowTime);
-        m_dayTime =
-            (((cTime->tm_hour * 60) + cTime->tm_min) * 60 + cTime->tm_sec) / (24.0f * 60.0f
-       * 60.0f);
-    */
+    const std::time_t now_time =
+        m_wallClock ? m_wallClock()
+                    : std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
+    m_dayTime          = localDayTimeFraction(now_time);
     double new_time    = m_mouseDelayedTime + m_scene->frameTime;
     new_time           = new_time > m_parallax.delay ? m_parallax.delay : new_time;
     m_mouseDelayedTime = new_time;
@@ -146,8 +142,6 @@ void WPShaderValueUpdater::InitUniforms(SceneNode* pNode, const ExistsUniformOp&
     info.has_AM                 = existsOp(G_AM);
     info.has_MVP                = existsOp(G_MVP);
     info.has_MVPI               = existsOp(G_MVPI);
-    info.has_ETVP               = existsOp(G_ETVP);
-    info.has_ETVPI              = existsOp(G_ETVPI);
 
     info.has_VP = existsOp(G_VP);
 
@@ -363,14 +357,12 @@ void WPShaderValueUpdater::UpdateUniforms(SceneNode* pNode, sprite_map_t& sprite
         }
     }
 
-    bool reqMI    = info.has_MI;
-    bool reqM     = info.has_M;
-    bool reqNM    = info.has_NM;
-    bool reqAM    = info.has_AM;
-    bool reqMVP   = info.has_MVP;
-    bool reqMVPI  = info.has_MVPI;
-    bool reqETVP  = info.has_ETVP;
-    bool reqETVPI = info.has_ETVPI;
+    bool reqMI   = info.has_MI;
+    bool reqM    = info.has_M;
+    bool reqNM   = info.has_NM;
+    bool reqAM   = info.has_AM;
+    bool reqMVP  = info.has_MVP;
+    bool reqMVPI = info.has_MVPI;
 
     // ---- matrix/VP uniform block: recompute only when something moved ----
     // Parallax mutates the model matrix from live mouse input every frame;
@@ -580,16 +572,6 @@ void WPShaderValueUpdater::UpdateUniforms(SceneNode* pNode, sprite_map_t& sprite
                         (int)material->blenmode);
                 }
             }
-            if (reqETVP || reqETVPI) {
-                /*
-                Vector3d nodePos = pNode->Translate().cast<double>();
-                nodePos.z()      = 1.0f;
-                Matrix4d etvpTrans =
-                    viewProTrans * modelTrans * Affine3d(Eigen::Scaling(nodePos)).matrix();
-                if (reqETVPI) updateOp(G_ETVP, ShaderValue::fromMatrix(etvpTrans));
-                if (reqETVPI) updateOp(G_ETVPI, ShaderValue::fromMatrix(etvpTrans.inverse()));
-                */
-            }
         }
         mc.node_epoch = pNode->TransEpoch();
         mc.vp_epoch   = camera->VpEpoch();
@@ -598,9 +580,6 @@ void WPShaderValueUpdater::UpdateUniforms(SceneNode* pNode, sprite_map_t& sprite
     }
     // ---- end matrix/VP block; per-frame-volatile uniforms continue below ----
 
-    //	g_EffectTextureProjectionMatrix
-    // shadervs.push_back({"g_EffectTextureProjectionMatrixInverse",
-    // ShaderValue::ValueOf(Eigen::Matrix4f::Identity())});
     if (info.has_TIME) updateOp(G_TIME, wrappedSceneTimeF(m_scene->elapsingTime));
 
     if (info.has_DAYTIME) updateOp(G_DAYTIME, (float)m_dayTime);
