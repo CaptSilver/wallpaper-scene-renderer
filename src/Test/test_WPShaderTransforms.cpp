@@ -3606,6 +3606,186 @@ TEST_SUITE("FixImplicitConversions.goldenCharacterization") {
                  "}\n");
     }
 
+    TEST_CASE("golden: tex-scalar — braced if, else if, while, and do-while conditions rewrite "
+              "float products only") {
+        std::string in  = "uniform float u_scale;\n"
+                          "uniform sampler2D s_tex;\n"
+                          "void main() {\n"
+                          "  vec4 timer = texture(s_tex, v_TexCoord.xy);\n"
+                          "  float acc = 0.0;\n"
+                          "  if (dot(timer, vec4(1.0)) > 0.1 && u_scale * timer > 0.5) {\n"
+                          "    acc = 1.0;\n"
+                          "  } else if (timer * u_scale > 0.2) {\n"
+                          "    acc = 2.0;\n"
+                          "  }\n"
+                          "  if (length(timer) > 0.5) {\n"
+                          "    acc = 3.0;\n"
+                          "  }\n"
+                          "  while (u_scale * timer > 0.1) {\n"
+                          "    break;\n"
+                          "  }\n"
+                          "  do {\n"
+                          "    acc += 0.1;\n"
+                          "  } while (timer * u_scale > 0.3);\n"
+                          "}\n";
+        std::string out = FixImplicitConversions(in);
+        CHECK_EQ(out,
+                 "uniform float u_scale;\n"
+                 "uniform sampler2D s_tex;\n"
+                 "void main() {\n"
+                 "  vec4 timer = texture(s_tex, v_TexCoord.xy);\n"
+                 "  float acc = 0.0;\n"
+                 "  if (dot(timer, vec4(1.0)) > 0.1 && u_scale * timer.x > 0.5) {\n"
+                 "    acc = 1.0;\n"
+                 "  } else if (timer.x * u_scale > 0.2) {\n"
+                 "    acc = 2.0;\n"
+                 "  }\n"
+                 "  if (length(timer) > 0.5) {\n"
+                 "    acc = 3.0;\n"
+                 "  }\n"
+                 "  while (u_scale * timer.x > 0.1) {\n"
+                 "    break;\n"
+                 "  }\n"
+                 "  do {\n"
+                 "    acc += 0.1;\n"
+                 "  } while (timer.x * u_scale > 0.3);\n"
+                 "}\n");
+    }
+
+    TEST_CASE("golden: tex-scalar — guard with no space after closing paren does not throw or "
+              "skip") {
+        std::string in  = "uniform float u_scale;\n"
+                          "uniform sampler2D s_tex;\n"
+                          "void main() {\n"
+                          "  vec4 timer = texture(s_tex, v_TexCoord.xy);\n"
+                          "  float acc = 0.0;\n"
+                          "  if (u_scale * timer > 0.5){\n"
+                          "    acc = 1.0;\n"
+                          "  }\n"
+                          "  if (u_scale > 0.5)acc = u_scale * timer;\n"
+                          "}\n";
+        std::string out = FixImplicitConversions(in);
+        CHECK_EQ(out,
+                 "uniform float u_scale;\n"
+                 "uniform sampler2D s_tex;\n"
+                 "void main() {\n"
+                 "  vec4 timer = texture(s_tex, v_TexCoord.xy);\n"
+                 "  float acc = 0.0;\n"
+                 "  if (u_scale * timer.x > 0.5){\n"
+                 "    acc = 1.0;\n"
+                 "  }\n"
+                 "  if (u_scale > 0.5)acc = u_scale * timer.x;\n"
+                 "}\n");
+    }
+
+    TEST_CASE("golden: tex-scalar — unbraced for-loop body rewrites float assignment and keeps "
+              "vec4 assignment") {
+        std::string in  = "uniform float u_scale;\n"
+                          "uniform sampler2D s_tex;\n"
+                          "void main() {\n"
+                          "  vec4 timer = texture(s_tex, v_TexCoord.xy);\n"
+                          "  float acc = 0.0;\n"
+                          "  vec4 col = vec4(0.0);\n"
+                          "  for (int i = 0; i < 4; ++i) acc += u_scale * timer;\n"
+                          "  for (int i = 0; i < 4; i = (i + 1)) acc += timer * u_scale;\n"
+                          "  for (int i = 0; i < 4; ++i) col += u_scale * timer;\n"
+                          "  for (int i = 0; i < 4; ++i) if (u_scale * timer > 0.5) acc += "
+                          "u_scale * timer;\n"
+                          "}\n";
+        std::string out = FixImplicitConversions(in);
+        CHECK_EQ(out,
+                 "uniform float u_scale;\n"
+                 "uniform sampler2D s_tex;\n"
+                 "void main() {\n"
+                 "  vec4 timer = texture(s_tex, v_TexCoord.xy);\n"
+                 "  float acc = 0.0;\n"
+                 "  vec4 col = vec4(0.0);\n"
+                 "  for (int i = 0; i < 4; ++i) acc += u_scale * timer.x;\n"
+                 "  for (int i = 0; i < 4; i = (i + 1)) acc += timer.x * u_scale;\n"
+                 "  for (int i = 0; i < 4; ++i) col += u_scale * timer;\n"
+                 "  for (int i = 0; i < 4; ++i) if (u_scale * timer.x > 0.5) acc += "
+                 "u_scale * timer.x;\n"
+                 "}\n");
+    }
+
+    TEST_CASE("golden: tex-scalar — guard condition keeps vector calls, handles chained "
+              "products, and skips swizzles") {
+        std::string in  = "uniform float u_a;\n"
+                          "uniform float u_b;\n"
+                          "uniform sampler2D s_tex;\n"
+                          "void main() {\n"
+                          "  vec4 t = texture(s_tex, v_TexCoord.xy);\n"
+                          "  float acc = 0.0;\n"
+                          "  if (length(t) > 0.5)\n"
+                          "    acc += u_a * t;\n"
+                          "  if (u_a * u_b * t > 0.5 && v_TexCoord.t * u_a > 0.1) {\n"
+                          "    acc = 1.0;\n"
+                          "  }\n"
+                          "}\n";
+        std::string out = FixImplicitConversions(in);
+        CHECK_EQ(out,
+                 "uniform float u_a;\n"
+                 "uniform float u_b;\n"
+                 "uniform sampler2D s_tex;\n"
+                 "void main() {\n"
+                 "  vec4 t = texture(s_tex, v_TexCoord.xy);\n"
+                 "  float acc = 0.0;\n"
+                 "  if (length(t) > 0.5)\n"
+                 "    acc += u_a * t.x;\n"
+                 "  if (u_a * u_b * t.x > 0.5 && v_TexCoord.t * u_a > 0.1) {\n"
+                 "    acc = 1.0;\n"
+                 "  }\n"
+                 "}\n");
+    }
+
+    TEST_CASE("tex-scalar helpers: parseStatementGuards and rewriteTexScalarProducts") {
+        // Unbalanced for-tail followed by chained guards
+        const std::string piece  = " i = (i + 1)) else if (u * t > 0.5) acc += t";
+        const auto        parsed = parseStatementGuards(piece);
+        REQUIRE(parsed.guardConds.size() == 1);
+        CHECK_EQ(piece.substr(parsed.guardConds[0].first,
+                              parsed.guardConds[0].second - parsed.guardConds[0].first),
+                 "u * t > 0.5");
+        CHECK_EQ(piece.substr(parsed.bodyStart), "acc += t");
+
+        // Braced guard with no trailing space
+        const std::string tight  = "if (u * t > 0.5)";
+        const auto        pTight = parseStatementGuards(tight);
+        REQUIRE(pTight.guardConds.size() == 1);
+        CHECK_EQ(pTight.bodyStart, tight.size());
+
+        // Direct product rewriting preserves vector calls and swizzles
+        std::string cond = "dot(t, v) > 0.0 && u_a * u_b * t > 0.1 && t * u_a < 0.9 && "
+                           "uv.t * u_a > 0.0 && t.y * u_a > 0.0 && t[0] * u_a > 0.0";
+        rewriteTexScalarProducts(cond, "t", { "u_a", "u_b" });
+        CHECK_EQ(cond,
+                 "dot(t, v) > 0.0 && u_a * u_b * t.x > 0.1 && t.x * u_a < 0.9 && "
+                 "uv.t * u_a > 0.0 && t.y * u_a > 0.0 && t[0] * u_a > 0.0");
+    }
+
+    TEST_CASE("golden: tex-scalar — braced guard condition and unbraced for body compile through "
+              "glslang") {
+        std::string src = "uniform float u_scale;\n"
+                          "uniform sampler2D g_Texture0;\n"
+                          "varying vec2 v_TexCoord;\n"
+                          "void main() {\n"
+                          "  vec4 timer = texSample2D(g_Texture0, v_TexCoord);\n"
+                          "  float acc = 0.0;\n"
+                          "  if (dot(timer, vec4(1.0)) > 0.1 && u_scale * timer > 0.5) {\n"
+                          "    acc = 1.0;\n"
+                          "  } else if (timer * u_scale > 0.2) {\n"
+                          "    acc = 2.0;\n"
+                          "  }\n"
+                          "  do {\n"
+                          "    acc += 0.1;\n"
+                          "  } while (u_scale * timer > 0.9);\n"
+                          "  for (int i = 0; i < 4; ++i) acc += u_scale * timer;\n"
+                          "  gl_FragColor = vec4(acc);\n"
+                          "}\n";
+        auto        res = compileSingleShaderFromSource(wallpaper::ShaderType::FRAGMENT, src, {});
+        CHECK(res.ok);
+    }
+
     // Cluster: fixArithSwizzleTrunc reverse pattern — WORD.xyzw OP vec2_var;
     // the swizzle is on the left and the named variable is on the right.  Swizzle
     // truncated from 4 to 2.

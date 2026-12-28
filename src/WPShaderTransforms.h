@@ -459,6 +459,152 @@ inline void EraseFloatShadowed(const std::string& src, Map& widerByName) {
         widerByName.erase((*it)[1].str());
 }
 
+// Splitting on `;{}` breaks `for (init; cond; step) body;` so the third piece
+// starts with `step) body`.  Return the offset right past that closing `)`
+// (the first `)` encountered at paren depth 0), or 0 when the piece has none.
+inline size_t skipLeadingForTail(const std::string& stmt) {
+    size_t depth = 0;
+    for (size_t i = 0; i < stmt.size(); ++i) {
+        if (depth == 0 && stmt[i] == '#') {
+            size_t nl = stmt.find('\n', i);
+            if (nl == std::string::npos) return 0;
+            i = nl;
+            continue;
+        }
+        if (stmt[i] == '(') {
+            ++depth;
+        } else if (stmt[i] == ')') {
+            if (depth == 0) return i + 1;
+            --depth;
+        }
+    }
+    return 0;
+}
+
+// Leading control-flow guards parsed out of a `;{}`-delimited statement piece:
+// condition spans [begin, end) inside each `if (...)` / `while (...)` and the
+// offset where the guarded statement body begins (stmt.size() if none).
+struct StatementGuards {
+    std::vector<std::pair<size_t, size_t>> guardConds;
+    size_t                                 bodyStart = 0;
+};
+
+inline StatementGuards parseStatementGuards(const std::string& stmt) {
+    StatementGuards out;
+    size_t          b = skipLeadingForTail(stmt);
+    for (;;) {
+        while (b < stmt.size() && std::isspace(static_cast<unsigned char>(stmt[b]))) ++b;
+        if (b < stmt.size() && stmt[b] == '#') {
+            // preprocessor line preceding the statement
+            size_t nl = stmt.find('\n', b);
+            if (nl == std::string::npos) {
+                b = stmt.size();
+                break;
+            }
+            b = nl + 1;
+            continue;
+        }
+        // `else` / `if (...)` / `while (...)` prefixes guard a single statement or block
+        size_t w = b;
+        while (w < stmt.size() &&
+               (std::isalnum(static_cast<unsigned char>(stmt[w])) || stmt[w] == '_'))
+            ++w;
+        const std::string word = stmt.substr(b, w - b);
+        if (word == "else") {
+            b = w;
+            continue;
+        }
+        if (word == "if" || word == "while") {
+            size_t open = w;
+            while (open < stmt.size() && std::isspace(static_cast<unsigned char>(stmt[open])))
+                ++open;
+            if (open >= stmt.size() || stmt[open] != '(') break;
+            size_t afterClose = findMatchingParen(stmt, open);
+            if (afterClose == std::string::npos) break;
+            out.guardConds.emplace_back(open + 1, afterClose - 1);
+            b = afterClose;
+            continue;
+        }
+        break;
+    }
+    out.bodyStart = b;
+    return out;
+}
+
+// Rewrite bare `tvar` inside a guard condition to `tvar.x` only where it is a
+// direct operand of `float_var * tvar` or `tvar * float_var`, leaving vector
+// calls such as `dot(tvar, v)` and `length(tvar)` untouched.
+inline void rewriteTexScalarProducts(std::string& span, const std::string& tvar,
+                                     const std::set<std::string>& float_vars) {
+    auto isWordChar = [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) || c == '_';
+    };
+    auto isSpace = [](char c) {
+        return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+    };
+    size_t pos = 0;
+    while ((pos = span.find(tvar, pos)) != std::string::npos) {
+        const size_t end = pos + tvar.size();
+        // Standalone identifier only — skip member/swizzle access and subscripted uses.
+        const bool wordLeft  = (pos > 0 && (isWordChar(span[pos - 1]) || span[pos - 1] == '.'));
+        const bool wordRight = (end < span.size() && isWordChar(span[end]));
+        size_t     afterWs   = end;
+        while (afterWs < span.size() && isSpace(span[afterWs])) ++afterWs;
+        const bool indexedOrSwizzled =
+            (afterWs < span.size() && (span[afterWs] == '.' || span[afterWs] == '['));
+        if (wordLeft || wordRight || indexedOrSwizzled) {
+            pos = end;
+            continue;
+        }
+
+        // Check left: `<float_var> * tvar`
+        bool   paired = false;
+        size_t l      = pos;
+        while (l > 0 && isSpace(span[l - 1])) --l;
+        if (l > 0 && span[l - 1] == '*') {
+            const size_t op = l - 1;
+            if (op == 0 || span[op - 1] != '/') {
+                size_t idEnd = op;
+                while (idEnd > 0 && isSpace(span[idEnd - 1])) --idEnd;
+                size_t idStart = idEnd;
+                while (idStart > 0 && isWordChar(span[idStart - 1])) --idStart;
+                const bool lhsMember = (idStart > 0 && span[idStart - 1] == '.');
+                if (! lhsMember && idStart < idEnd &&
+                    float_vars.count(span.substr(idStart, idEnd - idStart))) {
+                    paired = true;
+                }
+            }
+        }
+
+        // Check right: `tvar * <float_var>` (rhs must not be swizzled or subscripted)
+        if (! paired && afterWs < span.size() && span[afterWs] == '*') {
+            const size_t op = afterWs;
+            if (op + 1 < span.size() && span[op + 1] != '/' && span[op + 1] != '=') {
+                size_t idStart = op + 1;
+                while (idStart < span.size() && isSpace(span[idStart])) ++idStart;
+                size_t idEnd = idStart;
+                while (idEnd < span.size() && isWordChar(span[idEnd])) ++idEnd;
+                if (idStart < idEnd) {
+                    size_t rhsAfter = idEnd;
+                    while (rhsAfter < span.size() && isSpace(span[rhsAfter])) ++rhsAfter;
+                    const bool rhsMember = (rhsAfter < span.size() &&
+                                            (span[rhsAfter] == '.' || span[rhsAfter] == '['));
+                    if (! rhsMember && float_vars.count(span.substr(idStart, idEnd - idStart))) {
+                        paired = true;
+                    }
+                }
+            }
+        }
+
+        if (paired) {
+            span.insert(end, ".x");
+            pos = end + 2;
+        } else {
+            pos = end;
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // FixImplicitConversions
 // ---------------------------------------------------------------------------
@@ -864,38 +1010,8 @@ inline std::string FixImplicitConversions(const std::string& src) {
         thread_local const std::regex re_float_decl_stmt(
             R"(^(?:(?:const|highp|mediump|lowp)\s+)*float\s+\w+\s*=)");
         thread_local const std::regex re_assign_stmt(R"(^(\w+)(\.[xyzwrgba])?\s*[-+*/]?=(?!=))");
-        auto                          isFloatStatement = [&](const std::string& stmt) {
-            size_t b = 0;
-            for (;;) {
-                while (b < stmt.size() && std::isspace(static_cast<unsigned char>(stmt[b]))) ++b;
-                if (b < stmt.size() && stmt[b] == '#') {
-                    // preprocessor line preceding the statement
-                    size_t nl = stmt.find('\n', b);
-                    if (nl == std::string::npos) return false;
-                    b = nl + 1;
-                    continue;
-                }
-                // `else` / `if (...)` / `while (...)` prefixes guard a single statement
-                size_t w = b;
-                while (w < stmt.size() &&
-                       (std::isalnum(static_cast<unsigned char>(stmt[w])) || stmt[w] == '_'))
-                    ++w;
-                const std::string word = stmt.substr(b, w - b);
-                if (word == "else") {
-                    b = w;
-                    continue;
-                }
-                if (word == "if" || word == "while") {
-                    size_t open = stmt.find('(', w);
-                    if (open == std::string::npos) return false;
-                    size_t close = findMatchingParen(stmt, open);
-                    if (close == std::string::npos) return false;
-                    b = close + 1;
-                    continue;
-                }
-                break;
-            }
-            const std::string body = stmt.substr(b);
+        auto                          isFloatBody = [&](const std::string& body) {
+            if (body.empty()) return false;
             if (std::regex_search(body, re_float_decl_stmt)) return true;
             std::smatch m;
             if (! std::regex_search(body, m, re_assign_stmt)) return false;
@@ -903,8 +1019,10 @@ inline std::string FixImplicitConversions(const std::string& src) {
         };
         for (const auto& tvar : scalar_tvars) {
             // Replace bare uses of tvar (not followed by . or [ or word char) with tvar.x
-            // inside float statements only, but preserve declarations: "vec4 tvar = texture"
-            // and "in vec4 tvar;"
+            // inside float statements only, and rewrite direct `float * tvar` / `tvar * float`
+            // products inside `if`/`while` guard conditions while leaving vector calls like
+            // `dot(tvar, v)` intact.  Preserve declarations: "vec4 tvar = texture" and
+            // "in vec4 tvar;".
             // Mark-restore protocol: rename the declaration spans FIRST so the bare-use
             // pass cannot corrupt them, then restore after bare-use replacement completes.
             std::string mark = "__DECL_MARK_" + tvar;
@@ -912,7 +1030,7 @@ inline std::string FixImplicitConversions(const std::string& src) {
             strReplaceAll(result, "vec4 " + tvar + " = texture", "vec4 " + mark + " = texture");
             // Mark 'in' declaration
             strReplaceAll(result, "in vec4 " + tvar + ";", "in vec4 " + mark + ";");
-            // Walk statements (split at ; { }) and rewrite only the float ones.
+            // Walk statements (split at ; { }) and rewrite float bodies + guard products.
             std::string rebuilt;
             rebuilt.reserve(result.size() + 16);
             size_t start = 0;
@@ -921,11 +1039,25 @@ inline std::string FixImplicitConversions(const std::string& src) {
                 const bool terminated = end != std::string::npos;
                 if (! terminated) end = result.size();
                 std::string stmt = result.substr(start, end - start);
-                if (stmt.find(tvar) != std::string::npos && isFloatStatement(stmt)) {
-                    regexTransformAll(stmt, re_bare_use, [&](const std::smatch& m) -> std::string {
-                        if (m[1].str() != tvar) return m[0].str();
-                        return tvar + ".x";
-                    });
+                if (stmt.find(tvar) != std::string::npos) {
+                    const StatementGuards parsed = parseStatementGuards(stmt);
+                    std::string           body   = stmt.substr(parsed.bodyStart);
+                    if (isFloatBody(body)) {
+                        regexTransformAll(
+                            body, re_bare_use, [&](const std::smatch& m) -> std::string {
+                                if (m[1].str() != tvar) return m[0].str();
+                                return tvar + ".x";
+                            });
+                        stmt.replace(parsed.bodyStart, std::string::npos, body);
+                    }
+                    // Walk guard conditions back-to-front so earlier offsets stay valid.
+                    for (auto it = parsed.guardConds.rbegin(); it != parsed.guardConds.rend();
+                         ++it) {
+                        std::string cond = stmt.substr(it->first, it->second - it->first);
+                        if (cond.find(tvar) == std::string::npos) continue;
+                        rewriteTexScalarProducts(cond, tvar, float_vars);
+                        stmt.replace(it->first, it->second - it->first, cond);
+                    }
                 }
                 rebuilt += stmt;
                 if (terminated) rebuilt += result[end];
