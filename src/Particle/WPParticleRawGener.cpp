@@ -216,134 +216,137 @@ inline usize GenParticleDataGS(std::span<const std::unique_ptr<ParticleInstance>
     return i;
 }
 
-inline size_t GenRopeParticleData(std::span<const Particle> particles, const Vector3f& inst_pos,
-                                  const ParticleRawGenSpecOp& specOp, WPGOption opt,
-                                  SceneVertexArray& sv, size_t start_idx,
-                                  float anc_alpha = 1.0f) {
-    std::array<float, 32 * 4> storage;
-    float*                    data = storage.data();
+struct RibbonSegment {
+    Vector3f             sp_pos;
+    Vector3f             ep_pos;
+    Vector3f             scp;
+    Vector3f             ecp;
+    float                size_start { 0.0f };
+    float                size_end { 0.0f };
+    float                trail_length { 0.0f };
+    float                trail_position { 0.0f };
+    std::array<float, 4> color_start {};
+    std::array<float, 4> color_end {};
+};
 
-    const auto one_size   = sv.OneSize();
-    const auto totle_size = one_size * 4;
-    size_t     seg_count  = 0;
+// 4-vertex quad writer shared by the non-GS rope and sprite-trail packers.
+inline bool writeRibbonQuadSegment(const RibbonSegment& seg, bool thick_format,
+                                   SceneVertexArray& sv, usize seg_idx) noexcept {
+    // 36 * 4 floats keeps every `data + offset` span of length `totle_size`
+    // (<= 28 * 4 at offset <= 24) strictly inside `storage`.
+    std::array<float, 36 * 4> storage {};
+    float*                    data       = storage.data();
+    const auto                totle_size = sv.OneSize() * 4;
+    usize                     offset     = 0;
 
-    // Collect alive particle indices to connect consecutive alive ones.
-    // GenGLData runs only on the render thread, so a function-local
-    // thread_local retains capacity across frames safely — same justification
-    // as s_medianScratch in the GS rope path below.  After the first warm
-    // frame, reserve() is a no-op and no allocation occurs.
-    static thread_local std::vector<size_t> alive;
-    alive.clear();
-    alive.reserve(particles.size());
-    for (size_t i = 0; i < particles.size(); i++) {
-        if (ParticleModify::LifetimeOk(particles[i])) alive.push_back(i);
-    }
+    // a_PositionVec4: start pos + size_start
+    AssignVertexTimes({ data + offset, totle_size },
+                      std::array { seg.sp_pos[0], seg.sp_pos[1], seg.sp_pos[2], seg.size_start },
+                      4);
+    offset += 4;
+    // a_TexCoordVec4: end pos + trail_length
+    AssignVertexTimes({ data + offset, totle_size },
+                      std::array { seg.ep_pos[0], seg.ep_pos[1], seg.ep_pos[2], seg.trail_length },
+                      4);
+    offset += 4;
+    // a_TexCoordVec4C1: cp start + trail_position
+    AssignVertexTimes({ data + offset, totle_size },
+                      std::array { seg.scp[0], seg.scp[1], seg.scp[2], seg.trail_position },
+                      4);
+    offset += 4;
 
-    // Probe slot for the test_hooks suite (cheap: 6 word writes).  Records
-    // actual capacity of the scratch vector USED in this call: under static
-    // thread_local the capacity retains the high-water across same-thread
-    // calls.  Non-GS path uses only `alive`; positions/seg_lens slots
-    // zeroed for completeness.
-    g_lastRopeProbe.alive_capacity     = alive.capacity();
-    g_lastRopeProbe.alive_data         = alive.data();
-    g_lastRopeProbe.positions_capacity = 0;
-    g_lastRopeProbe.positions_data     = nullptr;
-    g_lastRopeProbe.seg_lens_capacity  = 0;
-    g_lastRopeProbe.seg_lens_data      = nullptr;
-
-    float trail_length = (float)alive.size();
-
-    for (size_t ai = 1; ai < alive.size(); ai++) {
-        const auto& pre_p = particles[alive[ai - 1]];
-        const auto& p     = particles[alive[ai]];
-
-        float  size   = p.size / 2.0f;
-        size_t offset = 0;
-
-        float lifetime = p.lifetime;
-        specOp(p, { &lifetime });
-        float trail_position = (float)(ai - 1);
-
-        // Add instance position offset
-        Vector3f sp_pos  = Vector3f { pre_p.position } + inst_pos;
-        Vector3f ep_pos  = Vector3f { p.position } + inst_pos;
-        Vector3f pos_vec = ep_pos - sp_pos;
-
-        Vector3f cp_vec = AngleAxisf(p.rotation[2] + (float)M_PI / 2.0f, Vector3f::UnitZ()) *
-                          Vector3f { 0.0f, size / 2.0f, 0.0f };
-        cp_vec = pos_vec.normalized().dot(cp_vec) > 0 ? cp_vec : -1.0f * cp_vec;
-
-        Vector3f scp = sp_pos + cp_vec;
-        Vector3f ecp = ep_pos - cp_vec;
-
-        // a_PositionVec4: start pos + size
+    constexpr std::array<float, 12> kQuadUvSeam { 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f,
+                                                  1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
+    if (thick_format) {
+        // a_TexCoordVec4C2: cp end pos + size_end
+        AssignVertexTimes({ data + offset, totle_size },
+                          std::array { seg.ecp[0], seg.ecp[1], seg.ecp[2], seg.size_end },
+                          4);
+        offset += 4;
+        // a_TexCoordVec4C3: color_end
+        AssignVertexTimes({ data + offset, totle_size }, seg.color_end, 4);
+        offset += 4;
+        // a_TexCoordC4: quad UV seam
+        AssignVertex({ data + offset, totle_size }, kQuadUvSeam, 4);
+        offset += 4;
+    } else {
+        // a_TexCoordVec3C2: cp end pos
         AssignVertexTimes(
-            { data + offset, totle_size }, std::array { sp_pos[0], sp_pos[1], sp_pos[2], size }, 4);
+            { data + offset, totle_size }, std::array { seg.ecp[0], seg.ecp[1], seg.ecp[2] }, 4);
         offset += 4;
-        // a_TexCoordVec4: end pos + trail_length
-        AssignVertexTimes({ data + offset, totle_size },
-                          std::array { ep_pos[0], ep_pos[1], ep_pos[2], trail_length },
-                          4);
+        // a_TexCoordC3: quad UV seam
+        AssignVertex({ data + offset, totle_size }, kQuadUvSeam, 4);
         offset += 4;
-        // a_TexCoordVec4C1: cp start + trail_position
-        AssignVertexTimes({ data + offset, totle_size },
-                          std::array { scp[0], scp[1], scp[2], trail_position },
-                          4);
-        offset += 4;
-
-        if (opt.thick_format) {
-            // a_TexCoordVec4C2: cp end pos, size_end
-            AssignVertexTimes(
-                { data + offset, totle_size }, std::array { ecp[0], ecp[1], ecp[2], size }, 4);
-            offset += 4;
-            // a_TexCoordVec4C3: color_end (ancestor-alpha inherit)
-            AssignVertexTimes({ data + offset, totle_size },
-                              std::array { p.color[0], p.color[1], p.color[2], p.alpha * anc_alpha },
-                              4);
-            offset += 4;
-            // a_TexCoordC4
-            std::array t { 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-            AssignVertex({ data + offset, totle_size }, t, 4);
-            offset += 4;
-        } else {
-            // a_TexCoordVec3C2: cp end pos
-            AssignVertexTimes(
-                { data + offset, totle_size }, std::array { ecp[0], ecp[1], ecp[2] }, 4);
-            offset += 4;
-            // a_TexCoordC3
-            std::array t { 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-            AssignVertex({ data + offset, totle_size }, t, 4);
-            offset += 4;
-        }
-
-        // a_Color (ancestor-alpha inherit)
-        AssignVertexTimes({ data + offset, totle_size },
-                          std::array { p.color[0], p.color[1], p.color[2], p.alpha * anc_alpha },
-                          4);
-
-        sv.SetVertexs((start_idx + seg_count) * 4, { data, totle_size });
-        seg_count++;
     }
-    return seg_count;
+
+    // a_Color: color_start
+    AssignVertexTimes({ data + offset, totle_size }, seg.color_start, 4);
+
+    return sv.SetVertexs(seg_idx * 4, { data, totle_size });
 }
 
-// GS rope: 1 vertex per segment (geometry shader expands to triangle strip)
-inline size_t GenRopeParticleDataGS(std::span<const Particle> particles, const Vector3f& inst_pos,
-                                    const ParticleRawGenSpecOp& specOp, WPGOption /*opt*/,
-                                    SceneVertexArray& sv, size_t start_idx,
-                                    float anc_alpha = 1.0f) {
-    const auto one_size  = sv.OneSize();
-    size_t     seg_count = 0;
+// 1-vertex point writer shared by the GS rope and sprite-trail packers
+// (geometry shader expands each point into a triangle strip).
+inline bool writeRibbonGSSegment(const RibbonSegment& seg, bool include_end_attribs,
+                                 SceneVertexArray& sv, usize seg_idx,
+                                 const char* packer_name) noexcept {
+    std::array<float, 32> storage {};
+    float*                data     = storage.data();
+    const auto            one_size = sv.OneSize();
+    usize                 offset   = 0;
 
-    std::array<float, 32> storage;
-    float*                data = storage.data();
+    // a_PositionVec4: start pos + size_start
+    std::copy_n(std::array { seg.sp_pos[0], seg.sp_pos[1], seg.sp_pos[2], seg.size_start }.data(),
+                4,
+                data + offset);
+    offset += 4;
+    // a_TexCoordVec4: end pos + trail_length
+    std::copy_n(std::array { seg.ep_pos[0], seg.ep_pos[1], seg.ep_pos[2], seg.trail_length }.data(),
+                4,
+                data + offset);
+    offset += 4;
+    // a_TexCoordVec4C1: cp start + trail_position
+    std::copy_n(std::array { seg.scp[0], seg.scp[1], seg.scp[2], seg.trail_position }.data(),
+                4,
+                data + offset);
+    offset += 4;
 
+    if (include_end_attribs) {
+        // a_TexCoordVec4C2: cp end pos + size_end
+        std::copy_n(std::array { seg.ecp[0], seg.ecp[1], seg.ecp[2], seg.size_end }.data(),
+                    4,
+                    data + offset);
+        offset += 4;
+        // a_TexCoordVec4C3: color_end
+        std::copy_n(seg.color_end.data(), 4, data + offset);
+        offset += 4;
+    } else {
+        // a_TexCoordVec3C2: cp end pos
+        std::copy_n(
+            std::array { seg.ecp[0], seg.ecp[1], seg.ecp[2], 0.0f }.data(), 4, data + offset);
+        offset += 4;
+    }
+
+    // a_Color: color_start
+    std::copy_n(seg.color_start.data(), 4, data + offset);
+
+    if (! sv.SetVertexs(seg_idx, { data, one_size })) {
+        logGSVertexCapacityOverflow(packer_name, seg_idx, vertexCapacityCount(sv));
+        return false;
+    }
+    return true;
+}
+
+// Shared per-segment rope builder feeding both the 4-vertex non-GS writer and
+// the 1-vertex GS writer.
+template<typename EmitFn>
+inline void forEachRopeSegment(std::span<const Particle> particles, const Vector3f& inst_pos,
+                               const ParticleRawGenSpecOp& specOp, float anc_alpha, EmitFn&& emit) {
     // Collect alive particle indices to connect consecutive alive ones
     // (dead particles in the middle don't break the rope chain).
-    // GenGLData runs only on the render thread, so a function-local
-    // thread_local retains capacity across frames safely — same
-    // justification as s_medianScratch a few lines below.  After the
-    // first warm frame, reserve() is a no-op and no allocation occurs.
+    // GenGLData runs only on the render thread, so function-local
+    // thread_local scratch retains capacity across frames safely — after
+    // the first warm frame, reserve() is a no-op and no allocation occurs.
     static thread_local std::vector<size_t> alive;
     alive.clear();
     alive.reserve(particles.size());
@@ -351,13 +354,11 @@ inline size_t GenRopeParticleDataGS(std::span<const Particle> particles, const V
         if (ParticleModify::LifetimeOk(particles[i])) alive.push_back(i);
     }
 
-    float trail_length = (float)alive.size();
+    const float trail_length = (float)alive.size();
 
-    // Per-particle positions; they feed the segment lengths, the outlier
-    // guard and each segment's endpoints.  resize() on shrink keeps capacity;
-    // on grow it default-constructs new tail elements which the write loop
-    // immediately overwrites — identical observable
-    // semantics to `std::vector<Vector3f> positions(n)`.
+    // Per-particle positions feed the segment lengths, the outlier guard, and
+    // each segment's endpoints.  resize() preserves capacity on shrink and
+    // overwrites the active [0, alive.size()) prefix immediately.
     static thread_local std::vector<Vector3f> positions;
     positions.resize(alive.size());
     for (size_t i = 0; i < alive.size(); i++)
@@ -370,10 +371,6 @@ inline size_t GenRopeParticleDataGS(std::span<const Particle> particles, const V
     // stable array neighbors and the ribbon draws a long diagonal streak to
     // its new home.  Skip segments whose length is a strong outlier vs. the
     // surrounding neighborhood.
-    // Segment lengths feed the median-outlier guard below.  Same render-thread
-    // ownership story as `alive` and `positions` — promoted to thread_local
-    // for capacity retention; resize() preserves the existing buffer when
-    // shrinking and only allocates when growing past the prior high-water.
     static thread_local std::vector<float> seg_lens;
     seg_lens.resize(alive.size() > 1 ? alive.size() - 1 : 0);
     for (size_t ai = 1; ai < alive.size(); ai++) {
@@ -381,8 +378,7 @@ inline size_t GenRopeParticleDataGS(std::span<const Particle> particles, const V
     }
 
     // Probe slot for test_hooks: records the actual capacity of each scratch
-    // vector used in this call.  Under static thread_local the capacity
-    // retains the high-water across same-thread calls.
+    // vector used in this call.
     g_lastRopeProbe.alive_capacity     = alive.capacity();
     g_lastRopeProbe.alive_data         = alive.data();
     g_lastRopeProbe.positions_capacity = positions.capacity();
@@ -390,10 +386,6 @@ inline size_t GenRopeParticleDataGS(std::span<const Particle> particles, const V
     g_lastRopeProbe.seg_lens_capacity  = seg_lens.capacity();
     g_lastRopeProbe.seg_lens_data      = seg_lens.data();
 
-    // Median over a reused scratch buffer; no per-frame `sorted` copy
-    // allocation, and seg_lens is left in original order for the outlier loop
-    // below.  GenGLData runs only on the render thread, so a function-local
-    // thread_local retains capacity across frames safely.
     static thread_local std::vector<float> s_medianScratch;
     const float median_len = ropeSegmentMedian(seg_lens, s_medianScratch);
     // 4x median catches the respawn-jump artifact (a brand-new particle on the
@@ -419,217 +411,81 @@ inline size_t GenRopeParticleDataGS(std::span<const Particle> particles, const V
         // (1/60s * 10 = 0.017 per frame at fadeintime=0.1).
         if (std::max(pre_p.alpha, p.alpha) < 0.05f) continue;
 
-        // WE rope-ribbon width convention: pass quarter-size so shader's
-        // 2*sizeStart ribbon width comes out at p.size/2 (matches reference
-        // NieR 2B thunderbolt thickness at 1440p; previously rendered 2x
-        // wider than intended).
-        float size_start = pre_p.size / 4.0f;
-        float size_end   = p.size / 4.0f;
-
         float lifetime = p.lifetime;
         specOp(p, { &lifetime });
-        float trail_position = (float)(ai - 1);
 
-        Vector3f sp_pos = positions[ai - 1];
-        Vector3f ep_pos = positions[ai];
+        // WE rope-ribbon width convention: both the GS and non-GS paths in
+        // genericropeparticle.vert scale the normalized right-vector by
+        // sizeStart/sizeEnd, so passing quarter-size yields a 2*sizeStart ==
+        // p.size/2 ribbon width on both paths (matches reference NieR 2B
+        // thunderbolt thickness at 1440p).
+        const Vector3f sp_pos = positions[ai - 1];
+        const Vector3f ep_pos = positions[ai];
 
-        // Add lightning-like jaggedness using rotation property.
-        // We use rotation.x and rotation.y as noise sources.
-        // Independent jitter for start and end to make it look "alive".
-        Vector3f jitter_start(pre_p.rotation[0], pre_p.rotation[1], pre_p.rotation[2]);
-        Vector3f jitter_end(p.rotation[0], p.rotation[1], p.rotation[2]);
+        // Independent jitter from rotation for start and end control points.
+        // genericropeparticle.vert decodes C_1 = P_0 + offset and C_2 = P_1 - offset
+        // into relative tangents (dt - offset) on both GS and non-GS paths.
+        const Vector3f jitter_start(pre_p.rotation[0], pre_p.rotation[1], pre_p.rotation[2]);
+        const Vector3f jitter_end(p.rotation[0], p.rotation[1], p.rotation[2]);
 
-        // The vertex shader expects C_1 and C_2 to be defined as:
-        // C_1 = P_0 + offset
-        // C_2 = P_1 - offset
-        // The vertex shader then decodes them into relative tangents (dt - offset).
-        // This ensures the geometry shader generates a perfectly facing ribbon that 
-        // follows the segment path while adding the desired Bezier jitter.
-        Vector3f scp = sp_pos + jitter_start;
-        Vector3f ecp = ep_pos - jitter_end;
+        RibbonSegment seg {};
+        seg.sp_pos         = sp_pos;
+        seg.ep_pos         = ep_pos;
+        seg.scp            = sp_pos + jitter_start;
+        seg.ecp            = ep_pos - jitter_end;
+        seg.size_start     = pre_p.size / 4.0f;
+        seg.size_end       = p.size / 4.0f;
+        seg.trail_length   = trail_length;
+        seg.trail_position = (float)(ai - 1);
+        seg.color_start    = {
+            pre_p.color[0], pre_p.color[1], pre_p.color[2], pre_p.alpha * anc_alpha
+        };
+        seg.color_end = { p.color[0], p.color[1], p.color[2], p.alpha * anc_alpha };
 
-        size_t offset = 0;
-
-        // a_PositionVec4: start pos + size (start)
-        std::copy_n(std::array { sp_pos[0], sp_pos[1], sp_pos[2], size_start }.data(),
-                    4,
-                    data + offset);
-        offset += 4;
-        // a_TexCoordVec4: end pos + trail_length
-        std::copy_n(
-            std::array { ep_pos[0], ep_pos[1], ep_pos[2], trail_length }.data(), 4, data + offset);
-        offset += 4;
-        // a_TexCoordVec4C1: cp start + trail_position
-        std::copy_n(std::array { scp[0], scp[1], scp[2], trail_position }.data(), 4, data + offset);
-        offset += 4;
-
-        // The shader ALWAYS expects a_TexCoordVec4C2.w to contain the size of the end particle.
-        // It also unconditionally reads a_TexCoordVec4C3 for the end color gradient.
-        // a_TexCoordVec4C2: cp end pos + size_end
-        std::copy_n(std::array { ecp[0], ecp[1], ecp[2], size_end }.data(), 4, data + offset);
-        offset += 4;
-        // a_TexCoordVec4C3: color_end (ancestor-alpha inherit)
-        std::copy_n(
-            std::array { p.color[0], p.color[1], p.color[2], p.alpha * anc_alpha }.data(),
-            4,
-            data + offset);
-        offset += 4;
-
-        // a_Color (start color, ancestor-alpha inherit)
-        std::copy_n(std::array { pre_p.color[0],
-                                 pre_p.color[1],
-                                 pre_p.color[2],
-                                 pre_p.alpha * anc_alpha }
-                        .data(),
-                    4,
-                    data + offset);
-
-        if (! sv.SetVertexs(start_idx + seg_count, { data, one_size })) {
-            logGSVertexCapacityOverflow(
-                "GenRopeParticleDataGS", start_idx + seg_count, vertexCapacityCount(sv));
-            break;
-        }
-        seg_count++;
+        if (! emit(seg)) break;
     }
+}
+
+inline size_t GenRopeParticleData(std::span<const Particle> particles, const Vector3f& inst_pos,
+                                  const ParticleRawGenSpecOp& specOp, WPGOption opt,
+                                  SceneVertexArray& sv, size_t start_idx, float anc_alpha = 1.0f) {
+    size_t seg_count = 0;
+    forEachRopeSegment(particles, inst_pos, specOp, anc_alpha, [&](const RibbonSegment& seg) {
+        if (! writeRibbonQuadSegment(seg, opt.thick_format, sv, start_idx + seg_count))
+            return false;
+        seg_count++;
+        return true;
+    });
     return seg_count;
 }
 
-// Spritetrail: each particle's trail history rendered as mini-rope segments
-inline size_t GenSpriteTrailData(std::span<const std::unique_ptr<ParticleInstance>> instances,
-                                 const ParticleRawGenSpecOp& /*specOp*/, WPGOption opt,
-                                 SceneVertexArray& sv) noexcept {
-    std::array<float, 32 * 4> storage;
-    float*                    data = storage.data();
-
-    const auto one_size   = sv.OneSize();
-    const auto totle_size = one_size * 4;
-    size_t     total_segs = 0;
-
-    for (const auto& inst : instances) {
-        if (inst->IsNoLiveParticle()) continue;
-        const float anc_alpha = AncestorAlphaFactor(*inst);
-
-        auto  particles = inst->Particles();
-        auto& trails    = inst->TrailHistories();
-        auto  inst_pos  = inst->GetBoundedData().pos;
-
-        for (size_t pi = 0; pi < particles.size(); pi++) {
-            const auto& p = particles[pi];
-            if (! ParticleModify::LifetimeOk(p)) continue;
-            if (pi >= trails.size()) continue;
-
-            const auto& trail  = trails[pi];
-            u32         active = trail.ActiveCount();
-            if (active < 2) continue;
-
-            float trail_length = (float)active;
-
-            // Trail vertex alpha = current head alpha × ancestor alpha (no
-            // per-segment captured alpha multiplier).  Captured tp.alpha was
-            // ~p.alpha at trail-push time, so `tp.alpha * live_alpha` squared
-            // the dim for any particle whose peak alpha is < 1.0 (NieR 2B
-            // magic_vortex_1 halo: peak alpha 0.12 squared to 0.014 ≈
-            // invisible).  Using live_alpha alone makes the trail follow the
-            // head's current alpha uniformly while still dying with the head.
-            const float live_alpha = p.alpha;
-
-            for (u32 ti = 1; ti < active; ti++) {
-                const auto& tp_new = trail.At(ti - 1); // newer
-                const auto& tp_old = trail.At(ti);     // older
-
-                float    trail_position = (float)(ti - 1);
-                float    size           = tp_new.size / 2.0f;
-                Vector3f sp_pos         = tp_new.position + inst_pos;
-                Vector3f ep_pos         = tp_old.position + inst_pos;
-                Vector3f pos_vec        = ep_pos - sp_pos;
-
-                Vector3f cp_vec =
-                    AngleAxisf(p.rotation[2] + (float)M_PI / 2.0f, Vector3f::UnitZ()) *
-                    Vector3f { 0.0f, size / 2.0f, 0.0f };
-                if (pos_vec.norm() > 0.001f)
-                    cp_vec = pos_vec.normalized().dot(cp_vec) > 0 ? cp_vec : -1.0f * cp_vec;
-
-                Vector3f scp = sp_pos + cp_vec;
-                Vector3f ecp = ep_pos - cp_vec;
-
-                size_t offset = 0;
-
-                // a_PositionVec4: start pos + size
-                AssignVertexTimes({ data + offset, totle_size },
-                                  std::array { sp_pos[0], sp_pos[1], sp_pos[2], size },
-                                  4);
-                offset += 4;
-                // a_TexCoordVec4: end pos + trail_length
-                AssignVertexTimes({ data + offset, totle_size },
-                                  std::array { ep_pos[0], ep_pos[1], ep_pos[2], trail_length },
-                                  4);
-                offset += 4;
-                // a_TexCoordVec4C1: cp start + trail_position
-                AssignVertexTimes({ data + offset, totle_size },
-                                  std::array { scp[0], scp[1], scp[2], trail_position },
-                                  4);
-                offset += 4;
-
-                if (opt.thick_format) {
-                    float size_end = tp_old.size / 2.0f;
-                    // a_TexCoordVec4C2: cp end pos + size_end
-                    AssignVertexTimes({ data + offset, totle_size },
-                                      std::array { ecp[0], ecp[1], ecp[2], size_end },
-                                      4);
-                    offset += 4;
-                    // a_TexCoordVec4C3: color_end (live_alpha + ancestor-alpha inherit)
-                    AssignVertexTimes({ data + offset, totle_size },
-                                      std::array { tp_old.color[0],
-                                                   tp_old.color[1],
-                                                   tp_old.color[2],
-                                                   live_alpha * anc_alpha },
-                                      4);
-                    offset += 4;
-                    // a_TexCoordC4: UV seam
-                    std::array t { 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f,
-                                   1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-                    AssignVertex({ data + offset, totle_size }, t, 4);
-                    offset += 4;
-                } else {
-                    // a_TexCoordVec3C2: cp end pos
-                    AssignVertexTimes(
-                        { data + offset, totle_size }, std::array { ecp[0], ecp[1], ecp[2] }, 4);
-                    offset += 4;
-                    // a_TexCoordC3
-                    std::array t { 0.0f, 1.0f, 0.0f, 1.0f, 1.0f, 0.0f,
-                                   1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f };
-                    AssignVertex({ data + offset, totle_size }, t, 4);
-                    offset += 4;
-                }
-
-                // a_Color (live_alpha + ancestor-alpha inherit)
-                AssignVertexTimes({ data + offset, totle_size },
-                                  std::array { tp_new.color[0],
-                                               tp_new.color[1],
-                                               tp_new.color[2],
-                                               live_alpha * anc_alpha },
-                                  4);
-
-                sv.SetVertexs(total_segs * 4, { data, totle_size });
-                total_segs++;
-            }
+// GS rope: 1 vertex per segment (geometry shader expands to triangle strip)
+inline size_t GenRopeParticleDataGS(std::span<const Particle> particles, const Vector3f& inst_pos,
+                                    const ParticleRawGenSpecOp& specOp, WPGOption /*opt*/,
+                                    SceneVertexArray& sv, size_t start_idx,
+                                    float anc_alpha = 1.0f) {
+    size_t seg_count = 0;
+    forEachRopeSegment(particles, inst_pos, specOp, anc_alpha, [&](const RibbonSegment& seg) {
+        // The GS rope shader unconditionally expects a_TexCoordVec4C2.w (size_end)
+        // and a_TexCoordVec4C3 (color_end) regardless of thick_format.
+        if (! writeRibbonGSSegment(seg,
+                                   /*include_end_attribs=*/true,
+                                   sv,
+                                   start_idx + seg_count,
+                                   "GenRopeParticleDataGS")) {
+            return false;
         }
-    }
-    return total_segs;
+        seg_count++;
+        return true;
+    });
+    return seg_count;
 }
 
-// GS spritetrail: 1 vertex per trail segment
-inline size_t GenSpriteTrailDataGS(std::span<const std::unique_ptr<ParticleInstance>> instances,
-                                   const ParticleRawGenSpecOp& /*specOp*/, WPGOption opt,
-                                   SceneVertexArray& sv) noexcept {
-    const auto            one_size   = sv.OneSize();
-    size_t                total_segs = 0;
-    std::array<float, 32> storage;
-    float*                data = storage.data();
-
-    static int s_gen_log_counter = 0;
-    bool       do_log            = (s_gen_log_counter++ % 6000 == 1);
-
+// Shared per-segment sprite-trail builder feeding both the 4-vertex non-GS
+// writer and the 1-vertex GS writer.
+template<typename EmitFn>
+inline void forEachSpriteTrailSegment(std::span<const std::unique_ptr<ParticleInstance>> instances,
+                                      EmitFn&& emit) noexcept {
     for (const auto& inst : instances) {
         if (inst->IsNoLiveParticle()) continue;
         const float anc_alpha = AncestorAlphaFactor(*inst);
@@ -647,7 +503,7 @@ inline size_t GenSpriteTrailDataGS(std::span<const std::unique_ptr<ParticleInsta
             u32         active = trail.ActiveCount();
             if (active < 2) continue;
 
-            float trail_length = (float)active;
+            const float trail_length = (float)active;
 
             // Linear alpha fade along the trail: head (newest) stays bright,
             // tail (oldest) fades to transparent.  Without this the trail is a
@@ -664,88 +520,79 @@ inline size_t GenSpriteTrailDataGS(std::span<const std::unique_ptr<ParticleInsta
             const float live_alpha = p.alpha;
 
             for (u32 ti = 1; ti < active; ti++) {
-                const auto& tp_new = trail.At(ti - 1);
-                const auto& tp_old = trail.At(ti);
+                const auto& tp_new = trail.At(ti - 1); // newer
+                const auto& tp_old = trail.At(ti);     // older
 
                 // Per-endpoint fade (0 = oldest endpoint, 1 = newest endpoint)
                 const float fade_new = 1.0f - (float)(ti - 1) / fade_denom;
                 const float fade_old = 1.0f - (float)ti / fade_denom;
 
-                float    trail_position = (float)(ti - 1);
-                float    size           = tp_new.size / 2.0f;
-                Vector3f sp_pos         = tp_new.position + inst_pos;
-                Vector3f ep_pos         = tp_old.position + inst_pos;
-                Vector3f pos_vec        = ep_pos - sp_pos;
+                const float    size_start = tp_new.size / 2.0f;
+                const float    size_end   = tp_old.size / 2.0f;
+                const Vector3f sp_pos     = tp_new.position + inst_pos;
+                const Vector3f ep_pos     = tp_old.position + inst_pos;
+                const Vector3f pos_vec    = ep_pos - sp_pos;
 
                 Vector3f cp_vec =
                     AngleAxisf(p.rotation[2] + (float)M_PI / 2.0f, Vector3f::UnitZ()) *
-                    Vector3f { 0.0f, size / 2.0f, 0.0f };
+                    Vector3f { 0.0f, size_start / 2.0f, 0.0f };
                 if (pos_vec.norm() > 0.001f)
                     cp_vec = pos_vec.normalized().dot(cp_vec) > 0 ? cp_vec : -1.0f * cp_vec;
 
-                Vector3f scp = sp_pos + cp_vec;
-                Vector3f ecp = ep_pos - cp_vec;
+                RibbonSegment seg {};
+                seg.sp_pos         = sp_pos;
+                seg.ep_pos         = ep_pos;
+                seg.scp            = sp_pos + cp_vec;
+                seg.ecp            = ep_pos - cp_vec;
+                seg.size_start     = size_start;
+                seg.size_end       = size_end;
+                seg.trail_length   = trail_length;
+                seg.trail_position = (float)(ti - 1);
+                seg.color_start    = { tp_new.color[0],
+                                       tp_new.color[1],
+                                       tp_new.color[2],
+                                       fade_new * live_alpha * anc_alpha };
+                seg.color_end      = { tp_old.color[0],
+                                       tp_old.color[1],
+                                       tp_old.color[2],
+                                       fade_old * live_alpha * anc_alpha };
 
-                size_t offset = 0;
-
-                // a_PositionVec4: start pos + size
-                std::copy_n(
-                    std::array { sp_pos[0], sp_pos[1], sp_pos[2], size }.data(), 4, data + offset);
-                offset += 4;
-                // a_TexCoordVec4: end pos + trail_length
-                std::copy_n(std::array { ep_pos[0], ep_pos[1], ep_pos[2], trail_length }.data(),
-                            4,
-                            data + offset);
-                offset += 4;
-                // a_TexCoordVec4C1: cp start + trail_position
-                std::copy_n(
-                    std::array { scp[0], scp[1], scp[2], trail_position }.data(), 4, data + offset);
-                offset += 4;
-
-                if (opt.thick_format) {
-                    float size_end = tp_old.size / 2.0f;
-                    // a_TexCoordVec4C2: cp end pos + size_end
-                    std::copy_n(
-                        std::array { ecp[0], ecp[1], ecp[2], size_end }.data(), 4, data + offset);
-                    offset += 4;
-                    // a_TexCoordVec4C3: color_end (older endpoint, fades toward tail;
-                    // live_alpha + ancestor-alpha inherit)
-                    std::copy_n(std::array { tp_old.color[0],
-                                             tp_old.color[1],
-                                             tp_old.color[2],
-                                             fade_old * live_alpha * anc_alpha }
-                                    .data(),
-                                4,
-                                data + offset);
-                    offset += 4;
-                } else {
-                    // a_TexCoordVec3C2: cp end pos
-                    std::copy_n(
-                        std::array { ecp[0], ecp[1], ecp[2], 0.0f }.data(), 4, data + offset);
-                    offset += 4;
-                }
-
-                // a_Color (newer endpoint, fades toward head but stays brightest;
-                // live_alpha + ancestor-alpha inherit)
-                std::copy_n(std::array { tp_new.color[0],
-                                         tp_new.color[1],
-                                         tp_new.color[2],
-                                         fade_new * live_alpha * anc_alpha }
-                                .data(),
-                            4,
-                            data + offset);
-
-                if (! sv.SetVertexs(total_segs, { data, one_size })) {
-                    logGSVertexCapacityOverflow(
-                        "GenSpriteTrailDataGS", total_segs, vertexCapacityCount(sv));
-                    return total_segs;
-                }
-                total_segs++;
+                if (! emit(seg)) return;
             }
         }
     }
+}
+
+// Spritetrail: each particle's trail history rendered as mini-rope segments
+inline size_t GenSpriteTrailData(std::span<const std::unique_ptr<ParticleInstance>> instances,
+                                 const ParticleRawGenSpecOp& /*specOp*/, WPGOption opt,
+                                 SceneVertexArray& sv) noexcept {
+    size_t total_segs = 0;
+    forEachSpriteTrailSegment(instances, [&](const RibbonSegment& seg) {
+        if (! writeRibbonQuadSegment(seg, opt.thick_format, sv, total_segs)) return false;
+        total_segs++;
+        return true;
+    });
+    return total_segs;
+}
+
+// GS spritetrail: 1 vertex per trail segment
+inline size_t GenSpriteTrailDataGS(std::span<const std::unique_ptr<ParticleInstance>> instances,
+                                   const ParticleRawGenSpecOp& /*specOp*/, WPGOption opt,
+                                   SceneVertexArray& sv) noexcept {
+    static int s_gen_log_counter = 0;
+    bool       do_log            = (s_gen_log_counter++ % 6000 == 1);
+    size_t     total_segs        = 0;
+
+    forEachSpriteTrailSegment(instances, [&](const RibbonSegment& seg) {
+        if (! writeRibbonGSSegment(seg, opt.thick_format, sv, total_segs, "GenSpriteTrailDataGS")) {
+            return false;
+        }
+        total_segs++;
+        return true;
+    });
     if (do_log && total_segs > 0) {
-        LOG_INFO("GenSpriteTrailDataGS: total_segs=%zu one_size=%zu", total_segs, one_size);
+        LOG_INFO("GenSpriteTrailDataGS: total_segs=%zu one_size=%zu", total_segs, sv.OneSize());
     }
     return total_segs;
 }
