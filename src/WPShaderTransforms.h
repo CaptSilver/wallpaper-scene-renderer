@@ -1855,11 +1855,20 @@ inline std::string FixImplicitConversions(const std::string& src) {
     // cause a redefinition clash with the mutable-copy we'd insert at the top.
     {
         thread_local const std::regex re_in(R"(\bin\s+(vec[234]|float)\s+(\w+)\s*;)");
+        thread_local const std::regex re_qual(
+            R"(\b(?:in|uniform|out|attribute|varying|flat\s+in|centroid\s+in|smooth\s+in|noperspective\s+in)\s+$)");
+        thread_local const std::regex re_main(R"(void\s+main\s*\(\s*\)\s*\{)");
+
+        // Collect all assigned, unshadowed `in` varyings before mutating `result`
+        // so renaming one neither invalidates the scan iterator nor skips later ones.
+        std::vector<std::pair<std::string, std::string>> to_copy;
+        std::set<std::string>                            seen_names;
         for (auto it = std::sregex_iterator(result.begin(), result.end(), re_in);
              it != std::sregex_iterator();
              ++it) {
             std::string type = (*it)[1].str();
             std::string name = (*it)[2].str();
+            if (! seen_names.insert(name).second) continue;
 
             // Shadow check: a LOCAL declaration `TYPE name [= …];` anywhere.
             // Must exclude the varying's own `in TYPE name;` decl, and
@@ -1874,10 +1883,8 @@ inline std::string FixImplicitConversions(const std::string& src) {
                  ++dit) {
                 auto pos = (size_t)dit->position();
                 // Look back ~20 chars for a qualifier keyword.
-                size_t                  start = pos > 20 ? pos - 20 : 0;
-                std::string             ctx   = result.substr(start, pos - start);
-                thread_local const std::regex re_qual(
-                    R"(\b(?:in|uniform|out|attribute|varying|flat\s+in|centroid\s+in|smooth\s+in|noperspective\s+in)\s+$)");
+                size_t      start = pos > 20 ? pos - 20 : 0;
+                std::string ctx   = result.substr(start, pos - start);
                 if (! std::regex_search(ctx, re_qual)) {
                     shadowed = true;
                     break;
@@ -1890,18 +1897,23 @@ inline std::string FixImplicitConversions(const std::string& src) {
             std::regex re_assign("\\b" + name + R"((\.\w+)?\s*[\+\-\*\/]?=(?!=))");
             if (! std::regex_search(result, re_assign)) continue;
 
-            // Rename all body uses: NAME → _m_NAME, then fix the 'in' declaration back
-            std::string mut = "_m_" + name;
-            result          = std::regex_replace(result, std::regex("\\b" + name + "\\b"), mut);
-            // Restore the 'in' declaration
-            result = std::regex_replace(result,
-                                        std::regex("\\bin\\s+" + type + "\\s+" + mut + "\\s*;"),
-                                        "in " + type + " " + name + ";");
-            // Add mutable copy at start of main()
-            result = std::regex_replace(result,
-                                        std::regex(R"(void\s+main\s*\(\s*\)\s*\{)"),
-                                        "void main() {\n " + type + " " + mut + " = " + name + ";");
-            break; // handle one at a time to avoid iterator invalidation
+            to_copy.emplace_back(std::move(type), std::move(name));
+        }
+
+        if (! to_copy.empty()) {
+            std::string copies;
+            for (const auto& [type, name] : to_copy) {
+                // Rename all body uses: NAME → _m_NAME, then fix the 'in' declaration back
+                std::string mut = "_m_" + name;
+                result          = std::regex_replace(result, std::regex("\\b" + name + "\\b"), mut);
+                // Restore the 'in' declaration
+                result = std::regex_replace(result,
+                                            std::regex("\\bin\\s+" + type + "\\s+" + mut + "\\s*;"),
+                                            "in " + type + " " + name + ";");
+                copies += "\n " + type + " " + mut + " = " + name + ";";
+            }
+            // Add all mutable copies at start of main() in declaration order
+            result = std::regex_replace(result, re_main, "void main() {" + copies);
         }
     }
 

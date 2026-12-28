@@ -1316,6 +1316,61 @@ TEST_SUITE("FixImplicitConversions") {
         CHECK(result.find("_m_threshold") == std::string::npos);
     }
 
+    TEST_CASE("multiple assigned in varyings each get a mutable copy in declaration order") {
+        std::string in     = "in vec2 v_TexCoord;\n"
+                             "in vec4 v_Color;\n"
+                             "void main() {\n"
+                             "v_TexCoord += off;\n"
+                             "v_Color.a *= 0.5;\n"
+                             "}\n";
+        auto        result = FixImplicitConversions(in);
+        CHECK(result.find("in vec2 v_TexCoord;") != std::string::npos);
+        CHECK(result.find("in vec4 v_Color;") != std::string::npos);
+        const auto copyTex   = result.find("vec2 _m_v_TexCoord = v_TexCoord;");
+        const auto copyColor = result.find("vec4 _m_v_Color = v_Color;");
+        CHECK(copyTex != std::string::npos);
+        CHECK(copyColor != std::string::npos);
+        CHECK(copyTex < copyColor);
+        CHECK(result.find("_m_v_TexCoord += off;") != std::string::npos);
+        CHECK(result.find("_m_v_Color.a *= 0.5;") != std::string::npos);
+    }
+
+    TEST_CASE("assigned in varyings around unassigned and shadowed varyings both get copies") {
+        std::string in        = "in vec2 v_First;\n"
+                                "in vec3 v_ReadOnly;\n"
+                                "in float v_Shadowed;\n"
+                                "in vec4 v_Last;\n"
+                                "void main() {\n"
+                                "v_First = v_First.yx;\n"
+                                "vec3 r = v_ReadOnly;\n"
+                                "float v_Shadowed = 0.5;\n"
+                                "v_Shadowed += 0.1;\n"
+                                "v_Last.rgb *= 0.5;\n"
+                                "}\n";
+        auto        result    = FixImplicitConversions(in);
+        const auto  copyFirst = result.find("vec2 _m_v_First = v_First;");
+        const auto  copyLast  = result.find("vec4 _m_v_Last = v_Last;");
+        CHECK(copyFirst != std::string::npos);
+        CHECK(copyLast != std::string::npos);
+        CHECK(copyFirst < copyLast);
+        CHECK(result.find("_m_v_ReadOnly") == std::string::npos);
+        CHECK(result.find("_m_v_Shadowed") == std::string::npos);
+        CHECK(result.find("_m_v_First = _m_v_First.yx;") != std::string::npos);
+        CHECK(result.find("_m_v_Last.rgb *= 0.5;") != std::string::npos);
+    }
+
+    TEST_CASE("fragment shader assigning two in varyings compiles through glslang") {
+        std::string src = "varying vec2 v_TexCoord;\n"
+                          "varying vec4 v_Color;\n"
+                          "void main() {\n"
+                          "    v_TexCoord += vec2(0.1, 0.2);\n"
+                          "    v_Color.a *= 0.5;\n"
+                          "    gl_FragColor = vec4(v_TexCoord, 0.0, v_Color.a);\n"
+                          "}\n";
+        auto        res = compileSingleShaderFromSource(wallpaper::ShaderType::FRAGMENT, src, {});
+        CHECK(res.ok);
+    }
+
     // --- Pattern 18: vec3 = vec4() → .xyz ---
 
     TEST_CASE("vec3 = vec4 constructor gets .xyz") {
