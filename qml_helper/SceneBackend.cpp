@@ -161,15 +161,13 @@ namespace scenebackend
 class TextureNode : public QObject, public QSGSimpleTextureNode {
     Q_OBJECT
 public:
-    typedef std::function<QSGTexture*(QQuickWindow*)> EatFrameOp;
-    TextureNode(QQuickWindow* window, sp_scene_t scene, bool valid, EatFrameOp eatFrameOp)
+    TextureNode(QQuickWindow* window, sp_scene_t scene, bool valid)
         // Init order follows member declaration order (m_scene, m_enable_valid,
-        // m_texture, m_eatFrameOp, m_window, m_first_frame) to silence
-        // -Wreorder-ctor; none of these initialisers reads another member.
+        // m_texture, m_window, m_first_frame) to silence -Wreorder-ctor; none
+        // of these initialisers reads another member.
         : m_scene(scene),
           m_enable_valid(valid),
           m_texture(nullptr),
-          m_eatFrameOp(eatFrameOp),
           m_window(window),
           m_first_frame(false) {
         // texture node must have a texture, so use the default 0 texture.
@@ -200,7 +198,6 @@ public:
             m_glex.deleteSemaphore(sync.release);
         }
         delete m_init_texture;
-        emit nodeDestroyed();
         _Q_INFO("Destroy texnode");
         // Usually the last reference to the scene: tearing it down here would
         // stall the scenegraph sync (and the GUI thread with it).
@@ -293,10 +290,7 @@ public:
         m_scene->initVulkan(info);
     }
 
-    void emitSceneFirstFrame() { Q_EMIT sceneFirstFrame(); }
 signals:
-    void textureInUse();
-    void nodeDestroyed();
     void redraw();
     void sceneFirstFrame();
     // Forwarded from the render-thread VideoDecodeFailedCallback (see
@@ -379,8 +373,6 @@ public slots:
         });
         if (! shownRealFrame) return;
 
-        Q_EMIT textureInUse();
-
         bool expected = true;
         if (m_first_frame.compare_exchange_strong(expected, false)) {
             Q_EMIT sceneFirstFrame();
@@ -393,7 +385,6 @@ private:
 
     QSGTexture*       m_init_texture;
     QSGTexture*       m_texture;
-    EatFrameOp        m_eatFrameOp;
     QQuickWindow*     m_window;
     std::atomic<bool> m_first_frame;
 
@@ -580,9 +571,7 @@ QSGNode* SceneObject::updatePaintNode(QSGNode* oldNode, UpdatePaintNodeData*) {
         return nullptr;
     }
     if (! node) {
-        node = new TextureNode(window(), m_scene, m_enable_valid, [](QQuickWindow*) {
-            return (QSGTexture*)nullptr;
-        });
+        node = new TextureNode(window(), m_scene, m_enable_valid);
         if (node->initGl()) {
             // Normally the Vulkan render target matches item-size × dpr so
             // it fills the backing store 1:1.  Standalone viewers can pin an
@@ -1305,10 +1294,9 @@ void SceneObject::setCachePath(const std::string& path) {
 
 // Build the CursorParallax arg for hitTestLayerProxy from the cached
 // scene-level config + the last-known widget-normalised cursor position.
-static CursorParallax buildCursorParallax(const SceneObject* obj, float mouseNx, float mouseNy,
-                                          float orthoW, float orthoH, bool enable, float amount,
-                                          float mouseInfluence, float camX, float camY) {
-    (void)obj;
+static CursorParallax buildCursorParallax(float mouseNx, float mouseNy, float orthoW, float orthoH,
+                                          bool enable, float amount, float mouseInfluence,
+                                          float camX, float camY) {
     CursorParallax p;
     p.enable         = enable;
     p.amount         = amount;
@@ -2122,8 +2110,7 @@ void SceneObject::mousePressEvent(QMouseEvent* event) {
     // fullscreen toggle-background like 2866203962 bg0), moveIdx → smallest
     // hit with moveFn.  downFn / upFn ride on the selected drag target,
     // which prefers moveIdx (drag scripts) and falls back to clickIdx.
-    CursorParallax para     = buildCursorParallax(this,
-                                                  m_mouseNx,
+    CursorParallax para     = buildCursorParallax(m_mouseNx,
                                                   m_mouseNy,
                                                   m_sceneOrthoW,
                                                   m_sceneOrthoH,
@@ -2284,8 +2271,7 @@ void SceneObject::mouseReleaseEvent(QMouseEvent* event) {
     //      cursor target was hit (dino_run-style controls).
     QJSValue       ev      = makeCursorEvent(m_jsEngine, sceneX, sceneY, screenX, screenY);
     int            upFired = 0;
-    CursorParallax para    = buildCursorParallax(this,
-                                                 m_mouseNx,
+    CursorParallax para    = buildCursorParallax(m_mouseNx,
                                                  m_mouseNy,
                                                  m_sceneOrthoW,
                                                  m_sceneOrthoH,
@@ -2433,8 +2419,7 @@ void SceneObject::hoverMoveEvent(QHoverEvent* event) {
     float          sceneY  = m_cursorSceneY;
     float          screenX = m_cursorScreenX;
     float          screenY = m_cursorScreenY;
-    CursorParallax para    = buildCursorParallax(this,
-                                                 m_mouseNx,
+    CursorParallax para    = buildCursorParallax(m_mouseNx,
                                                  m_mouseNy,
                                                  m_sceneOrthoW,
                                                  m_sceneOrthoH,
