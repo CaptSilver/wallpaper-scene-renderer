@@ -154,11 +154,10 @@ TEST_SUITE("SceneProfiler") {
         Reset();
         Entry* slow = GetEntry("prof/test/fmt/slow");
         Entry* fast = GetEntry("prof/test/fmt/fast");
-        Entry* idle = GetEntry("prof/test/fmt/idle");
+        (void)GetEntry("prof/test/fmt/idle"); // registered with zero samples
 
         slow->addSample(9000);
         fast->addSample(100);
-        // idle intentionally unused.
 
         auto        snaps = Collect();
         std::string out   = Format(snaps);

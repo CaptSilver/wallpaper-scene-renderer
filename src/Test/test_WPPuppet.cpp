@@ -786,7 +786,7 @@ TEST_SUITE("WPPuppet_GenFrame") {
         std::vector<WPPuppetLayer::AnimationLayer> al1(1);
         al1[0] = { 1, 1.0, 1.0, true, 0.0 }; // rate=1, blend=1
         layer1.prepared(al1);
-        auto frames1 = layer1.genFrame(0.0);
+        layer1.genFrame(0.0);
         layer1.genFrame(0.1); // advance time
         float full_x = layer1.genFrame(0.0).data()->translation().x();
 
@@ -892,7 +892,7 @@ TEST_SUITE("WPPuppet_GenFrame") {
         alayers[0] = { 1, 1.0, 1.0, true, 0.0 }; // total_blend = 1.0 exactly
         layer.prepared(alayers);
 
-        auto frames = layer.genFrame(0.0);
+        layer.genFrame(0.0);
         layer.genFrame(0.05);
         auto  frames2 = layer.genFrame(0.0);
         float x       = frames2[0].translation().x();

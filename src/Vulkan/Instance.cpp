@@ -96,8 +96,7 @@ bool Instance::ChoosePhysicalDevice(const CheckGpuOp&             checkgpu,
                                     std::span<const std::uint8_t> uuid) {
     auto deviceList = m_vinst.EnumeratePhysicalDevices();
 
-    VkInstanceCreateInfo crea;
-    auto                 logGpu = [](const VkPhysicalDeviceProperties& props) {
+    auto logGpu = [](const VkPhysicalDeviceProperties& props) {
         LOG_NOTICE("vulkan device: %s", props.deviceName);
     };
 

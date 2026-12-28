@@ -2607,7 +2607,6 @@ inline std::string FixImplicitConversions(const std::string& src) {
                         pos = p + needle_tail.size();
                         continue;
                     }
-                    size_t var_beg = q;
                     while (q > 0 && std::isspace((unsigned char)result[q - 1])) --q;
                     size_t type_end = q;
                     while (q > 0 &&

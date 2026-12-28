@@ -479,8 +479,7 @@ std::shared_ptr<Image> WPTexImageParser::Parse(const std::string& name) {
     img.key                        = name;
     auto pfile                     = m_vfs->Open(path);
     if (! pfile) return nullptr;
-    auto& file     = *pfile;
-    auto  startpos = file.Tell();
+    auto& file = *pfile;
     if (! LoadHeader(file, img.header)) return nullptr;
     const i32 variant = texvariant::SelectVariant(img.header.variants, m_variantSelector);
     if (variant != 0)

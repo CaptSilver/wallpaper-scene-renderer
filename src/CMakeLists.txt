@@ -20,7 +20,7 @@ endif()
 # -Werror tail: empty unless WEK_WERROR=ON, and even then keeps the conversion
 # family warning-only (-Wno-error=conversion/-Wno-error=sign-conversion).
 set(warn_opts
-    -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wno-unused-variable
+    -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion
     ${WEK_WERROR_FLAGS}
     CACHE INTERNAL "")
 

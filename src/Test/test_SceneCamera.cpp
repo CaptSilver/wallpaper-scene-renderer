@@ -421,12 +421,10 @@ TEST_SUITE("SceneCamera_Fade") {
 
         // Trigger first fade (path 0 → 1)
         cam.AdvanceTime(2.1);
-        Vector3d afterFirstTransition = cam.GetEye();
 
         // Trigger second fade (path 1 → 2) while first fade is still active
+        // (new fade starts from wherever the camera was, without crashing)
         cam.AdvanceTime(2.0);
-        // New fade should start from wherever camera was, not crash
-        Vector3d afterSecondTransition = cam.GetEye();
 
         // Camera should be somewhere reasonable (blending toward path 2)
         cam.AdvanceTime(2.0);

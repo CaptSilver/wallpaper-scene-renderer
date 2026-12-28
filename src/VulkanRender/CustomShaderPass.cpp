@@ -1624,7 +1624,6 @@ void CustomShaderPass::execute(const Device& device, RenderingResources& rr) {
     // must copy binds the passthrough pipeline built in prepare() instead of
     // its real one; every other pass is unaffected.
     const bool                draw_passthrough = hf.hide.draw_passthrough;
-    const bool                keep_real_draw   = hf.hide.keep_real_draw;
     const PipelineParameters& pipeline_to_bind =
         draw_passthrough ? m_desc.passthrough_pipeline : m_desc.pipeline;
     if (draw_passthrough && m_desc.passthrough_update_op) m_desc.passthrough_update_op();

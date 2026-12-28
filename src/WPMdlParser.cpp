@@ -77,9 +77,6 @@ constexpr uint32_t singile_indices                     = 2 * 3;
 constexpr uint32_t wide_indices_stride                 = 4 * 3;
 constexpr uint32_t std_format_vertex_size_herald_value = 0x01800009;
 
-// number of bytes in an MDAT attachment after the attachment name
-constexpr uint32_t mdat_attachment_data_byte_length = 64;
-
 // alternative consts for alternative mdl format
 constexpr uint32_t alt_singile_vertex                  = 4 * (3 + 4 + 4 + 2 + 7);
 constexpr uint32_t alt_format_vertex_size_herald_value = 0x0180000F;

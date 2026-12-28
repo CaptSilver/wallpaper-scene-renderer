@@ -3068,7 +3068,6 @@ static void recordSkyboxLayerIfTagged(ParseContext&                 context,
 
 void ParseImageObj(ParseContext& context, wpscene::WPImageObject& img_obj) {
     auto& wpimgobj = img_obj;
-    auto& vfs      = *context.vfs;
 
     recordSkyboxLayerIfTagged(context, wpimgobj);
 
