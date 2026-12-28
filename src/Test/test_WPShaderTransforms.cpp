@@ -775,6 +775,65 @@ TEST_SUITE("FixImplicitConversions") {
         CHECK(result.find("timer.r") != std::string::npos);
     }
 
+    TEST_CASE("vec4 texture var as third factor in chained product gets .x") {
+        std::string in     = "uniform float u_a;\n"
+                             "uniform float u_b;\n"
+                             "vec4 timer = texture(g_Texture0, uv);\n"
+                             "float k = u_a * u_b * timer;\n";
+        auto        result = FixImplicitConversions(in);
+        CHECK(result.find("u_a * u_b * timer.x;") != std::string::npos);
+    }
+
+    TEST_CASE("vec4 texture var after leading float literal in product gets .x") {
+        std::string in     = "uniform float u_s;\n"
+                             "vec4 timer = texture(g_Texture0, uv);\n"
+                             "float k = 0.5 * u_s * timer;\n";
+        auto        result = FixImplicitConversions(in);
+        CHECK(result.find("0.5 * u_s * timer.x;") != std::string::npos);
+    }
+
+    TEST_CASE("vec4 texture var name prefix of swizzled identifier does not trigger .x") {
+        std::string in     = "uniform float u;\n"
+                             "vec4 col = texture(g_Texture0, uv);\n"
+                             "vec4 col2 = vec4(1.0);\n"
+                             "vec4 n = vec4(1.0);\n"
+                             "float a = u * col2.x;\n"
+                             "float b = u * col2[0];\n"
+                             "float d = dot(col, n);\n";
+        auto        result = FixImplicitConversions(in);
+        CHECK(result.find("dot(col, n);") != std::string::npos);
+        CHECK(result.find("dot(col.x") == std::string::npos);
+    }
+
+    TEST_CASE("swizzled or struct-member left factor does not mark same-named vec4 texture var") {
+        std::string in     = "uniform float u;\n"
+                             "vec4 t = texture(g_Texture0, uv);\n"
+                             "vec4 n = vec4(1.0);\n"
+                             "float a = uv.t * u;\n"
+                             "float d = dot(t, n);\n";
+        auto        result = FixImplicitConversions(in);
+        CHECK(result.find("dot(t, n);") != std::string::npos);
+        CHECK(result.find("dot(t.x") == std::string::npos);
+    }
+
+    TEST_CASE("chained product and non-matching prefix compile through glslang") {
+        std::string src = "uniform float u_a;\n"
+                          "uniform float u_b;\n"
+                          "uniform sampler2D g_Texture0;\n"
+                          "varying vec2 v_TexCoord;\n"
+                          "void main() {\n"
+                          "  vec4 timer = texSample2D(g_Texture0, v_TexCoord);\n"
+                          "  vec4 col = texSample2D(g_Texture0, v_TexCoord);\n"
+                          "  vec4 col2 = vec4(1.0);\n"
+                          "  float k = 0.5 * u_a * u_b * timer;\n"
+                          "  float a = u_a * col2.x;\n"
+                          "  float d = dot(col, vec4(1.0));\n"
+                          "  gl_FragColor = vec4(k, a, d, 1.0);\n"
+                          "}\n";
+        auto        res = compileSingleShaderFromSource(wallpaper::ShaderType::FRAGMENT, src, {});
+        CHECK(res.ok);
+    }
+
     // --- Pattern 11: integer literal in ternary → bool() ---
 
     TEST_CASE("integer ternary condition gets bool() wrap") {

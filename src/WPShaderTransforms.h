@@ -1313,20 +1313,22 @@ inline std::string FixImplicitConversions(const std::string& src) {
             float_vars.insert((*it)[1].str());
         // Detect which tex_vec4_vars are used as scalars in float*VAR or VAR*float
         // arithmetic — one constant pattern replaces the O(tex×float) per-pair NFA loop.
-        // Lookahead on group2 ensures the second operand has no existing swizzle/subscript.
-        // The first operand can't have one either: \b(\w+) stops at '.' so "tvar.x * fvar"
-        // would leave \s*\*\s* unmatched after "tvar".
-        thread_local const std::regex re_arith_any(R"(\b(\w+)\s*\*\s*(\w+)(?!\s*[.\[]))");
-        std::set<std::string>   scalar_tvars;
+        // Capturing group 2 inside a positive lookahead leaves the second factor unconsumed
+        // so chained products (`u_a * u_b * timer`, `0.5 * u_s * timer`) inspect every
+        // adjacent pair, and `\b` stops `(\w+)` from backtracking onto a prefix before `.`
+        // or `[` (such as `col` inside `u * col2.x`).  Skipping a left factor preceded by
+        // `.` ignores swizzles and struct members (`uv.t * u`).
+        thread_local const std::regex re_arith_any(R"(\b(\w+)\s*\*\s*(?=(\w+)\b(?!\s*[.\[])))");
+        std::set<std::string>         scalar_tvars;
         for (auto it = std::sregex_iterator(result.begin(), result.end(), re_arith_any);
              it != std::sregex_iterator();
              ++it) {
+            const auto pos = (size_t)it->position();
+            if (pos > 0 && result[pos - 1] == '.') continue;
             const std::string& g1 = (*it)[1].str();
             const std::string& g2 = (*it)[2].str();
-            if (float_vars.count(g1) && tex_vec4_vars.count(g2))
-                scalar_tvars.insert(g2);
-            if (tex_vec4_vars.count(g1) && float_vars.count(g2))
-                scalar_tvars.insert(g1);
+            if (float_vars.count(g1) && tex_vec4_vars.count(g2)) scalar_tvars.insert(g2);
+            if (tex_vec4_vars.count(g1) && float_vars.count(g2)) scalar_tvars.insert(g1);
         }
         // String find+replace helper — mark strings contain only alphanumeric and
         // underscores (no regex metacharacters), so plain string ops are safe and
