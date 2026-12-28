@@ -120,18 +120,10 @@ std::string makeSceneJson(int orthoW, int orthoH, float clearR) {
 }
 
 // Build a SceneNode-equivalent local transform from a translate/scale/rotation
-// Vec3 triple.  Mirrors SceneNode::GetLocalTrans (translate * rotZ * rotY *
-// rotX * scale) so the associativity invariant exercises the same math the
-// engine runs every frame.
+// Vec3 triple using the shared LocalTransform helper.
 Eigen::Matrix4d localTrans(const Eigen::Vector3f& t, const Eigen::Vector3f& s,
                             const Eigen::Vector3f& r) {
-    Eigen::Affine3d trans = Eigen::Affine3d::Identity();
-    trans.prescale(s.cast<double>());
-    trans.prerotate(Eigen::AngleAxis<double>(r.x(), Eigen::Vector3d::UnitX()));
-    trans.prerotate(Eigen::AngleAxis<double>(r.y(), Eigen::Vector3d::UnitY()));
-    trans.prerotate(Eigen::AngleAxis<double>(r.z(), Eigen::Vector3d::UnitZ()));
-    trans.pretranslate(t.cast<double>());
-    return trans.matrix();
+    return LocalTransform(t.cast<double>(), s.cast<double>(), r.cast<double>());
 }
 
 bool matricesNearlyEqual(const Eigen::Matrix4d& a, const Eigen::Matrix4d& b,
@@ -193,40 +185,168 @@ TEST_SUITE("WPSceneParser properties") {
     // Invariant 2: transform composition is associative.
     //
     // (A * B) * C == A * (B * C) for the SceneNode-style local transform
-    // built from a Vec3 (translate, scale, rotate) triple.  Catches a
-    // non-associative composition slip in any future refactor of
-    // SceneNode::GetLocalTrans.  The epsilon accounts for the float
-    // accumulation cost of a depth-3 matrix product.
+    // built from a Vec3 (translate, scale, rotate) triple with non-zero
+    // rotations across all three axes.  The epsilon accounts for the
+    // floating-point accumulation cost of a depth-3 matrix product.
     // ─────────────────────────────────────────────────────────────────────────
     TEST_CASE("transform composition is associative (Vec3 triple)") {
-        CHECK(rc::check("transform-assoc",
-            [](float tax, float tay, float taz,
-               float tbx, float tby, float tbz,
-               float tcx, float tcy, float tcz) {
-                // Generate finite, modest-magnitude translates so the
-                // accumulated product stays in a sane float range.
-                auto bounded = [](float v) {
-                    if (!std::isfinite(v)) return 0.0f;
-                    return std::fmod(v, 100.0f);
-                };
-                Eigen::Vector3f ta(bounded(tax), bounded(tay), bounded(taz));
-                Eigen::Vector3f tb(bounded(tbx), bounded(tby), bounded(tbz));
-                Eigen::Vector3f tc(bounded(tcx), bounded(tcy), bounded(tcz));
+        CHECK(rc::check("transform-assoc", []() {
+            auto genVec3 = [](int lo, int hi, float denom) {
+                return Eigen::Vector3f(static_cast<float>(*rc::gen::inRange(lo, hi + 1)) / denom,
+                                       static_cast<float>(*rc::gen::inRange(lo, hi + 1)) / denom,
+                                       static_cast<float>(*rc::gen::inRange(lo, hi + 1)) / denom);
+            };
+            // Bounded translates, positive scales, and full-range Euler angles
+            // across all three axes so rotation composition is exercised.
+            Eigen::Vector3f ta = genVec3(-1000, 1000, 10.0f);
+            Eigen::Vector3f tb = genVec3(-1000, 1000, 10.0f);
+            Eigen::Vector3f tc = genVec3(-1000, 1000, 10.0f);
+            Eigen::Vector3f sa = genVec3(25, 400, 100.0f);
+            Eigen::Vector3f sb = genVec3(25, 400, 100.0f);
+            Eigen::Vector3f sc = genVec3(25, 400, 100.0f);
+            Eigen::Vector3f ra = genVec3(-3141, 3141, 1000.0f);
+            Eigen::Vector3f rb = genVec3(-3141, 3141, 1000.0f);
+            Eigen::Vector3f rc = genVec3(-3141, 3141, 1000.0f);
 
-                const Eigen::Vector3f sUnit(1.0f, 1.0f, 1.0f);
-                const Eigen::Vector3f rZero(0.0f, 0.0f, 0.0f);
-                auto A = localTrans(ta, sUnit, rZero);
-                auto B = localTrans(tb, sUnit, rZero);
-                auto C = localTrans(tc, sUnit, rZero);
+            auto A = localTrans(ta, sa, ra);
+            auto B = localTrans(tb, sb, rb);
+            auto C = localTrans(tc, sc, rc);
 
-                Eigen::Matrix4d lhs = (A * B) * C;
-                Eigen::Matrix4d rhs = A * (B * C);
+            Eigen::Matrix4d lhs = (A * B) * C;
+            Eigen::Matrix4d rhs = A * (B * C);
 
-                // Translations of magnitude up to 100 accumulate; permit a
-                // relative epsilon scaled to the maximum coefficient.
-                double scale = std::max(1.0, lhs.cwiseAbs().maxCoeff());
-                RC_ASSERT(matricesNearlyEqual(lhs, rhs, 1e-9 * scale));
-            }));
+            double scale = std::max(1.0, lhs.cwiseAbs().maxCoeff());
+            RC_ASSERT(matricesNearlyEqual(lhs, rhs, 1e-9 * scale));
+        }));
+    }
+
+    TEST_CASE("rotated group original world transform matches SceneNode::GetLocalTrans") {
+        ensureGlslangInit();
+
+        const char* sceneJson = R"JSON(
+{
+  "camera": {
+    "center": "0.0 0.0 0.0",
+    "eye": "0.0 0.0 1.0",
+    "up": "0.0 1.0 0.0"
+  },
+  "general": {
+    "clearcolor": "0.1 0.2 0.3",
+    "orthogonalprojection": { "width": 1280, "height": 720 },
+    "zoom": 1.0
+  },
+  "objects": [
+    {
+      "id": 1,
+      "name": "rot_group",
+      "origin": "10.0 20.0 30.0",
+      "scale": "2.0 3.0 4.0",
+      "angles": "0.4 0.7 1.1",
+      "visible": true
+    },
+    {
+      "id": 2,
+      "name": "child_x",
+      "parent": 1,
+      "origin": "1.0 0.0 0.0",
+      "scale": "1.0 1.0 1.0",
+      "angles": "0.0 0.0 0.0",
+      "visible": true
+    },
+    {
+      "id": 3,
+      "name": "child_y",
+      "parent": 1,
+      "origin": "0.0 1.0 0.0",
+      "scale": "1.0 1.0 1.0",
+      "angles": "0.0 0.0 0.0",
+      "visible": true
+    },
+    {
+      "id": 4,
+      "name": "child_z",
+      "parent": 1,
+      "origin": "0.0 0.0 1.0",
+      "scale": "1.0 1.0 1.0",
+      "angles": "0.0 0.0 0.0",
+      "visible": true
+    },
+    {
+      "id": 5,
+      "name": "child_rot",
+      "parent": 1,
+      "origin": "5.0 -6.0 7.0",
+      "scale": "0.5 1.5 2.0",
+      "angles": "-0.3 0.8 -0.5",
+      "visible": true
+    }
+  ]
+}
+)JSON";
+
+        auto                vfs = makeEmptyAssetsVfs();
+        audio::SoundManager sm;
+        WPUserProperties    props {};
+        WPSceneParser       parser;
+        auto                scene = parser.Parse("rot_group_owt", sceneJson, *vfs, sm, props);
+        REQUIRE(scene != nullptr);
+
+        const SceneNode expected_parent(
+            { 10.0f, 20.0f, 30.0f }, { 2.0f, 3.0f, 4.0f }, { 0.4f, 0.7f, 1.1f });
+        const Eigen::Matrix4d expected_m = expected_parent.GetLocalTrans();
+
+        REQUIRE(scene->layerInitialStates.count("rot_group") == 1);
+        REQUIRE(scene->layerInitialStates.count("child_x") == 1);
+        REQUIRE(scene->layerInitialStates.count("child_y") == 1);
+        REQUIRE(scene->layerInitialStates.count("child_z") == 1);
+        REQUIRE(scene->layerInitialStates.count("child_rot") == 1);
+
+        const auto& parent_lis = scene->layerInitialStates.at("rot_group");
+        const auto& cx_lis     = scene->layerInitialStates.at("child_x");
+        const auto& cy_lis     = scene->layerInitialStates.at("child_y");
+        const auto& cz_lis     = scene->layerInitialStates.at("child_z");
+
+        // Reconstruct all 12 affine entries of rot_group's original_world_transforms
+        // entry from its worldOrigin and the three unit-axis children.
+        Eigen::Matrix4d owt = Eigen::Matrix4d::Identity();
+        for (size_t row = 0; row < 3; ++row) {
+            const auto r = static_cast<Eigen::Index>(row);
+            owt(r, 3)    = parent_lis.worldOrigin[row];
+            owt(r, 0)    = cx_lis.worldOrigin[row] - parent_lis.worldOrigin[row];
+            owt(r, 1)    = cy_lis.worldOrigin[row] - parent_lis.worldOrigin[row];
+            owt(r, 2)    = cz_lis.worldOrigin[row] - parent_lis.worldOrigin[row];
+        }
+        CHECK(matricesNearlyEqual(owt, expected_m, 1e-4));
+
+        // Direct checks on worldAxes and worldScale stored from OWT.
+        CHECK(parent_lis.worldAxes[0] == doctest::Approx(expected_m(0, 0)).epsilon(1e-5));
+        CHECK(parent_lis.worldAxes[1] == doctest::Approx(expected_m(0, 1)).epsilon(1e-5));
+        CHECK(parent_lis.worldAxes[2] == doctest::Approx(expected_m(1, 0)).epsilon(1e-5));
+        CHECK(parent_lis.worldAxes[3] == doctest::Approx(expected_m(1, 1)).epsilon(1e-5));
+        for (size_t col = 0; col < 3; ++col) {
+            const auto c = static_cast<Eigen::Index>(col);
+            CHECK(parent_lis.worldScale[col] ==
+                  doctest::Approx(expected_m.block<3, 1>(0, c).norm()).epsilon(1e-5));
+        }
+
+        // Chained rotated child group must match parent * child SceneNode transforms.
+        const SceneNode expected_child(
+            { 5.0f, -6.0f, 7.0f }, { 0.5f, 1.5f, 2.0f }, { -0.3f, 0.8f, -0.5f });
+        const Eigen::Matrix4d expected_chained = expected_m * expected_child.GetLocalTrans();
+        const auto&           child_lis        = scene->layerInitialStates.at("child_rot");
+        for (size_t row = 0; row < 3; ++row) {
+            const auto r = static_cast<Eigen::Index>(row);
+            CHECK(child_lis.worldOrigin[row] ==
+                  doctest::Approx(expected_chained(r, 3)).epsilon(1e-4));
+        }
+        CHECK(child_lis.worldAxes[0] == doctest::Approx(expected_chained(0, 0)).epsilon(1e-4));
+        CHECK(child_lis.worldAxes[1] == doctest::Approx(expected_chained(0, 1)).epsilon(1e-4));
+        CHECK(child_lis.worldAxes[2] == doctest::Approx(expected_chained(1, 0)).epsilon(1e-4));
+        CHECK(child_lis.worldAxes[3] == doctest::Approx(expected_chained(1, 1)).epsilon(1e-4));
+
+        // Live SceneNode for rot_group must also match.
+        REQUIRE(scene->nodeById.count(1) == 1);
+        CHECK(scene->nodeById.at(1)->GetLocalTrans().isApprox(expected_m, 1e-12));
     }
 
     // ─────────────────────────────────────────────────────────────────────────

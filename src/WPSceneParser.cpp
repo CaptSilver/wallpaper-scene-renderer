@@ -4799,13 +4799,10 @@ void computeGroupWorldTransforms(ParseContext& context, const nlohmann::json& js
             auto attachment = obj.at("attachment").get<std::string>();
             if (! attachment.empty()) context.id_authored_attachment[id] = std::move(attachment);
         }
-        Eigen::Affine3d t = Eigen::Affine3d::Identity();
-        t.prescale(Eigen::Vector3d(scale[0], scale[1], scale[2]));
-        t.prerotate(Eigen::AngleAxisd(angles[0], Eigen::Vector3d::UnitX()));
-        t.prerotate(Eigen::AngleAxisd(angles[1], Eigen::Vector3d::UnitY()));
-        t.prerotate(Eigen::AngleAxisd(angles[2], Eigen::Vector3d::UnitZ()));
-        t.pretranslate(Eigen::Vector3d(origin[0], origin[1], origin[2]));
-        id_local[id] = { pid, t.matrix() };
+        id_local[id] = { pid,
+                         LocalTransform(Eigen::Vector3d(origin[0], origin[1], origin[2]),
+                                        Eigen::Vector3d(scale[0], scale[1], scale[2]),
+                                        Eigen::Vector3d(angles[0], angles[1], angles[2])) };
     }
     context.group_ids.clear();
     for (auto& gi : group_infos) context.group_ids.push_back(gi.id);

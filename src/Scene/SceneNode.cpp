@@ -5,17 +5,23 @@
 using namespace wallpaper;
 using namespace Eigen;
 
-Matrix4d SceneNode::GetLocalTrans() const {
+Matrix4d wallpaper::LocalTransform(const Vector3d& origin, const Vector3d& scale,
+                                   const Vector3d& angles) {
     Affine3d trans = Affine3d::Identity();
-    trans.prescale(m_scale.cast<double>());
+    trans.prescale(scale);
 
-    trans.prerotate(AngleAxis<double>(m_rotation.x(), Vector3d::UnitX())); // x
-    trans.prerotate(AngleAxis<double>(m_rotation.y(), Vector3d::UnitY())); // y
-    trans.prerotate(AngleAxis<double>(m_rotation.z(), Vector3d::UnitZ())); // z
+    trans.prerotate(AngleAxis<double>(angles.x(), Vector3d::UnitX())); // x
+    trans.prerotate(AngleAxis<double>(angles.y(), Vector3d::UnitY())); // y
+    trans.prerotate(AngleAxis<double>(angles.z(), Vector3d::UnitZ())); // z
 
-    trans.pretranslate(m_translate.cast<double>());
+    trans.pretranslate(origin);
 
     return trans.matrix();
+}
+
+Matrix4d SceneNode::GetLocalTrans() const {
+    return LocalTransform(
+        m_translate.cast<double>(), m_scale.cast<double>(), m_rotation.cast<double>());
 }
 
 void SceneNode::UpdateTrans() {

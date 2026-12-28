@@ -13,6 +13,13 @@
 namespace wallpaper
 {
 
+// Compose a scene object's local TRS matrix in the engine's authored order:
+// scale, then Euler rotations X -> Y -> Z (Rz * Ry * Rx), then translate.
+// Shared by SceneNode::GetLocalTrans and the parser's authored-chain walk so
+// every transform path stays on one Euler convention.
+Eigen::Matrix4d LocalTransform(const Eigen::Vector3d& origin, const Eigen::Vector3d& scale,
+                               const Eigen::Vector3d& angles);
+
 class SceneNode : NoCopy, NoMove {
 public:
     SceneNode()

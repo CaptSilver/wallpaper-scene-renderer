@@ -2,6 +2,7 @@
 
 #include "Scene/SceneNode.h"
 #include "Scene/SceneMesh.h"
+#include "CameraLayer.hpp"
 
 #include <Eigen/Dense>
 #include <cmath>
@@ -47,6 +48,67 @@ TEST_SUITE("SceneNode.Transform") {
         Vector4d  x_out = m * x_in;
         CHECK(x_out.x() == doctest::Approx(0.0).epsilon(1e-6));
         CHECK(x_out.y() == doctest::Approx(1.0).epsilon(1e-6));
+    }
+
+    TEST_CASE("LocalTransform composes scale, Euler XYZ (Rz * Ry * Rx), then translate") {
+        const Vector3f origin_f(10.f, -20.f, 30.f);
+        const Vector3f scale_f(2.f, 3.f, 4.f);
+        const Vector3f angles_f(0.4f, 0.7f, 1.1f);
+
+        const Matrix4d m = LocalTransform(
+            origin_f.cast<double>(), scale_f.cast<double>(), angles_f.cast<double>());
+
+        // Must match SceneNode::GetLocalTrans for identical inputs.
+        SceneNode      node(origin_f, scale_f, angles_f);
+        const Matrix4d from_node = node.GetLocalTrans();
+        CHECK(m.isApprox(from_node, 1e-12));
+
+        // Independently verify T * Rz * Ry * Rx * S.
+        const Matrix3d rx  = AngleAxisd(double(angles_f.x()), Vector3d::UnitX()).toRotationMatrix();
+        const Matrix3d ry  = AngleAxisd(double(angles_f.y()), Vector3d::UnitY()).toRotationMatrix();
+        const Matrix3d rz  = AngleAxisd(double(angles_f.z()), Vector3d::UnitZ()).toRotationMatrix();
+        const Matrix3d rot = rz * ry * rx;
+        const Matrix3d lin = rot * scale_f.cast<double>().asDiagonal();
+
+        CHECK(m.block<3, 3>(0, 0).isApprox(lin, 1e-12));
+        CHECK(m.block<3, 1>(0, 3).isApprox(origin_f.cast<double>(), 1e-12));
+        CHECK(m.row(3).isApprox(Eigen::RowVector4d(0.0, 0.0, 0.0, 1.0), 1e-12));
+
+        // Prove the chosen angles actually distinguish Euler order (Rz*Ry*Rx != Rx*Ry*Rz).
+        const Matrix3d reversed_lin = (rx * ry * rz) * scale_f.cast<double>().asDiagonal();
+        CHECK_FALSE(m.block<3, 3>(0, 0).isApprox(reversed_lin, 1e-2));
+    }
+
+    TEST_CASE("CameraBasisFromLayer matches LocalTransform for three non-zero Euler angles") {
+        const std::array<std::array<float, 3>, 2> angle_sets { {
+            { 0.4f, 0.7f, 1.1f },
+            { -0.6f, 0.9f, -1.3f },
+        } };
+        for (const auto& angles : angle_sets) {
+            SceneCameraLayer layer;
+            layer.found  = true;
+            layer.origin = { 3.0f, -5.0f, 7.0f };
+            layer.angles = angles;
+
+            const CameraBasis basis = CameraBasisFromLayer(layer);
+            const Matrix3d    rot   = LocalTransform(Vector3d::Zero(),
+                                                     Vector3d::Ones(),
+                                                     Vector3d(angles[0], angles[1], angles[2]))
+                                          .block<3, 3>(0, 0);
+
+            const Vector3d expected_forward = rot * Vector3d(0.0, 0.0, -1.0);
+            const Vector3d expected_up      = rot * Vector3d(0.0, 1.0, 0.0);
+            const Vector3d actual_forward(basis.center[0] - basis.eye[0],
+                                          basis.center[1] - basis.eye[1],
+                                          basis.center[2] - basis.eye[2]);
+            const Vector3d actual_up(basis.up[0], basis.up[1], basis.up[2]);
+
+            // CameraBasisFromLayer evaluates std::cos/std::sin on float angles
+            // while LocalTransform uses double, so allow float32 trig rounding
+            // (~1e-7) while still rejecting any Euler-order mismatch (>0.08).
+            CHECK(actual_forward.isApprox(expected_forward, 1e-6));
+            CHECK(actual_up.isApprox(expected_up, 1e-6));
+        }
     }
 
     TEST_CASE("UpdateTrans on a leaf node produces local transform") {
