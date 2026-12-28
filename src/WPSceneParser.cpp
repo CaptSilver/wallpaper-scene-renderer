@@ -377,9 +377,7 @@ void GenCardMesh(SceneMesh& mesh, const std::array<uint16_t, 2> size,
     mesh.AddVertexArray(std::move(vertex));
 }
 
-void SetParticleMesh(SceneMesh& mesh, const wpscene::Particle& particle, uint32_t count,
-                     bool thick_format) {
-    (void)particle;
+void SetParticleMesh(SceneMesh& mesh, uint32_t count, bool thick_format) {
     std::vector<SceneVertexArray::SceneVertexAttribute> attrs {
         { WE_IN_POSITION.data(), VertexType::FLOAT3 },
         { WE_IN_TEXCOORDVEC4.data(), VertexType::FLOAT4 },
@@ -397,9 +395,7 @@ void SetParticleMesh(SceneMesh& mesh, const wpscene::Particle& particle, uint32_
 // GS particle: 1 vertex per particle (geometry shader expands to quad)
 // When GS_ENABLED, vertex shader packs all rotation into a_TexCoordVec4.xyz
 // and does NOT use a_TexCoordC2, so we omit it from the layout.
-void SetParticleMeshGS(SceneMesh& mesh, const wpscene::Particle& particle, uint32_t count,
-                       bool thick_format) {
-    (void)particle;
+void SetParticleMeshGS(SceneMesh& mesh, uint32_t count, bool thick_format) {
     std::vector<SceneVertexArray::SceneVertexAttribute> attrs {
         { WE_IN_POSITION.data(), VertexType::FLOAT3 },
         { WE_IN_TEXCOORDVEC4.data(), VertexType::FLOAT4 },
@@ -414,9 +410,13 @@ void SetParticleMeshGS(SceneMesh& mesh, const wpscene::Particle& particle, uint3
     mesh.GetVertexArray(0).SetOption(WE_CB_GEOMETRY_SHADER, true);
 }
 
-void SetRopeParticleMesh(SceneMesh& mesh, const wpscene::Particle& particle, uint32_t count,
-                         bool thick_format) {
-    (void)particle;
+// Shared non-GS vertex/index layout for rope and sprite-trail particle meshes.
+// Both use the same quad-expanded segment attributes and differ only in segment
+// count and render-mode option.  The GS builders stay separate because rope GS
+// always emits VEC4C2+VEC4C3 regardless of thick_format, whereas sprite-trail
+// GS branches on thick_format.
+void SetSegmentedParticleMesh(SceneMesh& mesh, uint32_t segments, bool thick_format,
+                              std::string_view render_option) {
     std::vector<SceneVertexArray::SceneVertexAttribute> attrs {
         { WE_IN_POSITIONVEC4.data(), VertexType::FLOAT4 },
         { WE_IN_TEXCOORDVEC4.data(), VertexType::FLOAT4 },
@@ -431,16 +431,18 @@ void SetRopeParticleMesh(SceneMesh& mesh, const wpscene::Particle& particle, uin
         attrs.push_back({ WE_IN_TEXCOORDC3.data(), VertexType::FLOAT4 });
     }
     attrs.push_back({ WE_IN_COLOR.data(), VertexType::FLOAT4 });
-    mesh.AddVertexArray(SceneVertexArray(attrs, count * 4));
-    mesh.AddIndexArray(SceneIndexArray(count));
-    mesh.GetVertexArray(0).SetOption(WE_PRENDER_ROPE, true);
+    mesh.AddVertexArray(SceneVertexArray(attrs, segments * 4));
+    mesh.AddIndexArray(SceneIndexArray(segments));
+    mesh.GetVertexArray(0).SetOption(render_option, true);
     mesh.GetVertexArray(0).SetOption(WE_CB_THICK_FORMAT, thick_format);
 }
 
+void SetRopeParticleMesh(SceneMesh& mesh, uint32_t count, bool thick_format) {
+    SetSegmentedParticleMesh(mesh, count, thick_format, WE_PRENDER_ROPE);
+}
+
 // GS rope: 1 vertex per segment (geometry shader expands to triangle strip)
-void SetRopeParticleMeshGS(SceneMesh& mesh, const wpscene::Particle& particle, uint32_t count,
-                           bool thick_format) {
-    (void)particle;
+void SetRopeParticleMeshGS(SceneMesh& mesh, uint32_t count, bool thick_format) {
     std::vector<SceneVertexArray::SceneVertexAttribute> attrs {
         { WE_IN_POSITIONVEC4.data(), VertexType::FLOAT4 },
         { WE_IN_TEXCOORDVEC4.data(), VertexType::FLOAT4 },
@@ -458,33 +460,11 @@ void SetRopeParticleMeshGS(SceneMesh& mesh, const wpscene::Particle& particle, u
     mesh.GetVertexArray(0).SetOption(WE_CB_GEOMETRY_SHADER, true);
 }
 
-void SetSpriteTrailMesh(SceneMesh& mesh, const wpscene::Particle& particle, uint32_t count,
-                        u32 trail_segments, bool thick_format) {
-    (void)particle;
-    u32                                                 total_segments = count * trail_segments;
-    std::vector<SceneVertexArray::SceneVertexAttribute> attrs {
-        { WE_IN_POSITIONVEC4.data(), VertexType::FLOAT4 },
-        { WE_IN_TEXCOORDVEC4.data(), VertexType::FLOAT4 },
-        { WE_IN_TEXCOORDVEC4C1.data(), VertexType::FLOAT4 },
-    };
-    if (thick_format) {
-        attrs.push_back({ WE_IN_TEXCOORDVEC4C2.data(), VertexType::FLOAT4 });
-        attrs.push_back({ WE_IN_TEXCOORDVEC4C3.data(), VertexType::FLOAT4 });
-        attrs.push_back({ WE_IN_TEXCOORDC4.data(), VertexType::FLOAT4 });
-    } else {
-        attrs.push_back({ WE_IN_TEXCOORDVEC3C2.data(), VertexType::FLOAT4 });
-        attrs.push_back({ WE_IN_TEXCOORDC3.data(), VertexType::FLOAT4 });
-    }
-    attrs.push_back({ WE_IN_COLOR.data(), VertexType::FLOAT4 });
-    mesh.AddVertexArray(SceneVertexArray(attrs, total_segments * 4));
-    mesh.AddIndexArray(SceneIndexArray(total_segments));
-    mesh.GetVertexArray(0).SetOption(WE_PRENDER_SPRITETRAIL, true);
-    mesh.GetVertexArray(0).SetOption(WE_CB_THICK_FORMAT, thick_format);
+void SetSpriteTrailMesh(SceneMesh& mesh, uint32_t count, u32 trail_segments, bool thick_format) {
+    SetSegmentedParticleMesh(mesh, count * trail_segments, thick_format, WE_PRENDER_SPRITETRAIL);
 }
 
-void SetSpriteTrailMeshGS(SceneMesh& mesh, const wpscene::Particle& particle, uint32_t count,
-                          u32 trail_segments, bool thick_format) {
-    (void)particle;
+void SetSpriteTrailMeshGS(SceneMesh& mesh, uint32_t count, u32 trail_segments, bool thick_format) {
     u32                                                 total_segments = count * trail_segments;
     std::vector<SceneVertexArray::SceneVertexAttribute> attrs {
         { WE_IN_POSITIONVEC4.data(), VertexType::FLOAT4 },
@@ -792,11 +772,9 @@ void RegisterMaterialUserBindings(Scene& scene, const wpscene::WPMaterial& wpmat
     }
 }
 
-bool LoadMaterial(fs::VFS& vfs, const wpscene::WPMaterial& wpmat, Scene* pScene, SceneNode* pNode,
+bool LoadMaterial(fs::VFS& vfs, const wpscene::WPMaterial& wpmat, Scene* pScene,
                   SceneMaterial* pMaterial, WPShaderValueData* pSvData,
                   MaterialUserBindings userBindings, WPShaderInfo* pWPShaderInfo = nullptr) {
-    (void)pNode;
-
     if (userBindings == MaterialUserBindings::BakedIn) {
         for (const auto& [constName, propName] : wpmat.userShaderBindings)
             recordUserPropStaticUse(propName, "material constant");
@@ -1933,8 +1911,7 @@ struct ImageBaseMaterial {
 
 std::optional<ImageBaseMaterial> loadImageBaseMaterial(ParseContext&                 context,
                                                        const wpscene::WPImageObject& wpimgobj,
-                                                       SceneNode* spImgNode, bool hasEffect,
-                                                       const WPMdl* puppet) {
+                                                       bool hasEffect, const WPMdl* puppet) {
     auto&             vfs = *context.vfs;
     SceneMaterial     material;
     WPShaderValueData svData;
@@ -1970,7 +1947,6 @@ std::optional<ImageBaseMaterial> loadImageBaseMaterial(ParseContext&            
         if (! LoadMaterial(vfs,
                            wpimgobj.material,
                            context.scene.get(),
-                           spImgNode,
                            &material,
                            &svData,
                            MaterialUserBindings::Registered,
@@ -1996,8 +1972,7 @@ struct TextBaseMaterial {
 // Load material
 std::optional<TextBaseMaterial> loadTextBaseMaterial(ParseContext&                context,
                                                      const wpscene::WPTextObject& textObj,
-                                                     wpscene::WPMaterial&         wpMat,
-                                                     SceneNode*                   spNodeRaw) {
+                                                     wpscene::WPMaterial&         wpMat) {
     auto&             vfs = *context.vfs;
     SceneMaterial     material;
     WPShaderValueData svData;
@@ -2012,7 +1987,6 @@ std::optional<TextBaseMaterial> loadTextBaseMaterial(ParseContext&              
     if (! LoadMaterial(vfs,
                        wpMat,
                        context.scene.get(),
-                       spNodeRaw,
                        &material,
                        &svData,
                        MaterialUserBindings::BakedIn,
@@ -2618,7 +2592,6 @@ void assembleEffects(ParseContext& context, const std::vector<wpscene::WPImageEf
             if (! LoadMaterial(vfs,
                                wpmat,
                                context.scene.get(),
-                               spEffNode.get(),
                                &material,
                                &svData,
                                MaterialUserBindings::Registered,
@@ -3119,9 +3092,6 @@ void ParseImageObj(ParseContext& context, wpscene::WPImageObject& img_obj) {
         wpimgobj.effects, context.script_effect_targets.contains(wpimgobj.id, wpimgobj.name));
     if (registerScriptHostPlaceholderIfNoEffectFullscreen(context, wpimgobj, hasEffect)) return;
 
-    bool hasPuppet = ! wpimgobj.puppet.empty();
-    (void)hasPuppet;
-
     auto composeResult = synthesizePassthroughForCompose(context, wpimgobj, count_eff, hasEffect);
     if (! composeResult) return;
     bool isCompose                  = composeResult->isCompose;
@@ -3176,8 +3146,7 @@ void ParseImageObj(ParseContext& context, wpscene::WPImageObject& img_obj) {
 
     auto spImgNode = createImageNode(context, wpimgobj, isOffscreen, isScriptedLayer);
 
-    auto baseMatResult =
-        loadImageBaseMaterial(context, wpimgobj, spImgNode.get(), hasEffect, puppet.get());
+    auto baseMatResult = loadImageBaseMaterial(context, wpimgobj, hasEffect, puppet.get());
     if (! baseMatResult) return;
     SceneMaterial     material     = std::move(baseMatResult->material);
     WPShaderValueData svData       = std::move(baseMatResult->svData);
@@ -3488,7 +3457,6 @@ void ParseParticleObj(ParseContext& context, wpscene::WPParticleObject& wppartob
     if (! LoadMaterial(vfs,
                        particle_obj.material,
                        context.scene.get(),
-                       spNode.get(),
                        &material,
                        &svData,
                        MaterialUserBindings::Registered,
@@ -3501,8 +3469,6 @@ void ParseParticleObj(ParseContext& context, wpscene::WPParticleObject& wppartob
     auto& mesh               = *spMesh;
     auto  animationmode      = ToAnimMode(particle_obj.animationmode);
     auto  sequencemultiplier = particle_obj.sequencemultiplier;
-    bool  hasSprite          = material.hasSprite;
-    (void)hasSprite;
 
     bool thick_format        = material.hasSprite || hastrail;
     bool has_geometry_shader = exists(shaderInfo.combos, "GS_ENABLED");
@@ -3510,20 +3476,19 @@ void ParseParticleObj(ParseContext& context, wpscene::WPParticleObject& wppartob
         u32 mesh_maxcount = maxcount * (u32)child_ptr.max_instancecount;
         if (render_rope) {
             if (has_geometry_shader)
-                SetRopeParticleMeshGS(mesh, particle_obj, mesh_maxcount, thick_format);
+                SetRopeParticleMeshGS(mesh, mesh_maxcount, thick_format);
             else
-                SetRopeParticleMesh(mesh, particle_obj, mesh_maxcount, thick_format);
+                SetRopeParticleMesh(mesh, mesh_maxcount, thick_format);
         } else if (render_spritetrail) {
             if (has_geometry_shader)
-                SetSpriteTrailMeshGS(
-                    mesh, particle_obj, mesh_maxcount, trail_segments, thick_format);
+                SetSpriteTrailMeshGS(mesh, mesh_maxcount, trail_segments, thick_format);
             else
-                SetSpriteTrailMesh(mesh, particle_obj, mesh_maxcount, trail_segments, thick_format);
+                SetSpriteTrailMesh(mesh, mesh_maxcount, trail_segments, thick_format);
         } else {
             if (has_geometry_shader) {
-                SetParticleMeshGS(mesh, particle_obj, mesh_maxcount, thick_format);
+                SetParticleMeshGS(mesh, mesh_maxcount, thick_format);
             } else {
-                SetParticleMesh(mesh, particle_obj, mesh_maxcount, thick_format);
+                SetParticleMesh(mesh, mesh_maxcount, thick_format);
             }
         }
     }
@@ -3843,7 +3808,6 @@ void ParseModelObj(ParseContext& context, wpscene::WPModelObject& model_obj) {
         if (! LoadMaterial(vfs,
                            wpmat,
                            context.scene.get(),
-                           spNode.get(),
                            &material,
                            &svData,
                            MaterialUserBindings::Registered,
@@ -4366,7 +4330,7 @@ void ParseTextObj(ParseContext& context, wpscene::WPTextObject& textObj) {
                                      adjOrigin[2] - textObj.origin[2] });
     registerPropertyAnimations(context, textObj.id, textAnims);
 
-    auto baseMat = loadTextBaseMaterial(context, textObj, wpMat, spNode.get());
+    auto baseMat = loadTextBaseMaterial(context, textObj, wpMat);
     if (! baseMat) {
         return;
     }
@@ -5770,7 +5734,6 @@ void buildBloomAndReflection(ParseContext& context, const wpscene::WPScene& sc,
                 if (! LoadMaterial(vfs,
                                    wpmat,
                                    &scene,
-                                   spNode.get(),
                                    &material,
                                    &svData,
                                    MaterialUserBindings::BakedIn,
@@ -5946,7 +5909,6 @@ void buildBloomAndReflection(ParseContext& context, const wpscene::WPScene& sc,
                 if (! LoadMaterial(vfs,
                                    wpmat,
                                    &scene,
-                                   spNode.get(),
                                    &material,
                                    &svData,
                                    MaterialUserBindings::BakedIn,
@@ -6006,7 +5968,6 @@ void buildBloomAndReflection(ParseContext& context, const wpscene::WPScene& sc,
             if (! LoadMaterial(vfs,
                                wpmat,
                                &scene,
-                               spNode.get(),
                                &material,
                                &svData,
                                MaterialUserBindings::BakedIn,
@@ -6189,7 +6150,6 @@ void attachVolumetricMaterials(ParseContext& context) {
         if (! LoadMaterial(vfs,
                            wpmat,
                            &scene,
-                           node,
                            &material,
                            &svData,
                            MaterialUserBindings::BakedIn,
