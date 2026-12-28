@@ -686,15 +686,24 @@ class PauseCountingDecoder : public VideoTextureDecoder {
 public:
     using VideoTextureDecoder::VideoTextureDecoder;
 
-    // No mpv handle in these cases: track the state the real play()/pause()
-    // would leave behind, and count the pause() calls.
-    void play() override { m_playing.store(true); }
+    // No mpv handle in these cases: track the state the real play()/pause()/stop()
+    // would leave behind, and count the calls.
+    void play() override {
+        ++plays;
+        m_playing.store(true);
+    }
     void pause() override {
         ++pauses;
         m_playing.store(false);
     }
+    void stop() override {
+        ++stops;
+        m_playing.store(false);
+    }
 
+    int plays { 0 };
     int pauses { 0 };
+    int stops { 0 };
 };
 
 struct DecoderEntry {
@@ -789,5 +798,122 @@ TEST_SUITE("syncVideoPlayback") {
         PauseCountingDecoder d(8, 8);
         CHECK_FALSE(syncVideoPlayback(d, /*visible=*/false, /*stopped=*/true));
         CHECK(d.pauses == 0);
+    }
+
+    TEST_CASE("script pause survives the next DRAW") {
+        PauseCountingDecoder d(8, 8);
+        d.play();
+        d.scriptPause();
+        CHECK_FALSE(d.isPlaying());
+        CHECK(d.isScriptPaused());
+
+        // Subsequent visible DRAW must not undo the script's pause.
+        CHECK_FALSE(syncVideoPlayback(d, /*visible=*/true, /*stopped=*/false));
+        CHECK_FALSE(d.isPlaying());
+
+        // Hiding and showing the layer must still honor the script pause.
+        CHECK_FALSE(syncVideoPlayback(d, /*visible=*/false, /*stopped=*/false));
+        CHECK_FALSE(syncVideoPlayback(d, /*visible=*/true, /*stopped=*/false));
+        CHECK_FALSE(d.isPlaying());
+    }
+
+    TEST_CASE("stop then DRAW does not report playing") {
+        PauseCountingDecoder d(8, 8);
+        d.play();
+        d.scriptStop();
+        CHECK(d.stops == 1);
+        CHECK_FALSE(d.isPlaying());
+        CHECK(d.isScriptPaused());
+
+        CHECK_FALSE(syncVideoPlayback(d, /*visible=*/true, /*stopped=*/false));
+        CHECK_FALSE(d.isPlaying());
+    }
+
+    TEST_CASE("script play after pause or stop resumes") {
+        PauseCountingDecoder d(8, 8);
+        d.play();
+        d.scriptPause();
+        REQUIRE_FALSE(syncVideoPlayback(d, /*visible=*/true, /*stopped=*/false));
+
+        d.scriptPlay();
+        CHECK_FALSE(d.isScriptPaused());
+        CHECK(d.isPlaying());
+        CHECK(syncVideoPlayback(d, /*visible=*/true, /*stopped=*/false));
+        CHECK(d.isPlaying());
+
+        d.scriptStop();
+        REQUIRE_FALSE(syncVideoPlayback(d, /*visible=*/true, /*stopped=*/false));
+
+        d.scriptPlay();
+        CHECK_FALSE(d.isScriptPaused());
+        CHECK(d.isPlaying());
+        CHECK(syncVideoPlayback(d, /*visible=*/true, /*stopped=*/false));
+        CHECK(d.isPlaying());
+    }
+
+    TEST_CASE("script setRate <= 0 pauses across subsequent DRAWs") {
+        PauseCountingDecoder d(8, 8);
+        d.play();
+        d.scriptSetRate(0.0);
+        CHECK_FALSE(d.isPlaying());
+        CHECK(d.isScriptPaused());
+        CHECK_FALSE(syncVideoPlayback(d, /*visible=*/true, /*stopped=*/false));
+        CHECK_FALSE(d.isPlaying());
+
+        d.scriptPlay();
+        REQUIRE(d.isPlaying());
+        d.scriptSetRate(-2.0);
+        CHECK_FALSE(d.isPlaying());
+        CHECK(d.isScriptPaused());
+        CHECK_FALSE(syncVideoPlayback(d, /*visible=*/true, /*stopped=*/false));
+        CHECK_FALSE(d.isPlaying());
+
+        // Setting a positive rate while script-paused does not unpause until play().
+        d.scriptSetRate(1.5);
+        CHECK(d.isScriptPaused());
+        CHECK_FALSE(syncVideoPlayback(d, /*visible=*/true, /*stopped=*/false));
+        CHECK_FALSE(d.isPlaying());
+
+        d.scriptPlay();
+        CHECK(syncVideoPlayback(d, /*visible=*/true, /*stopped=*/false));
+        CHECK(d.isPlaying());
+    }
+
+    TEST_CASE("visibility pause stays separate from script pause") {
+        PauseCountingDecoder d(8, 8);
+        d.play();
+        CHECK_FALSE(syncVideoPlayback(d, /*visible=*/false, /*stopped=*/false));
+        CHECK_FALSE(d.isPlaying());
+        CHECK_FALSE(d.isScriptPaused());
+
+        CHECK(syncVideoPlayback(d, /*visible=*/true, /*stopped=*/false));
+        CHECK(d.isPlaying());
+    }
+}
+
+TEST_SUITE("VideoTextureDecoder::stop") {
+    TEST_CASE("stop pauses mpv in place instead of issuing mpv stop") {
+        TestableDecoder d(8, 8);
+        std::string     err;
+        REQUIRE(d.initMpv(&err));
+
+        d.play();
+        REQUIRE(d.isPlaying());
+        int paused = -1;
+        REQUIRE(mpv_get_property(d.mpvHandle(), "pause", MPV_FORMAT_FLAG, &paused) >= 0);
+        REQUIRE(paused == 0);
+
+        d.stop();
+        CHECK_FALSE(d.isPlaying());
+        paused = -1;
+        REQUIRE(mpv_get_property(d.mpvHandle(), "pause", MPV_FORMAT_FLAG, &paused) >= 0);
+        CHECK(paused == 1);
+
+        // A later play() can unpause the same mpv session cleanly.
+        d.play();
+        CHECK(d.isPlaying());
+        paused = -1;
+        REQUIRE(mpv_get_property(d.mpvHandle(), "pause", MPV_FORMAT_FLAG, &paused) >= 0);
+        CHECK(paused == 0);
     }
 }

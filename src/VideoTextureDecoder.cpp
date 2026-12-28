@@ -146,8 +146,33 @@ void VideoTextureDecoder::pause() {
 
 void VideoTextureDecoder::stop() {
     if (! m_mpv) return;
-    mpv_command_string(m_mpv, "stop");
-    m_playing.store(false);
+    // Pause and rewind to 0 instead of issuing mpv "stop": mpv's stop command
+    // unloads the file, leaving a later play() with nothing to decode.
+    pause();
+    setCurrentTimeSec(0.0);
+}
+
+void VideoTextureDecoder::scriptPlay() {
+    m_scriptPaused.store(false, std::memory_order_release);
+    play();
+}
+
+void VideoTextureDecoder::scriptPause() {
+    m_scriptPaused.store(true, std::memory_order_release);
+    pause();
+}
+
+void VideoTextureDecoder::scriptStop() {
+    m_scriptPaused.store(true, std::memory_order_release);
+    stop();
+}
+
+void VideoTextureDecoder::scriptSetRate(double r) {
+    if (r <= 0.0) {
+        scriptPause();
+        return;
+    }
+    setRate(r);
 }
 
 double VideoTextureDecoder::getCurrentTimeSec() const {

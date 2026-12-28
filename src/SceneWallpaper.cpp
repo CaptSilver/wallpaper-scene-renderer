@@ -2663,17 +2663,17 @@ bool SceneWallpaper::videoIsPlaying(int32_t nodeId) const {
 void SceneWallpaper::videoPlay(int32_t nodeId) {
     auto rh = m_main_handler->renderHandler();
     if (! rh) return;
-    if (auto d = rh->findVideoDecoder(nodeId)) d->play();
+    if (auto d = rh->findVideoDecoder(nodeId)) d->scriptPlay();
 }
 void SceneWallpaper::videoPause(int32_t nodeId) {
     auto rh = m_main_handler->renderHandler();
     if (! rh) return;
-    if (auto d = rh->findVideoDecoder(nodeId)) d->pause();
+    if (auto d = rh->findVideoDecoder(nodeId)) d->scriptPause();
 }
 void SceneWallpaper::videoStop(int32_t nodeId) {
     auto rh = m_main_handler->renderHandler();
     if (! rh) return;
-    if (auto d = rh->findVideoDecoder(nodeId)) d->stop();
+    if (auto d = rh->findVideoDecoder(nodeId)) d->scriptStop();
 }
 void SceneWallpaper::videoSetCurrentTime(int32_t nodeId, double t) {
     auto rh = m_main_handler->renderHandler();
@@ -2683,7 +2683,7 @@ void SceneWallpaper::videoSetCurrentTime(int32_t nodeId, double t) {
 void SceneWallpaper::videoSetRate(int32_t nodeId, double rate) {
     auto rh = m_main_handler->renderHandler();
     if (! rh) return;
-    if (auto d = rh->findVideoDecoder(nodeId)) d->setRate(rate);
+    if (auto d = rh->findVideoDecoder(nodeId)) d->scriptSetRate(rate);
 }
 
 std::vector<SoundLayerControlInfo> SceneWallpaper::getSoundLayerControls() const {

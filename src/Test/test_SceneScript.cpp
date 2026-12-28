@@ -1412,6 +1412,64 @@ TEST_SUITE("SceneScript Video Texture") {
         CHECK(env.engine.evaluate("b.rate").toNumber() == doctest::Approx(1.0));
     }
 
+    TEST_CASE("production getVideoTexture rate setter preserves zero and negative rates") {
+        QJSEngine engine;
+        engine.evaluate(R"JS(
+            var __sceneBridge = {
+                _lastRate: null,
+                videoGetCurrentTime: function(n){ return 0; },
+                videoGetDuration:    function(n){ return 10; },
+                videoIsPlaying:      function(n){ return true; },
+                videoPlay:           function(n){},
+                videoPause:          function(n){},
+                videoStop:           function(n){},
+                videoSetCurrentTime: function(n, t){},
+                videoSetRate:        function(n, r){ this._lastRate = [n, r]; }
+            };
+            var thisScene = {};
+            var _sceneOrtho = [1920, 1080];
+            var _layerInitStates = {
+                'layerA': { o: [0, 0, 0], s: [1, 1, 1], a: [0, 0, 0], sz: [640, 360], v: true }
+            };
+            var _layerIdToName = { '1': 'layerA' };
+            var _layerNameToId = { 'layerA': 1 };
+        )JS");
+        REQUIRE_FALSE(engine.evaluate(wek::qml_helper::kVecClassesJs).isError());
+        REQUIRE_FALSE(engine.evaluate(wek::qml_helper::kMaterialProxyJs).isError());
+        REQUIRE_FALSE(engine.evaluate(wek::qml_helper::kHierarchyProxyJs).isError());
+        REQUIRE_FALSE(engine.evaluate(wek::qml_helper::kLayerProxyJs).isError());
+
+        // Image layer proxy
+        QJSValue res = engine.evaluate("var v = thisScene.getLayer('layerA').getVideoTexture();");
+        REQUIRE_FALSE(res.isError());
+
+        engine.evaluate("v.rate = 0;");
+        CHECK(engine.evaluate("v.rate").toNumber() == doctest::Approx(0.0));
+        CHECK(engine.evaluate("__sceneBridge._lastRate[0]").toString() == "layerA");
+        CHECK(engine.evaluate("__sceneBridge._lastRate[1]").toNumber() == doctest::Approx(0.0));
+
+        engine.evaluate("v.rate = '0';");
+        CHECK(engine.evaluate("v.rate").toNumber() == doctest::Approx(0.0));
+        CHECK(engine.evaluate("__sceneBridge._lastRate[1]").toNumber() == doctest::Approx(0.0));
+
+        engine.evaluate("v.rate = -1.5;");
+        CHECK(engine.evaluate("v.rate").toNumber() == doctest::Approx(-1.5));
+        CHECK(engine.evaluate("__sceneBridge._lastRate[1]").toNumber() == doctest::Approx(-1.5));
+
+        engine.evaluate("v.rate = 'not-a-number';");
+        CHECK(engine.evaluate("v.rate").toNumber() == doctest::Approx(1.0));
+        CHECK(engine.evaluate("__sceneBridge._lastRate[1]").toNumber() == doctest::Approx(1.0));
+
+        engine.evaluate("v.rate = undefined;");
+        CHECK(engine.evaluate("v.rate").toNumber() == doctest::Approx(1.0));
+
+        // Fallback _nullProxy uses the same video texture proxy contract.
+        QJSValue nullRes = engine.evaluate("var nv = _nullProxy.getVideoTexture(); nv.rate = 0;");
+        REQUIRE_FALSE(nullRes.isError());
+        CHECK(engine.evaluate("nv.rate").toNumber() == doctest::Approx(0.0));
+        CHECK(engine.evaluate("__sceneBridge._lastRate[1]").toNumber() == doctest::Approx(0.0));
+    }
+
 } // TEST_SUITE SceneScript Video Texture
 
 // ------------------------------------------------------------------

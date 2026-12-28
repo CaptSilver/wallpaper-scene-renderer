@@ -784,6 +784,26 @@ function _applyHostEffectVisible(id, idx, visible) {
 function _bakedLayerSize(init) {
   return init && init.sz ? Vec2(init.sz[0], init.sz[1]) : Vec2(0, 0);
 }
+// Shared getVideoTexture() proxy for image, null, and sound layers.  Preserves
+// numeric 0 and negative rates (only NaN falls back to 1.0) so rate = 0 pauses.
+function _makeVideoTextureProxy(name) {
+  var _rate = 1.0;
+  var o = {
+    getCurrentTime: function(){ return __sceneBridge.videoGetCurrentTime(name); },
+    setCurrentTime: function(t){ __sceneBridge.videoSetCurrentTime(name, +t || 0); },
+    isPlaying: function(){ return !!__sceneBridge.videoIsPlaying(name); },
+    play:  function(){ __sceneBridge.videoPlay(name); },
+    pause: function(){ __sceneBridge.videoPause(name); },
+    stop:  function(){ __sceneBridge.videoStop(name); }
+  };
+  Object.defineProperty(o, 'duration', {
+    get: function(){ return __sceneBridge.videoGetDuration(name); }, enumerable:true });
+  Object.defineProperty(o, 'rate', {
+    get: function(){ return _rate; },
+    set: function(v){ var n = +v; _rate = isNaN(n) ? 1.0 : n; __sceneBridge.videoSetRate(name, _rate); },
+    enumerable:true });
+  return o;
+}
 // What thisLayer.size reads: the box a text layer's text currently lays out to
 // (the saved size goes stale as soon as the text changes), else the saved size.
 function _layerSize(init, name) {
@@ -1105,25 +1125,7 @@ function _makeLayerProxy(name) {
       isPlaying: function(){ return !_readInfo().isManualPin; }
     };
   };
-  p.getVideoTexture = function() {
-    var name = _s.name;
-    var _rate = 1.0;
-    var o = {
-      getCurrentTime: function(){ return __sceneBridge.videoGetCurrentTime(name); },
-      setCurrentTime: function(t){ __sceneBridge.videoSetCurrentTime(name, +t || 0); },
-      isPlaying: function(){ return !!__sceneBridge.videoIsPlaying(name); },
-      play:  function(){ __sceneBridge.videoPlay(name); },
-      pause: function(){ __sceneBridge.videoPause(name); },
-      stop:  function(){ __sceneBridge.videoStop(name); }
-    };
-    Object.defineProperty(o, 'duration', {
-      get: function(){ return __sceneBridge.videoGetDuration(name); }, enumerable:true });
-    Object.defineProperty(o, 'rate', {
-      get: function(){ return _rate; },
-      set: function(v){ _rate = +v || 1.0; __sceneBridge.videoSetRate(name, _rate); },
-      enumerable:true });
-    return o;
-  };
+  p.getVideoTexture = function() { return _makeVideoTextureProxy(_s.name); };
   p.getMaterial = function() { return _makeMaterialProxy(_s.name); };
   p.getTransformMatrix = function() {
     var arr = __sceneBridge.getLayerWorldTransform(_s.name);
@@ -1251,25 +1253,7 @@ var _nullProxy = (function() {
       isPlaying:function(){return false;}
     };
   };
-  p.getVideoTexture = function() {
-    var name = _s.name;
-    var _rate = 1.0;
-    var o = {
-      getCurrentTime: function(){ return __sceneBridge.videoGetCurrentTime(name); },
-      setCurrentTime: function(t){ __sceneBridge.videoSetCurrentTime(name, +t || 0); },
-      isPlaying: function(){ return !!__sceneBridge.videoIsPlaying(name); },
-      play:  function(){ __sceneBridge.videoPlay(name); },
-      pause: function(){ __sceneBridge.videoPause(name); },
-      stop:  function(){ __sceneBridge.videoStop(name); }
-    };
-    Object.defineProperty(o, 'duration', {
-      get: function(){ return __sceneBridge.videoGetDuration(name); }, enumerable:true });
-    Object.defineProperty(o, 'rate', {
-      get: function(){ return _rate; },
-      set: function(v){ _rate = +v || 1.0; __sceneBridge.videoSetRate(name, _rate); },
-      enumerable:true });
-    return o;
-  };
+  p.getVideoTexture = function() { return _makeVideoTextureProxy(_s.name); };
   p.getAnimationLayerCount = function(){ return 0; };
   p.getAnimationLayer = function(idx){
     return { rate:0, blend:0, visible:false, frameCount:0, _frame:0, _playing:false,

@@ -32,6 +32,15 @@ public:
     virtual void stop();
     bool         isPlaying() const { return m_playing.load(); }
 
+    /// Script-originated playback control.  Records the script's paused intent
+    /// separately from visibility/wallpaper pauses so subsequent DRAWs do not
+    /// undo an explicit script pause(), stop(), or rate <= 0.
+    void scriptPlay();
+    void scriptPause();
+    void scriptStop();
+    void scriptSetRate(double r);
+    bool isScriptPaused() const { return m_scriptPaused.load(std::memory_order_acquire); }
+
     /// libmpv property queries. Return 0 / no-op when the decoder's mpv handle
     /// isn't yet initialized or the property isn't available yet (pre-frame).
     /// Thread-safe: libmpv property R/W is safe across threads.
@@ -79,6 +88,7 @@ protected:
     uint64_t                   m_lastReadFrame { 0 };
 
     std::atomic<bool> m_playing { false };
+    std::atomic<bool> m_scriptPaused { false };
     std::atomic<bool> m_opened { false };
     std::atomic<bool> m_needsRender { false };
     std::mutex        m_renderMutex;
@@ -127,12 +137,13 @@ bool videoLogIsError(int mpvLogLevel);
 std::string videoTrimLineEnd(std::string text);
 
 /// Plays or pauses `decoder` for this frame and returns whether to read its
-/// frames.  A video plays only while the wallpaper runs and one of its layers
-/// is visible: DRAWs can still arrive after STOP (queued behind it, or from a
-/// timer restarted by an HDR switch), and those must not play it again.
+/// frames.  A video plays only while the wallpaper runs, one of its layers
+/// is visible, and scripts have not paused/stopped it: DRAWs can still arrive
+/// after STOP (queued behind it, or from a timer restarted by an HDR switch),
+/// and a script pause/stop must survive across DRAWs and visibility toggles.
 template<typename Decoder>
 bool syncVideoPlayback(Decoder& decoder, bool visible, bool stopped) {
-    if (! visible || stopped) {
+    if (! visible || stopped || decoder.isScriptPaused()) {
         if (decoder.isPlaying()) decoder.pause();
         return false;
     }
