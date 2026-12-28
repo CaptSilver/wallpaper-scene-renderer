@@ -108,6 +108,15 @@ bool WPImageEffect::FromJson(const nlohmann::json& json, fs::VFS& vfs) {
         return false;
     if (! FromFileJson(jEffect, vfs)) return false;
 
+    // Preserve an editor-assigned effect name from scene.json over the
+    // localization key in effect.json (e.g. "Shake_Glitch_3" over
+    // "ui_editor_effect_shake_title"); empty/missing keeps the file name.
+    std::string sceneName;
+    GET_JSON_NAME_VALUE_NOWARN(json, "name", sceneName);
+    if (! sceneName.empty()) {
+        name = std::move(sceneName);
+    }
+
     if (json.contains("passes")) {
         const auto& jPasses = json.at("passes");
         if (jPasses.size() > passes.size()) {

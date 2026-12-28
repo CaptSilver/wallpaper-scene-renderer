@@ -274,6 +274,48 @@ TEST_SUITE("WPImageEffect::FromJson") {
         CHECK(e.name.empty());
     }
 
+    TEST_CASE("scene.json non-empty effect name overrides effect.json template name") {
+        // Authors rename effects in the editor (stored on the scene.json entry)
+        // and look them up via getEffect(name). The effect.json file carries a
+        // localization template key (e.g. "ui_editor_effect_shake_title") that
+        // must not overwrite the scene-assigned name.
+        auto vfs = Vfs({
+            { "effects/shake/effect.json", R"({
+                "name": "ui_editor_effect_shake_title", "version": 1,
+                "passes": [{"material":"materials/util/effA.json"}]
+            })" },
+            { "materials/util/effA.json", kFlatMat },
+        });
+        auto j = nlohmann::json::parse(R"({
+            "file": "effects/shake/effect.json",
+            "name": "Shake_Glitch_3"
+        })");
+
+        WPImageEffect e;
+        REQUIRE(e.FromJson(j, *vfs));
+        CHECK(e.name == "Shake_Glitch_3");
+    }
+
+    TEST_CASE("scene.json empty effect name falls back to effect.json name") {
+        // Unrenamed effects serialize `"name": ""` in scene.json; preserve the
+        // template name from effect.json so diagnostics and fallbacks stay populated.
+        auto vfs = Vfs({
+            { "effects/shake/effect.json", R"({
+                "name": "ui_editor_effect_shake_title", "version": 1,
+                "passes": [{"material":"materials/util/effA.json"}]
+            })" },
+            { "materials/util/effA.json", kFlatMat },
+        });
+        auto j = nlohmann::json::parse(R"({
+            "file": "effects/shake/effect.json",
+            "name": ""
+        })");
+
+        WPImageEffect e;
+        REQUIRE(e.FromJson(j, *vfs));
+        CHECK(e.name == "ui_editor_effect_shake_title");
+    }
+
     TEST_CASE("audio oscilloscope (2799421411) loads — no longer blacklisted") {
         // 2799421411 was the only id in BLACKLISTED_WORKSHOP_EFFECTS, listed for
         // a Vulkan deadlock that the renderer's sync/render-graph fixes resolved.

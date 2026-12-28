@@ -4277,6 +4277,51 @@ void main() {
               std::vector<std::string> { "tint", "bloom" });
     }
 
+    TEST_CASE("E2E: layerEffectNames uses scene.json effect names over effect.json template "
+              "names") {
+        // Real scenes often attach the same effect.json (whose own "name" is a
+        // localization key like "ui_editor_effect_shake_title") multiple times
+        // with distinct editor-assigned names in scene.json. SceneScript's
+        // getEffect(name) looks up those authored names.
+        ensureGlslangInit();
+        constexpr const char* kShakeEffectFileJson = R"({
+            "name": "ui_editor_effect_shake_title",
+            "passes": [{
+                "material": "materials/_plain.json"
+            }]
+        })";
+        auto                  vfs                  = makeAssetsVfsWith({
+            { "/effects/shake.json", kShakeEffectFileJson },
+        });
+        const char*           kSceneJson           = R"JSON(
+{
+  "general": { "clearcolor": "0 0 0",
+               "orthogonalprojection": { "width": 1280, "height": 720 } },
+  "objects": [
+    { "id": 506, "name": "named_effects",
+      "image": "models/_plain.json",
+      "origin": "0 0 0", "scale": "1 1 1", "angles": "0 0 0",
+      "visible": true,
+      "effects": [
+        { "id": 10, "name": "Shake_Glitch_3", "visible": true, "file": "effects/shake.json" },
+        { "id": 11, "name": "Radio Display", "visible": true, "file": "effects/shake.json" },
+        { "id": 12, "name": "", "visible": true, "file": "effects/shake.json" }
+      ] }
+  ]
+}
+)JSON";
+        audio::SoundManager   sm;
+        WPUserProperties      props {};
+        WPSceneParser         parser;
+        auto scene = parser.Parse("scene_authored_effect_names", kSceneJson, *vfs, sm, props);
+        REQUIRE(scene != nullptr);
+
+        REQUIRE(scene->layerEffectNames.count("named_effects") == 1);
+        CHECK(scene->layerEffectNames.at("named_effects") ==
+              std::vector<std::string> {
+                  "Shake_Glitch_3", "Radio Display", "ui_editor_effect_shake_title" });
+    }
+
     TEST_CASE("a user-bound effect whose CURRENT value resolves false still gets built, just "
               "hidden -- as long as it isn't the last effect on its layer") {
         ensureGlslangInit();
