@@ -46,6 +46,7 @@
 #include "Vulkan/FenceWaitRetry.hpp"
 #include "Vulkan/BoundedDeviceIdle.hpp"
 #include "FrameFenceCycle.hpp"
+#include "PassRecordLoop.h"
 
 #include "Core/ArrayHelper.hpp"
 #include "Core/MapSet.hpp"
@@ -144,6 +145,13 @@ struct VulkanRender::Impl {
     void UpdateCameraFillMode(Scene&, wallpaper::FillMode);
 
     bool     initRes();
+    bool     recordFramePasses(RenderingResources& rr, const char* label);
+    VkResult waitSlotFence(RenderingResources& rr);
+    bool     runSlotFenceCycle(RenderingResources& rr, const std::function<bool()>& record,
+                               const std::function<VkResult()>& submit);
+    bool     readbackPending();
+    bool     flushPendingReadback(RenderingResources& rr, VkImage image, VkFormat format,
+                                  uint32_t width, uint32_t height);
     void     drawFrameSwapchain();
     void     drawFrameOffscreen();
     VkResult drainRenderDone(size_t slot);
@@ -1264,6 +1272,101 @@ void VulkanRender::Impl::drawFrame([[maybe_unused]] Scene& scene) {
 #endif
 }
 
+bool VulkanRender::Impl::recordFramePasses(RenderingResources& rr, const char* label) {
+    const VkResult begin_res = rr.command.Begin(VkCommandBufferBeginInfo {
+        .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
+        .pNext = nullptr,
+        .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
+    });
+    m_dyn_buf->recordUpload(rr.command);
+    runPassRecordLoop(PassRecordOps {
+                          .reset_frame_state =
+                              [this]() {
+                                  m_depth_inited_frame.clear();
+                                  AdvanceRewrittenFrame(m_rewritten_frame, m_rewritten_last_frame);
+                              },
+                          .residency_step =
+                              [this, &rr]() {
+                                  residencyStep(rr);
+                              },
+                          .execute_pass =
+                              [this, &rr](VulkanPass& pass) {
+                                  pass.execute(*m_device, rr);
+                              },
+                      },
+                      m_passes,
+                      rr.diag,
+                      rr.group_abandoned,
+                      m_first_frame,
+                      label);
+    const VkResult end_res = rr.command.End();
+    if (! vulkan::detail::commandRecordSucceeded(begin_res, end_res)) {
+        LOG_ERROR("command buffer recording failed: begin %s, end %s",
+                  vvk::ToString(begin_res),
+                  vvk::ToString(end_res));
+        return false;
+    }
+    return true;
+}
+
+VkResult VulkanRender::Impl::waitSlotFence(RenderingResources& rr) {
+    return waitFenceWithRetry(
+        [&rr](uint64_t wait_ns) {
+            return rr.fence_frame.Wait(wait_ns);
+        },
+        vk_wait_time);
+}
+
+bool VulkanRender::Impl::runSlotFenceCycle(RenderingResources&              rr,
+                                           const std::function<bool()>&     record,
+                                           const std::function<VkResult()>& submit) {
+    bool           submitted = false;
+    bool           stranded  = false;
+    const VkResult cycle     = runFrameFenceCycle(FrameFenceCycleOps {
+                                                      .wait_fence =
+                                                          [this, &rr]() {
+                                                          return waitSlotFence(rr);
+                                                          },
+                                                      .record = record,
+                                                      .reset_fence =
+                                                          [&rr]() {
+                                                          return rr.fence_frame.Reset();
+                                                          },
+                                                      .submit = submit,
+                                                  },
+                                                  m_frame_index,
+                                                  submitted,
+                                                  &stranded);
+    if (! checkFrameCycle(cycle, stranded)) return false;
+    return submitted;
+}
+
+bool VulkanRender::Impl::readbackPending() {
+    {
+        std::lock_guard<std::mutex> lock(m_screenshot_mutex);
+        if (! m_pending_screenshot_path.empty()) return true;
+    }
+    {
+        std::lock_guard<std::mutex> lock(m_pass_dump_mutex);
+        return ! m_pending_pass_dump_dir.empty();
+    }
+}
+
+bool VulkanRender::Impl::flushPendingReadback(RenderingResources& rr, VkImage image,
+                                              VkFormat format, uint32_t width, uint32_t height) {
+    const VkResult res = runPendingReadback(
+        readbackPending(),
+        [this, &rr]() {
+            return waitSlotFence(rr);
+        },
+        [this, image, format, width, height]() {
+            takeScreenshotIfRequested(image, format, width, height);
+            dumpPassesIfRequested();
+        });
+    VVK_CHECK_DEVICE_LOST_BOOL(res);
+    return true;
+}
+
 void VulkanRender::Impl::drawFrameSwapchain() {
     WEK_PROFILE_SCOPE("VulkanRender::drawFrameSwapchain");
     const size_t        slot = m_frame_index % kFramesInFlight;
@@ -1349,45 +1452,7 @@ void VulkanRender::Impl::drawFrameSwapchain() {
         const auto& image = m_device->swapchain().images()[image_index];
 
         m_finpass->setPresent(image);
-
-        const VkResult begin_res = rr.command.Begin(VkCommandBufferBeginInfo {
-            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-            .pNext = nullptr,
-            .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-        });
-        m_dyn_buf->recordUpload(rr.command);
-        {
-            int prepared_count = 0, skipped_count = 0;
-            rr.diag.exec_pass  = 0;
-            rr.diag.exec_frame = m_first_frame.frame;
-            m_depth_inited_frame.clear();
-            rr.group_abandoned = false;
-            AdvanceRewrittenFrame(m_rewritten_frame, m_rewritten_last_frame);
-            residencyStep(rr);
-            for (auto* p : m_passes) {
-                if (p->prepared()) {
-                    p->execute(*m_device, rr);
-                    prepared_count++;
-                } else {
-                    skipped_count++;
-                }
-            }
-            if (m_first_frame.takeDump()) {
-                LOG_INFO("render frame: %d passes executed, %d skipped (not prepared), %zu total",
-                         prepared_count,
-                         skipped_count,
-                         m_passes.size());
-            }
-            m_first_frame.frame++;
-        }
-        const VkResult end_res = rr.command.End();
-        if (! vulkan::detail::commandRecordSucceeded(begin_res, end_res)) {
-            LOG_ERROR("command buffer recording failed: begin %s, end %s",
-                      vvk::ToString(begin_res),
-                      vvk::ToString(end_res));
-            return false;
-        }
-        return true;
+        return recordFramePasses(rr, "render frame");
     };
 
     VkPipelineStageFlags wait_dst_stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
@@ -1412,36 +1477,11 @@ void VulkanRender::Impl::drawFrameSwapchain() {
     // rides VK_TIMEOUT as operational (3 × 10 s grace) before promoting to
     // DEVICE_LOST so sustained GPU starvation (gaming + video encoding +
     // wallpaper) no longer wedges the renderer with an unsignalled fence.
-    bool           submitted = false;
-    bool           stranded  = false;
-    const VkResult cycle     = runFrameFenceCycle(
-        FrameFenceCycleOps {
-            .wait_fence =
-                [&rr]() {
-                    return waitFenceWithRetry(
-                        [&rr](uint64_t wait_ns) {
-                            return rr.fence_frame.Wait(wait_ns);
-                        },
-                        vk_wait_time);
-                },
-            .record = record_frame,
-            .reset_fence =
-                [&rr]() {
-                    return rr.fence_frame.Reset();
-                },
-            // Submit with this slot's fence — consumed at the start of a future
-            // drawFrame call when the same slot is re-selected.
-            .submit =
-                [&]() {
-                    sub_info.pSignalSemaphores = m_sem_render_finished[image_index].address();
-                    return m_device->present_queue().handle.Submit(sub_info, *rr.fence_frame);
-                },
-        },
-        m_frame_index,
-        submitted,
-        &stranded);
-    if (! checkFrameCycle(cycle, stranded)) return;
-    if (! submitted) return;
+    if (! runSlotFenceCycle(rr, record_frame, [&]() {
+            sub_info.pSignalSemaphores = m_sem_render_finished[image_index].address();
+            return m_device->present_queue().handle.Submit(sub_info, *rr.fence_frame);
+        }))
+        return;
     m_rt_ts_pending[slot] = m_rt_ts_recorded;
 
     const auto&      image = m_device->swapchain().images()[image_index];
@@ -1472,27 +1512,12 @@ void VulkanRender::Impl::drawFrameSwapchain() {
     // Screenshot/pass-dump readback needs the JUST-SUBMITTED work to have
     // completed.  No more queue WaitIdle — wait locally on this slot's
     // fence only when a dump is pending; common-case returns immediately.
-    bool need_readback = false;
-    {
-        std::lock_guard<std::mutex> lock(m_screenshot_mutex);
-        need_readback |= ! m_pending_screenshot_path.empty();
-    }
-    {
-        std::lock_guard<std::mutex> lock(m_pass_dump_mutex);
-        need_readback |= ! m_pending_pass_dump_dir.empty();
-    }
-    if (need_readback) {
-        VVK_CHECK_DEVICE_LOST(waitFenceWithRetry(
-            [&rr](uint64_t wait_ns) {
-                return rr.fence_frame.Wait(wait_ns);
-            },
-            vk_wait_time));
-        takeScreenshotIfRequested(image.handle,
-                                  m_device->swapchain().format(),
-                                  m_device->swapchain().extent().width,
-                                  m_device->swapchain().extent().height);
-        dumpPassesIfRequested();
-    }
+    if (! flushPendingReadback(rr,
+                               image.handle,
+                               m_device->swapchain().format(),
+                               m_device->swapchain().extent().width,
+                               m_device->swapchain().extent().height))
+        return;
 }
 // Consumes a dropped frame's render-done in a submit that does nothing else,
 // and returns once the GPU has run it.  The consumer can then take the image
@@ -1537,49 +1562,7 @@ void VulkanRender::Impl::drawFrameOffscreen() {
         m_dyn_buf->setCurrentSlot(slot);
 
         m_finpass->setPresent(image);
-
-        const VkResult begin_res = rr.command.Begin(VkCommandBufferBeginInfo {
-            .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
-            .pNext = nullptr,
-            .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
-        });
-        m_dyn_buf->recordUpload(rr.command);
-
-        {
-            int prepared_count = 0, skipped_count = 0;
-            rr.diag.exec_pass  = 0;
-            rr.diag.exec_frame = m_first_frame.frame;
-            m_depth_inited_frame.clear();
-            rr.group_abandoned = false;
-            AdvanceRewrittenFrame(m_rewritten_frame, m_rewritten_last_frame);
-            residencyStep(rr);
-            for (auto* p : m_passes) {
-                if (p->prepared()) {
-                    p->execute(*m_device, rr);
-                    prepared_count++;
-                } else {
-                    skipped_count++;
-                }
-            }
-            if (m_first_frame.takeDump()) {
-                LOG_INFO(
-                    "render frame (offscreen): %d passes executed, %d skipped (not prepared), %zu "
-                    "total",
-                    prepared_count,
-                    skipped_count,
-                    m_passes.size());
-            }
-            m_first_frame.frame++;
-        }
-
-        const VkResult end_res = rr.command.End();
-        if (! vulkan::detail::commandRecordSucceeded(begin_res, end_res)) {
-            LOG_ERROR("command buffer recording failed: begin %s, end %s",
-                      vvk::ToString(begin_res),
-                      vvk::ToString(end_res));
-            return false;
-        }
-        return true;
+        return recordFramePasses(rr, "render frame (offscreen)");
     };
 
     // Release or a dropped frame's render-done gate everything this submit does
@@ -1587,57 +1570,29 @@ void VulkanRender::Impl::drawFrameOffscreen() {
     const auto sync =
         PlanExSubmitSync(m_ex_swapchain->inprogressWait(), m_ex_swapchain->interopSync());
 
-    bool           submitted = false;
-    bool           stranded  = false;
-    const VkResult cycle     = runFrameFenceCycle(
-        FrameFenceCycleOps {
-            // Wait on THIS slot's previous submission (two frames back) — lets
-            // frame N+1 record while frame N's GPU work runs.  At steady state
-            // with GPU-fast scenes the wait is ~0; with GPU-slow scenes it's
-            // the GPU/CPU time delta, still less than the full GPU time.  Same
-            // bounded retry path as drawFrameSwapchain (3 × 10 s grace on
-            // VK_TIMEOUT before DEVICE_LOST promotion).
-            .wait_fence =
-                [&rr]() {
-                    return waitFenceWithRetry(
-                        [&rr](uint64_t wait_ns) {
-                            return rr.fence_frame.Wait(wait_ns);
-                        },
-                        vk_wait_time);
-                },
-            .record = record_frame,
-            .reset_fence =
-                [&rr]() {
-                    return rr.fence_frame.Reset();
-                },
-            .submit =
-                [&]() {
-                    if (sync.drain_submit) {
-                        const VkResult drained = drainRenderDone(slot);
-                        if (drained != VK_SUCCESS) return drained;
-                    }
-                    const VkSemaphore          wait_sem   = m_ex_swapchain->inprogressRelease();
-                    const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
-                    const VkSemaphore          signal_sem = m_ex_swapchain->inprogressRenderDone();
+    if (! runSlotFenceCycle(rr, record_frame, [&]() {
+            if (sync.drain_submit) {
+                const VkResult drained = drainRenderDone(slot);
+                if (drained != VK_SUCCESS) return drained;
+            }
+            const VkSemaphore          wait_sem   = m_ex_swapchain->inprogressRelease();
+            const VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+            const VkSemaphore          signal_sem = m_ex_swapchain->inprogressRenderDone();
 
-                    VkSubmitInfo sub_info {
-                        .sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-                        .pNext                = nullptr,
-                        .waitSemaphoreCount   = sync.wait_release ? 1u : 0u,
-                        .pWaitSemaphores      = sync.wait_release ? &wait_sem : nullptr,
-                        .pWaitDstStageMask    = sync.wait_release ? &wait_stage : nullptr,
-                        .commandBufferCount   = 1,
-                        .pCommandBuffers      = rr.command.address(),
-                        .signalSemaphoreCount = sync.signal_render_done ? 1u : 0u,
-                        .pSignalSemaphores    = sync.signal_render_done ? &signal_sem : nullptr,
-                    };
-                    return m_device->graphics_queue().handle.Submit(sub_info, *rr.fence_frame);
-                },
-        },
-        m_frame_index,
-        submitted,
-        &stranded);
-    if (! checkFrameCycle(cycle, stranded) || ! submitted) return;
+            VkSubmitInfo sub_info {
+                .sType                = VK_STRUCTURE_TYPE_SUBMIT_INFO,
+                .pNext                = nullptr,
+                .waitSemaphoreCount   = sync.wait_release ? 1u : 0u,
+                .pWaitSemaphores      = sync.wait_release ? &wait_sem : nullptr,
+                .pWaitDstStageMask    = sync.wait_release ? &wait_stage : nullptr,
+                .commandBufferCount   = 1,
+                .pCommandBuffers      = rr.command.address(),
+                .signalSemaphoreCount = sync.signal_render_done ? 1u : 0u,
+                .pSignalSemaphores    = sync.signal_render_done ? &signal_sem : nullptr,
+            };
+            return m_device->graphics_queue().handle.Submit(sub_info, *rr.fence_frame);
+        }))
+        return;
     m_rt_ts_pending[slot] = m_rt_ts_recorded;
 
     // Wait for this slot's work before publishing only when a screenshot or
@@ -1645,27 +1600,9 @@ void VulkanRender::Impl::drawFrameOffscreen() {
     // swapchain path.  Every other frame is published straight after the submit;
     // a dropped frame's render-done was already drained and waited for in
     // drainRenderDone (see ExSubmitSync::drain_submit).
-    bool need_readback = false;
-    {
-        std::lock_guard<std::mutex> lock(m_screenshot_mutex);
-        need_readback |= ! m_pending_screenshot_path.empty();
-    }
-    {
-        std::lock_guard<std::mutex> lock(m_pass_dump_mutex);
-        need_readback |= ! m_pending_pass_dump_dir.empty();
-    }
-    if (need_readback) {
-        VVK_CHECK_DEVICE_LOST(waitFenceWithRetry(
-            [&rr](uint64_t wait_ns) {
-                return rr.fence_frame.Wait(wait_ns);
-            },
-            vk_wait_time));
-    }
-    if (need_readback) {
-        takeScreenshotIfRequested(
-            image.handle, m_ex_swapchain->format(), image.extent.width, image.extent.height);
-        dumpPassesIfRequested();
-    }
+    if (! flushPendingReadback(
+            rr, image.handle, m_ex_swapchain->format(), image.extent.width, image.extent.height))
+        return;
 
     m_ex_swapchain->renderFrame();
 }

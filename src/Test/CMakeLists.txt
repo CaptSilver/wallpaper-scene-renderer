@@ -178,6 +178,7 @@ add_executable(backend_scene_tests
     test_FenceWaitRetry.cpp
     test_DeviceIdleWait.cpp
     test_FrameFenceCycle.cpp
+    test_PassRecordLoop.cpp
     test_RecoveryBackoff.cpp
     test_TripleSwapchain.cpp
     test_ExInteropSync.cpp
