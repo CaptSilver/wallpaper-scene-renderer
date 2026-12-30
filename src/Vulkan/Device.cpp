@@ -5,6 +5,7 @@
 #include "PipelineCacheIO.hpp"
 #include "Vulkan/MemoryStatsMath.hpp"
 #include "Vulkan/BoundedDeviceIdle.hpp"
+#include "Vulkan/VmaBlockPolicy.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -245,11 +246,12 @@ bool Device::Create(Instance& inst, std::span<const Extension> exts, VkExtent2D 
         VVK_CHECK_BOOL_RE(device.m_device.CreateCommandPool(info, device.m_command_pool));
     }
     {
-        VmaAllocatorCreateInfo allocatorInfo = {};
-        allocatorInfo.vulkanApiVersion       = WP_VULKAN_VERSION;
-        allocatorInfo.physicalDevice         = *device.m_gpu;
-        allocatorInfo.device                 = *device.m_device;
-        allocatorInfo.instance               = *inst.inst();
+        VmaAllocatorCreateInfo allocatorInfo      = {};
+        allocatorInfo.vulkanApiVersion            = WP_VULKAN_VERSION;
+        allocatorInfo.physicalDevice              = *device.m_gpu;
+        allocatorInfo.device                      = *device.m_device;
+        allocatorInfo.instance                    = *inst.inst();
+        allocatorInfo.preferredLargeHeapBlockSize = detail::preferredLargeHeapBlockSize();
         const bool budget_ext = device.supportExt(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
         allocatorInfo.flags |= detail::memoryBudgetVmaFlags(budget_ext);
         if (budget_ext) {
