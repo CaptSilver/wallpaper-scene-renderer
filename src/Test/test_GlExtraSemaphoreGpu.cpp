@@ -1,6 +1,7 @@
 #include <doctest.h>
 
 #include "glExtra.hpp"
+#include "Utils/Logging.h"
 
 #include <glad/glad.h>
 #include <EGL/egl.h>
@@ -410,5 +411,31 @@ TEST_SUITE("GlExtra semaphore import (real GPU, WEK_GPU_TESTS=1)") {
         CHECK(glIsTexture(tex) == GL_TRUE);
         CHECK(h.fd == -1);
         if (tex != 0) gpu.glex.deleteTexture(tex);
+    }
+
+    TEST_CASE("signalSemaphore ignores a stale GL error left by earlier calls") {
+        if (! gpuTestsEnabled()) return;
+        GpuInterop gpu;
+        REQUIRE_MESSAGE(gpu.ready, "no GPU with GL_EXT_semaphore_fd and a matching Vulkan device");
+
+        int        fd  = gpu.vk.exportSemaphoreFd();
+        const uint sem = gpu.glex.importSemaphore(fd);
+        REQUIRE(sem != 0);
+
+        static std::vector<std::string>* s_errors = nullptr;
+        std::vector<std::string>         errors;
+        s_errors = &errors;
+        wallpaper_log_test::setSink([](int level, const char* msg) {
+            if (level == LOGLEVEL_ERROR && msg && s_errors) s_errors->emplace_back(msg);
+        });
+
+        glEnable(0xFFFF); // GL_INVALID_ENUM, left pending before signalSemaphore
+        gpu.glex.signalSemaphore(sem, 0);
+
+        wallpaper_log_test::setSink(nullptr);
+        s_errors = nullptr;
+
+        CHECK(errors.empty());
+        gpu.glex.deleteSemaphore(sem);
     }
 }

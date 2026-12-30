@@ -158,22 +158,36 @@ void ReleaseSceneInBackground(sp_scene_t&& scene) {
 namespace scenebackend
 {
 
+QImage makePlaceholderTextureImage() {
+    QImage img(1, 1, QImage::Format_RGBA8888);
+    img.fill(Qt::transparent);
+    return img;
+}
+
+QSGTexture* createPlaceholderTexture(QQuickWindow* window) {
+    return createPlaceholderTextureImpl(window);
+}
+
 class TextureNode : public QObject, public QSGSimpleTextureNode {
     Q_OBJECT
 public:
     TextureNode(QQuickWindow* window, sp_scene_t scene, bool valid)
         // Init order follows member declaration order (m_scene, m_enable_valid,
-        // m_texture, m_window, m_first_frame) to silence -Wreorder-ctor; none
-        // of these initialisers reads another member.
+        // m_init_texture, m_texture, m_window, m_first_frame) to silence
+        // -Wreorder-ctor; none of these initialisers reads another member.
         : m_scene(scene),
           m_enable_valid(valid),
+          m_init_texture(nullptr),
           m_texture(nullptr),
           m_window(window),
           m_first_frame(false) {
-        // texture node must have a texture, so use the default 0 texture.
-        m_texture      = createTextureFromGl(0, QSize(64, 64), window);
-        m_init_texture = m_texture;
-        setTexture(m_texture);
+        // A QSGSimpleTextureNode needs a real backing texture before the first
+        // Vulkan frame arrives (and after a failed import).  Wrapping GL
+        // texture id 0 instead leaves GL_INVALID_ENUM every frame on a Core
+        // Profile context.
+        m_init_texture = createPlaceholderTexture(window);
+        m_texture      = m_init_texture;
+        if (m_texture) setTexture(m_texture);
         setFiltering(QSGTexture::Linear);
         setOwnsTexture(false);
     }
@@ -366,7 +380,7 @@ public slots:
             shownRealFrame = newtex.qsg != nullptr;
             m_texture      = shownRealFrame ? newtex.qsg : m_init_texture;
 
-            setTexture(m_texture);
+            if (m_texture) setTexture(m_texture);
             // Only once the node points at the new texture.
             delete replaced;
             markDirty(DirtyMaterial);

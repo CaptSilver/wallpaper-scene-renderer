@@ -33,6 +33,11 @@ inline char const* GLErrorToStr(GLenum const err) noexcept {
 #undef Enum_GLError
 }
 
+inline void drainGlErrors() {
+    while (glGetError() != GL_NO_ERROR) {
+    }
+}
+
 inline void CheckGlError(const char* file, const char* func, int line) {
     int err = glGetError();
     if (err != 0) {
@@ -237,8 +242,7 @@ uint GlExtra::genExTexture(ExHandle& handle) {
     }
 
     // Only this import's error counts, not one left from earlier calls.
-    while (glGetError() != GL_NO_ERROR) {
-    }
+    drainGlErrors();
     uint memobject, tex;
     glCreateMemoryObjectsEXT(1, &memobject);
     glImportMemoryFdEXT(memobject, handle.size, GL_HANDLE_TYPE_OPAQUE_FD_EXT, handle.fd);
@@ -286,8 +290,7 @@ bool GlExtra::hasSemaphoreFd() const { return inited && GLAD_GL_EXT_semaphore_fd
 uint GlExtra::importSemaphore(int& fd) {
     if (! wallpaper::HoldsFd(fd)) return 0;
     // Only this import's error counts, not one left from earlier calls.
-    while (glGetError() != GL_NO_ERROR) {
-    }
+    drainGlErrors();
     uint sem { 0 };
     glGenSemaphoresEXT(1, &sem);
     glImportSemaphoreFdEXT(sem, GL_HANDLE_TYPE_OPAQUE_FD_EXT, fd);
@@ -305,14 +308,24 @@ uint GlExtra::importSemaphore(int& fd) {
 
 // The renderer leaves exported images in VK_IMAGE_LAYOUT_GENERAL (FinPass).
 void GlExtra::waitSemaphore(uint sem, uint tex) {
-    const GLenum layout = GL_LAYOUT_GENERAL_EXT;
-    glWaitSemaphoreEXT(sem, 0, nullptr, tex ? 1 : 0, tex ? &tex : nullptr, &layout);
+    // Only this semaphore op's error counts, not one left from earlier Qt Quick calls.
+    drainGlErrors();
+    const GLenum  layout = GL_LAYOUT_GENERAL_EXT;
+    const GLuint  count  = tex ? 1u : 0u;
+    const GLuint* texPtr = tex ? &tex : nullptr;
+    const GLenum* layPtr = tex ? &layout : nullptr;
+    glWaitSemaphoreEXT(sem, 0, nullptr, count, texPtr, layPtr);
     CHECK_GL_ERROR_IF_DEBUG();
 }
 
 void GlExtra::signalSemaphore(uint sem, uint tex) {
-    const GLenum layout = GL_LAYOUT_GENERAL_EXT;
-    glSignalSemaphoreEXT(sem, 0, nullptr, tex ? 1 : 0, tex ? &tex : nullptr, &layout);
+    // Only this semaphore op's error counts, not one left from earlier Qt Quick calls.
+    drainGlErrors();
+    const GLenum  layout = GL_LAYOUT_GENERAL_EXT;
+    const GLuint  count  = tex ? 1u : 0u;
+    const GLuint* texPtr = tex ? &tex : nullptr;
+    const GLenum* layPtr = tex ? &layout : nullptr;
+    glSignalSemaphoreEXT(sem, 0, nullptr, count, texPtr, layPtr);
     glFlush();
     CHECK_GL_ERROR_IF_DEBUG();
 }

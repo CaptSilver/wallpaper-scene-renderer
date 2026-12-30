@@ -1,6 +1,8 @@
 #pragma once
 
 #include <QtQuick/QQuickFramebufferObject>
+#include <QtQuick/QQuickWindow>
+#include <QtQuick/QSGTexture>
 #include <QtCore/QLoggingCategory>
 #include <QtCore/QPointer>
 #include <QtCore/QTimer>
@@ -33,6 +35,19 @@ Q_DECLARE_LOGGING_CATEGORY(wekdeScene)
 
 namespace scenebackend
 {
+
+// 1x1 transparent image backing TextureNode's initial placeholder QSGTexture
+// before the first Vulkan frame arrives (or when an external import fails).
+QImage makePlaceholderTextureImage();
+
+template<typename WindowT>
+QSGTexture* createPlaceholderTextureImpl(WindowT* window) {
+    if (! window) return nullptr;
+    return window->createTextureFromImage(makePlaceholderTextureImage(),
+                                          QQuickWindow::TextureHasAlphaChannel);
+}
+
+QSGTexture* createPlaceholderTexture(QQuickWindow* window);
 
 class SceneTimerBridge;
 class SceneScriptBridge;
