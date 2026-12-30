@@ -1,14 +1,22 @@
 #include <doctest.h>
 
 #include "HWVideoTextureDecoder.hpp"
+#include "Utils/Logging.h"
+
+#include <EGL/egl.h>
 
 #include <cstdlib>
 #include <cstring>
 #include <dirent.h>
 #include <filesystem>
 #include <fstream>
+#include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <unistd.h>
+#include <utility>
+#include <vector>
 
 #include "test_scratch.hpp"
 
@@ -136,6 +144,40 @@ int countDmaBufFds() {
     return n;
 }
 
+int countDriRenderFds() {
+    DIR* d = ::opendir("/proc/self/fd");
+    if (! d) return -1;
+    int n = 0;
+    while (const dirent* e = ::readdir(d)) {
+        if (e->d_name[0] == '.') continue;
+        const std::string link = std::string("/proc/self/fd/") + e->d_name;
+        char              target[256];
+        const ssize_t     len = ::readlink(link.c_str(), target, sizeof(target) - 1);
+        if (len <= 0) continue;
+        target[len] = '\0';
+        if (std::strncmp(target, "/dev/dri/renderD", 16) == 0) ++n;
+    }
+    ::closedir(d);
+    return n;
+}
+
+int countMesaDriverThreads() {
+    DIR* d = ::opendir("/proc/self/task");
+    if (! d) return -1;
+    int n = 0;
+    while (const dirent* e = ::readdir(d)) {
+        if (e->d_name[0] == '.') continue;
+        std::ifstream f(std::string("/proc/self/task/") + e->d_name + "/comm");
+        std::string   comm;
+        if (! std::getline(f, comm)) continue;
+        if (comm.find(":gdrv") != std::string::npos || comm.find(":gl0") != std::string::npos ||
+            comm.find(":cs0") != std::string::npos)
+            ++n;
+    }
+    ::closedir(d);
+    return n;
+}
+
 // renderFrame() normally runs only when libmpv signals a new frame; drive it
 // directly so the test doesn't wait on decode timing.
 struct RenderProbe : HWVideoTextureDecoder {
@@ -143,6 +185,33 @@ struct RenderProbe : HWVideoTextureDecoder {
     void renderOnce() {
         m_needsRender.store(true);
         renderFrame();
+    }
+};
+
+std::mutex                g_hwLogMutex;
+std::vector<std::string>* g_hwErrorLogs = nullptr;
+
+void captureHwErrorSink(int level, const char* msg) {
+    if (level != LOGLEVEL_ERROR || ! msg) return;
+    std::lock_guard<std::mutex> lock(g_hwLogMutex);
+    if (g_hwErrorLogs) g_hwErrorLogs->emplace_back(msg);
+}
+
+struct ScopedHwErrorLogCapture {
+    std::vector<std::string> errors;
+
+    ScopedHwErrorLogCapture() {
+        {
+            std::lock_guard<std::mutex> lock(g_hwLogMutex);
+            g_hwErrorLogs = &errors;
+        }
+        wallpaper_log_test::setSink(&captureHwErrorSink);
+    }
+
+    ~ScopedHwErrorLogCapture() {
+        wallpaper_log_test::setSink(nullptr);
+        std::lock_guard<std::mutex> lock(g_hwLogMutex);
+        g_hwErrorLogs = nullptr;
     }
 };
 } // namespace
@@ -172,6 +241,349 @@ TEST_SUITE("HWVideoTextureDecoder GPU buffer lifetime") {
             return;
         }
         CHECK(countDmaBufFds() == before);
+    }
+
+    TEST_CASE("open, renderFrame, and destroy across three threads leave no bound context or "
+              "leaked DRI fds") {
+        ::unsetenv("WEK_HW_DECODE_DRI_PATH");
+
+        const int driBefore     = countDriRenderFds();
+        const int dmabufBefore  = countDmaBufFds();
+        const int threadsBefore = countMesaDriverThreads();
+        REQUIRE(driBefore >= 0);
+        REQUIRE(dmabufBefore >= 0);
+        REQUIRE(threadsBefore >= 0);
+
+        std::unique_ptr<RenderProbe> dec;
+        bool                         opened          = false;
+        EGLContext                   ctxAfterOpen    = EGL_NO_CONTEXT;
+        EGLContext                   ctxAfterRender  = EGL_NO_CONTEXT;
+        EGLContext                   ctxAfterDestroy = EGL_NO_CONTEXT;
+
+        // Thread 1 (simulates wek:main): open() must unbind before returning.
+        std::thread([&] {
+            dec          = std::make_unique<RenderProbe>(64, 64);
+            opened       = dec->open("/var/empty/wek-no-such-video.mp4");
+            ctxAfterOpen = eglGetCurrentContext();
+        }).join();
+
+        if (! opened) {
+            dec.reset();
+            MESSAGE("skipped: no usable GPU render node (EGL/GBM init failed)");
+            return;
+        }
+
+        // Thread 2 (simulates wek:render): renderFrame() must bind cleanly and
+        // unbind before returning.
+        std::thread([&] {
+            dec->renderOnce();
+            ctxAfterRender = eglGetCurrentContext();
+        }).join();
+
+        // Thread 3 (simulates wek:reaper): ~HWVideoTextureDecoder() must bind,
+        // tear down mpv + GL + EGL cleanly, and leave nothing bound.
+        std::thread([&] {
+            dec.reset();
+            ctxAfterDestroy = eglGetCurrentContext();
+        }).join();
+
+        CHECK(ctxAfterOpen == EGL_NO_CONTEXT);
+        CHECK(ctxAfterRender == EGL_NO_CONTEXT);
+        CHECK(ctxAfterDestroy == EGL_NO_CONTEXT);
+        CHECK(countDriRenderFds() == driBefore);
+        CHECK(countDmaBufFds() == dmabufBefore);
+        CHECK(countMesaDriverThreads() == threadsBefore);
+    }
+
+    TEST_CASE("open does not emit spurious drmprime-overlay DRM resource errors") {
+        ::unsetenv("WEK_HW_DECODE_DRI_PATH");
+
+        ScopedHwErrorLogCapture logs;
+        bool                    opened = false;
+        {
+            RenderProbe dec(64, 64);
+            opened = dec.open("/var/empty/wek-no-such-video.mp4");
+            if (opened) (void)dec.hasNewFrame(); // drains mpv's queued log events
+        }
+
+        if (! opened) {
+            MESSAGE("skipped: no usable GPU render node (EGL/GBM init failed)");
+            return;
+        }
+
+        for (const auto& line : logs.errors) {
+            CAPTURE(line);
+            CHECK(line.find("drmprime-overlay") == std::string::npos);
+            CHECK(line.find("Cannot retrieve DRM resources") == std::string::npos);
+            CHECK(line.find("Failed to retrieve DRM atomic context") == std::string::npos);
+        }
+    }
+}
+
+TEST_SUITE("HWVideoTextureDecoder EGL lifecycle") {
+    TEST_CASE("ScopedEglContext binds on construction and unbinds on scope exit") {
+        auto* const fakeDpy = reinterpret_cast<EGLDisplay>(static_cast<std::uintptr_t>(0x100));
+        auto* const fakeCtx = reinterpret_cast<EGLContext>(static_cast<std::uintptr_t>(0x200));
+
+        std::vector<std::pair<EGLDisplay, EGLContext>> calls;
+        auto makeCurrent = [&](EGLDisplay d, EGLContext c) {
+            calls.emplace_back(d, c);
+            return true;
+        };
+
+        {
+            ScopedEglContext guard(fakeDpy, fakeCtx, makeCurrent);
+            CHECK(guard.bound());
+            REQUIRE(calls.size() == 1);
+            CHECK(calls[0].first == fakeDpy);
+            CHECK(calls[0].second == fakeCtx);
+        }
+
+        REQUIRE(calls.size() == 2);
+        CHECK(calls[1].first == fakeDpy);
+        CHECK(calls[1].second == nullptr);
+    }
+
+    TEST_CASE("ScopedEglContext unbinds on early return") {
+        auto* const fakeDpy = reinterpret_cast<EGLDisplay>(static_cast<std::uintptr_t>(0x100));
+        auto* const fakeCtx = reinterpret_cast<EGLContext>(static_cast<std::uintptr_t>(0x200));
+
+        std::vector<std::pair<EGLDisplay, EGLContext>> calls;
+        auto makeCurrent = [&](EGLDisplay d, EGLContext c) {
+            calls.emplace_back(d, c);
+            return true;
+        };
+
+        auto earlyExit = [&]() -> bool {
+            ScopedEglContext guard(fakeDpy, fakeCtx, makeCurrent);
+            if (guard.bound()) return false;
+            return true;
+        };
+
+        CHECK_FALSE(earlyExit());
+        REQUIRE(calls.size() == 2);
+        CHECK(calls[0].second == fakeCtx);
+        CHECK(calls[1].second == nullptr);
+    }
+
+    TEST_CASE("ScopedEglContext release() unbinds once and destructor does not double-unbind") {
+        auto* const fakeDpy = reinterpret_cast<EGLDisplay>(static_cast<std::uintptr_t>(0x100));
+        auto* const fakeCtx = reinterpret_cast<EGLContext>(static_cast<std::uintptr_t>(0x200));
+
+        std::vector<std::pair<EGLDisplay, EGLContext>> calls;
+        auto makeCurrent = [&](EGLDisplay d, EGLContext c) {
+            calls.emplace_back(d, c);
+            return true;
+        };
+
+        {
+            ScopedEglContext guard(fakeDpy, fakeCtx, makeCurrent);
+            REQUIRE(guard.bound());
+            guard.release();
+            CHECK_FALSE(guard.bound());
+            CHECK(calls.size() == 2);
+            guard.release();
+            CHECK(calls.size() == 2);
+        }
+
+        CHECK(calls.size() == 2);
+    }
+
+    TEST_CASE("ScopedEglContext does not unbind when initial makeCurrent fails") {
+        auto* const fakeDpy = reinterpret_cast<EGLDisplay>(static_cast<std::uintptr_t>(0x100));
+        auto* const fakeCtx = reinterpret_cast<EGLContext>(static_cast<std::uintptr_t>(0x200));
+
+        std::vector<std::pair<EGLDisplay, EGLContext>> calls;
+        auto makeCurrent = [&](EGLDisplay d, EGLContext c) {
+            calls.emplace_back(d, c);
+            return false;
+        };
+
+        {
+            ScopedEglContext guard(fakeDpy, fakeCtx, makeCurrent);
+            CHECK_FALSE(guard.bound());
+        }
+
+        REQUIRE(calls.size() == 1);
+        CHECK(calls[0].second == fakeCtx);
+    }
+
+    TEST_CASE("ScopedEglContext is a no-op when display or context is null") {
+        auto* const fakeDpy = reinterpret_cast<EGLDisplay>(static_cast<std::uintptr_t>(0x100));
+        auto* const fakeCtx = reinterpret_cast<EGLContext>(static_cast<std::uintptr_t>(0x200));
+
+        int  callCount   = 0;
+        auto makeCurrent = [&](EGLDisplay, EGLContext) {
+            ++callCount;
+            return true;
+        };
+
+        {
+            ScopedEglContext g1(nullptr, fakeCtx, makeCurrent);
+            ScopedEglContext g2(fakeDpy, nullptr, makeCurrent);
+            ScopedEglContext g3(nullptr, nullptr, makeCurrent);
+            CHECK_FALSE(g1.bound());
+            CHECK_FALSE(g2.bound());
+            CHECK_FALSE(g3.bound());
+        }
+
+        CHECK(callCount == 0);
+    }
+
+    TEST_CASE("teardownHwVideoDecoder binds EGL before mpv_render_context_free and tears down in "
+              "order") {
+        auto* fakeDpy = reinterpret_cast<EGLDisplay>(static_cast<std::uintptr_t>(0x100));
+        auto* fakeCtx = reinterpret_cast<EGLContext>(static_cast<std::uintptr_t>(0x200));
+
+        std::vector<std::string> log;
+        HwVideoTeardownOps       ops;
+        ops.makeCurrent = [&](EGLDisplay d, EGLContext c) {
+            CHECK(d == fakeDpy);
+            log.push_back(c != nullptr ? "bind" : "unbind");
+            return true;
+        };
+        ops.freeMpvRenderCtx = [&] {
+            log.push_back("freeMpvRenderCtx");
+        };
+        ops.cleanupGL = [&] {
+            log.push_back("cleanupGL");
+        };
+        ops.terminateMpv = [&] {
+            log.push_back("terminateMpv");
+        };
+        ops.destroyContext = [&](EGLDisplay d, EGLContext c) {
+            CHECK(d == fakeDpy);
+            CHECK(c == fakeCtx);
+            log.push_back("destroyContext");
+        };
+        ops.terminateDisplay = [&](EGLDisplay d) {
+            CHECK(d == fakeDpy);
+            log.push_back("terminateDisplay");
+        };
+        ops.releaseThread = [&] {
+            log.push_back("releaseThread");
+        };
+        ops.destroyGbm = [&] {
+            log.push_back("destroyGbm");
+        };
+        ops.closeFds = [&] {
+            log.push_back("closeFds");
+        };
+
+        teardownHwVideoDecoder(fakeDpy, fakeCtx, ops);
+
+        const std::vector<std::string> expected {
+            "bind",           "freeMpvRenderCtx", "cleanupGL",     "unbind",     "terminateMpv",
+            "destroyContext", "terminateDisplay", "releaseThread", "destroyGbm", "closeFds",
+        };
+        CHECK(log == expected);
+        CHECK(fakeDpy == nullptr);
+        CHECK(fakeCtx == nullptr);
+    }
+
+    TEST_CASE("teardownHwVideoDecoder skips cleanupGL and unbind when bind fails, still tears "
+              "down") {
+        auto* fakeDpy = reinterpret_cast<EGLDisplay>(static_cast<std::uintptr_t>(0x100));
+        auto* fakeCtx = reinterpret_cast<EGLContext>(static_cast<std::uintptr_t>(0x200));
+
+        std::vector<std::string> log;
+        HwVideoTeardownOps       ops;
+        ops.makeCurrent = [&](EGLDisplay, EGLContext c) {
+            log.push_back(c != nullptr ? "bind_failed" : "unexpected_unbind");
+            return false;
+        };
+        ops.freeMpvRenderCtx = [&] {
+            log.push_back("freeMpvRenderCtx");
+        };
+        ops.cleanupGL = [&] {
+            log.push_back("cleanupGL");
+        };
+        ops.terminateMpv = [&] {
+            log.push_back("terminateMpv");
+        };
+        ops.destroyContext = [&](EGLDisplay, EGLContext) {
+            log.push_back("destroyContext");
+        };
+        ops.terminateDisplay = [&](EGLDisplay) {
+            log.push_back("terminateDisplay");
+        };
+        ops.releaseThread = [&] {
+            log.push_back("releaseThread");
+        };
+        ops.destroyGbm = [&] {
+            log.push_back("destroyGbm");
+        };
+        ops.closeFds = [&] {
+            log.push_back("closeFds");
+        };
+
+        teardownHwVideoDecoder(fakeDpy, fakeCtx, ops);
+
+        const std::vector<std::string> expected {
+            "bind_failed",      "freeMpvRenderCtx", "terminateMpv", "destroyContext",
+            "terminateDisplay", "releaseThread",    "destroyGbm",   "closeFds",
+        };
+        CHECK(log == expected);
+        CHECK(fakeDpy == nullptr);
+        CHECK(fakeCtx == nullptr);
+    }
+
+    TEST_CASE("teardownHwVideoDecoder with no EGL display skips EGL calls and frees remaining "
+              "resources") {
+        EGLDisplay fakeDpy = nullptr;
+        EGLContext fakeCtx = nullptr;
+
+        std::vector<std::string> log;
+        HwVideoTeardownOps       ops;
+        ops.makeCurrent = [&](EGLDisplay, EGLContext) {
+            log.push_back("unexpected_makeCurrent");
+            return true;
+        };
+        ops.freeMpvRenderCtx = [&] {
+            log.push_back("freeMpvRenderCtx");
+        };
+        ops.cleanupGL = [&] {
+            log.push_back("cleanupGL");
+        };
+        ops.terminateMpv = [&] {
+            log.push_back("terminateMpv");
+        };
+        ops.destroyContext = [&](EGLDisplay, EGLContext) {
+            log.push_back("destroyContext");
+        };
+        ops.terminateDisplay = [&](EGLDisplay) {
+            log.push_back("terminateDisplay");
+        };
+        ops.releaseThread = [&] {
+            log.push_back("releaseThread");
+        };
+        ops.destroyGbm = [&] {
+            log.push_back("destroyGbm");
+        };
+        ops.closeFds = [&] {
+            log.push_back("closeFds");
+        };
+
+        teardownHwVideoDecoder(fakeDpy, fakeCtx, ops);
+
+        const std::vector<std::string> expected {
+            "freeMpvRenderCtx",
+            "terminateMpv",
+            "destroyGbm",
+            "closeFds",
+        };
+        CHECK(log == expected);
+    }
+
+    TEST_CASE("hwDecodeInteropFor and hwDecodeUsesDrmRenderNode match the node kernel driver") {
+        CHECK(std::string(hwDecodeInteropFor("nvidia")) == "cuda");
+        CHECK_FALSE(hwDecodeUsesDrmRenderNode("nvidia"));
+
+        for (const char* drv : { "amdgpu", "i915", "xe", "" }) {
+            CAPTURE(drv);
+            CHECK(std::string(hwDecodeInteropFor(drv)) == "vaapi");
+            CHECK(hwDecodeUsesDrmRenderNode(drv));
+        }
     }
 }
 

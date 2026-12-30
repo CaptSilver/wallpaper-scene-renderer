@@ -73,8 +73,63 @@ std::string hwDecodeKernelDriver(unsigned int devMajor, unsigned int devMinor,
     return target.filename().string();
 }
 
+static bool defaultEglMakeCurrent(EGLDisplay display, EGLContext context) {
+    return eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, context) == EGL_TRUE;
+}
+
 const char* hwDecodeHwdecFor(std::string_view driver) {
     return driver == "nvidia" ? "nvdec" : "vaapi";
+}
+
+const char* hwDecodeInteropFor(std::string_view driver) {
+    return driver == "nvidia" ? "cuda" : "vaapi";
+}
+
+bool hwDecodeUsesDrmRenderNode(std::string_view driver) { return driver != "nvidia"; }
+
+ScopedEglContext::ScopedEglContext(EGLDisplay display, EGLContext context)
+    : ScopedEglContext(display, context, &defaultEglMakeCurrent) {}
+
+ScopedEglContext::ScopedEglContext(EGLDisplay display, EGLContext context,
+                                   MakeCurrentFn makeCurrent)
+    : m_display(display), m_makeCurrent(std::move(makeCurrent)) {
+    if (m_display != nullptr && context != nullptr && m_makeCurrent)
+        m_bound = m_makeCurrent(m_display, context);
+}
+
+ScopedEglContext::~ScopedEglContext() { release(); }
+
+void ScopedEglContext::release() noexcept {
+    if (! m_bound) return;
+    m_bound = false;
+    if (m_makeCurrent) m_makeCurrent(m_display, nullptr);
+}
+
+void teardownHwVideoDecoder(EGLDisplay& display, EGLContext& context,
+                            const HwVideoTeardownOps& ops) {
+    {
+        ScopedEglContext guard(display, context, ops.makeCurrent);
+        // Free mpv's GL render context while our EGL context is current; even
+        // if binding failed, still free m_renderCtx so mpv_terminate_destroy
+        // cannot deadlock.  Raw GL cleanup runs only when actually bound.
+        if (ops.freeMpvRenderCtx) ops.freeMpvRenderCtx();
+        if (guard.bound() && ops.cleanupGL) ops.cleanupGL();
+    }
+
+    if (ops.terminateMpv) ops.terminateMpv();
+
+    if (display != nullptr) {
+        if (context != nullptr) {
+            if (ops.destroyContext) ops.destroyContext(display, context);
+            context = nullptr;
+        }
+        if (ops.terminateDisplay) ops.terminateDisplay(display);
+        display = nullptr;
+        if (ops.releaseThread) ops.releaseThread();
+    }
+
+    if (ops.destroyGbm) ops.destroyGbm();
+    if (ops.closeFds) ops.closeFds();
 }
 
 void sortHwDecodeRenderNodes(std::vector<HwDecodeRenderNode>& nodes) {
@@ -105,19 +160,7 @@ std::vector<HwDecodeRenderNode> listHwDecodeRenderNodes(const std::filesystem::p
 HWVideoTextureDecoder::HWVideoTextureDecoder(int width, int height)
     : VideoTextureDecoder(width, height) {}
 
-HWVideoTextureDecoder::~HWVideoTextureDecoder() {
-    // Destroy mpv render context before EGL context
-    if (m_renderCtx) {
-        mpv_render_context_free(m_renderCtx);
-        m_renderCtx = nullptr;
-    }
-    if (m_mpv) {
-        mpv_terminate_destroy(m_mpv);
-        m_mpv = nullptr;
-    }
-    cleanupGL();
-    cleanupEGL();
-}
+HWVideoTextureDecoder::~HWVideoTextureDecoder() { teardown(); }
 
 bool HWVideoTextureDecoder::initEGL(std::string* outError) {
     // WEK_HW_DECODE_DRI_PATH lets tests redirect the /dev/dri probe at a
@@ -135,6 +178,17 @@ bool HWVideoTextureDecoder::initEGL(std::string* outError) {
         if (outError) *outError = "HWVideoTextureDecoder: no working GPU render node found";
         return false;
     }
+
+    auto releaseFailedNode =
+        [](EGLDisplay display, bool initialized, EGLContext ctx, struct gbm_device* gbm, int fd) {
+            if (initialized && display != EGL_NO_DISPLAY) {
+                if (ctx != EGL_NO_CONTEXT) eglDestroyContext(display, ctx);
+                eglTerminate(display);
+            }
+            eglReleaseThread();
+            if (gbm) gbm_device_destroy(gbm);
+            if (fd >= 0) ::close(fd);
+        };
 
     // Sorted, not in directory order: with an integrated GPU and an NVIDIA card
     // the directory can list the NVIDIA node first, and VA-API never comes up
@@ -162,8 +216,7 @@ bool HWVideoTextureDecoder::initEGL(std::string* outError) {
                      "NO_DISPLAY (%s)",
                      node.path.c_str(),
                      eglErrorString(eglGetError()));
-            gbm_device_destroy(gbm);
-            ::close(fd);
+            releaseFailedNode(EGL_NO_DISPLAY, false, EGL_NO_CONTEXT, gbm, fd);
             continue;
         }
 
@@ -172,8 +225,7 @@ bool HWVideoTextureDecoder::initEGL(std::string* outError) {
             LOG_INFO("HWVideoTextureDecoder: skipped %s: eglInitialize failed (%s)",
                      node.path.c_str(),
                      eglErrorString(eglGetError()));
-            gbm_device_destroy(gbm);
-            ::close(fd);
+            releaseFailedNode(display, false, EGL_NO_CONTEXT, gbm, fd);
             continue;
         }
 
@@ -188,9 +240,7 @@ bool HWVideoTextureDecoder::initEGL(std::string* outError) {
             LOG_INFO("HWVideoTextureDecoder: skipped %s: eglChooseConfig returned 0 configs (%s)",
                      node.path.c_str(),
                      eglErrorString(eglGetError()));
-            eglTerminate(display);
-            gbm_device_destroy(gbm);
-            ::close(fd);
+            releaseFailedNode(display, true, EGL_NO_CONTEXT, gbm, fd);
             continue;
         }
 
@@ -202,22 +252,20 @@ bool HWVideoTextureDecoder::initEGL(std::string* outError) {
             LOG_INFO("HWVideoTextureDecoder: skipped %s: eglCreateContext failed (%s)",
                      node.path.c_str(),
                      eglErrorString(eglGetError()));
-            eglTerminate(display);
-            gbm_device_destroy(gbm);
-            ::close(fd);
+            releaseFailedNode(display, true, EGL_NO_CONTEXT, gbm, fd);
             continue;
         }
 
-        if (! eglMakeCurrent(display, EGL_NO_SURFACE, EGL_NO_SURFACE, ctx)) {
-            LOG_INFO("HWVideoTextureDecoder: skipped %s: eglMakeCurrent failed (%s)",
-                     node.path.c_str(),
-                     eglErrorString(eglGetError()));
-            eglDestroyContext(display, ctx);
-            eglTerminate(display);
-            gbm_device_destroy(gbm);
-            ::close(fd);
-            continue;
-        }
+        {
+            ScopedEglContext verify(display, ctx);
+            if (! verify.bound()) {
+                LOG_INFO("HWVideoTextureDecoder: skipped %s: eglMakeCurrent failed (%s)",
+                         node.path.c_str(),
+                         eglErrorString(eglGetError()));
+                releaseFailedNode(display, true, ctx, gbm, fd);
+                continue;
+            }
+        } // verify unbinds ctx so callers own their own bind scope
 
         // Success!
         m_eglDisplay = display;
@@ -236,135 +284,191 @@ bool HWVideoTextureDecoder::initEGL(std::string* outError) {
 }
 
 void HWVideoTextureDecoder::cleanupGL() {
-    if (m_eglDisplay && m_eglContext) {
-        eglMakeCurrent(m_eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, m_eglContext);
-        if (m_fbo) {
-            auto glDeleteFramebuffers =
-                (void (*)(GLsizei, const GLuint*))eglGetProcAddress("glDeleteFramebuffers");
-            if (glDeleteFramebuffers) glDeleteFramebuffers(1, &m_fbo);
-            m_fbo = 0;
-        }
-        if (m_fboTex) {
-            glDeleteTextures(1, &m_fboTex);
-            m_fboTex = 0;
-        }
+    // Caller holds a current EGL context via ScopedEglContext.
+    if (m_fbo) {
+        auto glDeleteFramebuffers =
+            (void (*)(GLsizei, const GLuint*))eglGetProcAddress("glDeleteFramebuffers");
+        if (glDeleteFramebuffers) glDeleteFramebuffers(1, &m_fbo);
+        m_fbo = 0;
+    }
+    if (m_fboTex) {
+        glDeleteTextures(1, &m_fboTex);
+        m_fboTex = 0;
     }
 }
 
-void HWVideoTextureDecoder::cleanupEGL() {
-    if (m_eglDisplay) {
-        eglMakeCurrent(m_eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
-        if (m_eglContext) {
-            eglDestroyContext(m_eglDisplay, m_eglContext);
-            m_eglContext = nullptr;
+void HWVideoTextureDecoder::teardown() {
+    HwVideoTeardownOps ops;
+    ops.makeCurrent      = &defaultEglMakeCurrent;
+    ops.freeMpvRenderCtx = [this] {
+        if (m_renderCtx) {
+            mpv_render_context_free(m_renderCtx);
+            m_renderCtx = nullptr;
         }
-        eglTerminate(m_eglDisplay);
-        m_eglDisplay = nullptr;
-    }
-    if (m_gbmDevice) {
-        gbm_device_destroy(m_gbmDevice);
-        m_gbmDevice = nullptr;
-    }
-    if (m_vaFd >= 0) {
-        ::close(m_vaFd);
-        m_vaFd = -1;
-    }
-    if (m_drmFd >= 0) {
-        ::close(m_drmFd);
-        m_drmFd = -1;
-    }
+    };
+    ops.cleanupGL = [this] {
+        cleanupGL();
+    };
+    ops.terminateMpv = [this] {
+        if (m_mpv) {
+            mpv_terminate_destroy(m_mpv);
+            m_mpv = nullptr;
+        }
+    };
+    ops.destroyContext = [](EGLDisplay d, EGLContext c) {
+        eglDestroyContext(d, c);
+    };
+    ops.terminateDisplay = [](EGLDisplay d) {
+        eglTerminate(d);
+    };
+    ops.releaseThread = [] {
+        eglReleaseThread();
+    };
+    ops.destroyGbm = [this] {
+        if (m_gbmDevice) {
+            gbm_device_destroy(m_gbmDevice);
+            m_gbmDevice = nullptr;
+        }
+    };
+    ops.closeFds = [this] {
+        if (m_vaFd >= 0) {
+            ::close(m_vaFd);
+            m_vaFd = -1;
+        }
+        if (m_drmFd >= 0) {
+            ::close(m_drmFd);
+            m_drmFd = -1;
+        }
+    };
+
+    teardownHwVideoDecoder(m_eglDisplay, m_eglContext, ops);
+    m_fbo    = 0;
+    m_fboTex = 0;
 }
 
 bool HWVideoTextureDecoder::open(const std::string& path, std::string* outError) {
     if (! initEGL(outError)) return false;
 
-    // Create GL FBO for mpv to render into
-    auto glGenFramebuffers = (void (*)(GLsizei, GLuint*))eglGetProcAddress("glGenFramebuffers");
-    auto glBindFramebuffer = (void (*)(GLenum, GLuint))eglGetProcAddress("glBindFramebuffer");
-    auto glFramebufferTexture2D = (void (*)(
-        GLenum, GLenum, GLenum, GLuint, GLint))eglGetProcAddress("glFramebufferTexture2D");
+    bool ok = false;
+    {
+        ScopedEglContext guard(m_eglDisplay, m_eglContext);
+        do {
+            if (! guard.bound()) {
+                const std::string msg =
+                    std::string("HWVideoTextureDecoder: eglMakeCurrent failed in open (") +
+                    eglErrorString(eglGetError()) + ")";
+                LOG_ERROR("%s", msg.c_str());
+                if (outError) *outError = msg;
+                break;
+            }
 
-    if (! glGenFramebuffers || ! glBindFramebuffer || ! glFramebufferTexture2D) {
-        static const char* MSG = "HWVideoTextureDecoder: GL framebuffer entry points unavailable "
-                                 "(eglGetProcAddress returned null) — cannot create render FBO";
-        LOG_ERROR("%s", MSG);
-        if (outError) *outError = MSG;
-        cleanupEGL();
+            // Create GL FBO for mpv to render into
+            auto glGenFramebuffers =
+                (void (*)(GLsizei, GLuint*))eglGetProcAddress("glGenFramebuffers");
+            auto glBindFramebuffer =
+                (void (*)(GLenum, GLuint))eglGetProcAddress("glBindFramebuffer");
+            auto glFramebufferTexture2D = (void (*)(
+                GLenum, GLenum, GLenum, GLuint, GLint))eglGetProcAddress("glFramebufferTexture2D");
+
+            if (! glGenFramebuffers || ! glBindFramebuffer || ! glFramebufferTexture2D) {
+                static const char* MSG =
+                    "HWVideoTextureDecoder: GL framebuffer entry points unavailable "
+                    "(eglGetProcAddress returned null) — cannot create render FBO";
+                LOG_ERROR("%s", MSG);
+                if (outError) *outError = MSG;
+                break;
+            }
+
+            glGenTextures(1, &m_fboTex);
+            glBindTexture(GL_TEXTURE_2D, m_fboTex);
+            glTexImage2D(GL_TEXTURE_2D,
+                         0,
+                         GL_RGBA8,
+                         m_width,
+                         m_height,
+                         0,
+                         GL_RGBA,
+                         GL_UNSIGNED_BYTE,
+                         nullptr);
+            glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+
+            glGenFramebuffers(1, &m_fbo);
+            glBindFramebuffer(0x8D40 /*GL_FRAMEBUFFER*/, m_fbo);
+            glFramebufferTexture2D(
+                0x8D40, 0x8CE0 /*GL_COLOR_ATTACHMENT0*/, GL_TEXTURE_2D, m_fboTex, 0);
+
+            // Initialize mpv
+            if (! initMpv(outError)) break;
+
+            // Pin libmpv's hwdec interop to match this render node before
+            // creating the render context.  With the default "auto" (= "all" in
+            // libmpv), mpv eagerly probes drmprime-overlay against
+            // drm_params.fd == -1 (logging EBADF every open) and libcuda on
+            // non-NVIDIA systems.
+            mpv_set_property_string(m_mpv, "gpu-hwdec-interop", hwDecodeInteropFor(m_nodeDriver));
+
+            mpv_opengl_init_params gl_init_params {
+                eglGetProcAddressWrapper,
+                nullptr,
+            };
+            mpv_opengl_drm_params_v2 drm_params {};
+            drm_params.fd           = -1;
+            drm_params.crtc_id      = -1;
+            drm_params.connector_id = -1;
+
+            // No MPV_RENDER_PARAM_ADVANCED_CONTROL here: noFenceSync depends on its absence.
+            mpv_render_param params[4] {};
+            int              paramIdx = 0;
+            params[paramIdx++]        = { MPV_RENDER_PARAM_API_TYPE,
+                                          const_cast<char*>(MPV_RENDER_API_TYPE_OPENGL) };
+            params[paramIdx++]        = { MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &gl_init_params };
+            if (hwDecodeUsesDrmRenderNode(m_nodeDriver)) {
+                // VA-API gets its own open of the render node rather than the fd
+                // GBM/EGL already runs on.  Sharing the one fd breaks decoding with
+                // Mesa iris + intel-media-driver: every picture fails in vaEndPicture
+                // (VA_STATUS_ERROR_DECODING_ERROR) and mpv drops to software decoding.
+                m_vaFd = ::open(m_nodePath.c_str(), O_RDWR | O_CLOEXEC);
+                if (m_vaFd < 0)
+                    LOG_INFO("HWVideoTextureDecoder: reopening %s for VA-API failed (%s); sharing "
+                             "the EGL fd",
+                             m_nodePath.c_str(),
+                             std::strerror(errno));
+                drm_params.render_fd = m_vaFd >= 0 ? m_vaFd : m_drmFd;
+                params[paramIdx++]   = { MPV_RENDER_PARAM_DRM_DISPLAY_V2, &drm_params };
+            }
+            params[paramIdx] = { MPV_RENDER_PARAM_INVALID, nullptr };
+
+            if (mpv_render_context_create(&m_renderCtx, m_mpv, params) < 0) {
+                static const char* MSG =
+                    "HWVideoTextureDecoder: mpv_render_context_create (GL) failed";
+                LOG_ERROR("%s", MSG);
+                if (outError) *outError = MSG;
+                break;
+            }
+
+            mpv_render_context_set_update_callback(m_renderCtx, onMpvRenderUpdate, this);
+
+            // Hardware decoding now that the GL context is available, on the node's own
+            // decoder: VA-API, or nvdec where the node belongs to the NVIDIA driver.
+            mpv_set_property_string(m_mpv, "hwdec", hwDecodeHwdecFor(m_nodeDriver));
+
+            if (! loadFile(path)) {
+                if (outError) *outError = "HWVideoTextureDecoder: " + failureMessage();
+                break;
+            }
+
+            ok = true;
+        } while (false);
+    } // ScopedEglContext unbinds m_eglContext before returning or tearing down
+
+    if (! ok) {
+        teardown();
         return false;
     }
 
-    glGenTextures(1, &m_fboTex);
-    glBindTexture(GL_TEXTURE_2D, m_fboTex);
-    glTexImage2D(
-        GL_TEXTURE_2D, 0, GL_RGBA8, m_width, m_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-
-    glGenFramebuffers(1, &m_fbo);
-    glBindFramebuffer(0x8D40 /*GL_FRAMEBUFFER*/, m_fbo);
-    glFramebufferTexture2D(0x8D40, 0x8CE0 /*GL_COLOR_ATTACHMENT0*/, GL_TEXTURE_2D, m_fboTex, 0);
-
-    // Initialize mpv
-    if (! initMpv(outError)) {
-        cleanupGL();
-        cleanupEGL();
-        return false;
-    }
-
-    // Create OpenGL render context with DRM render node for VA-API
-    mpv_opengl_init_params gl_init_params {
-        eglGetProcAddressWrapper,
-        nullptr,
-    };
-    mpv_opengl_drm_params_v2 drm_params {};
-    drm_params.fd           = -1;
-    drm_params.crtc_id      = -1;
-    drm_params.connector_id = -1;
-    // VA-API gets its own open of the render node rather than the fd GBM/EGL
-    // already runs on.  Sharing the one fd breaks decoding with Mesa iris +
-    // intel-media-driver: every picture fails in vaEndPicture
-    // (VA_STATUS_ERROR_DECODING_ERROR) and mpv drops to software decoding.
-    m_vaFd = ::open(m_nodePath.c_str(), O_RDWR | O_CLOEXEC);
-    if (m_vaFd < 0)
-        LOG_INFO("HWVideoTextureDecoder: reopening %s for VA-API failed (%s); sharing the EGL fd",
-                 m_nodePath.c_str(),
-                 std::strerror(errno));
-    drm_params.render_fd = m_vaFd >= 0 ? m_vaFd : m_drmFd;
-
-    // No MPV_RENDER_PARAM_ADVANCED_CONTROL here: noFenceSync depends on its absence.
-    mpv_render_param params[] = {
-        { MPV_RENDER_PARAM_API_TYPE, const_cast<char*>(MPV_RENDER_API_TYPE_OPENGL) },
-        { MPV_RENDER_PARAM_OPENGL_INIT_PARAMS, &gl_init_params },
-        { MPV_RENDER_PARAM_DRM_DISPLAY_V2, &drm_params },
-        { MPV_RENDER_PARAM_INVALID, nullptr },
-    };
-    if (mpv_render_context_create(&m_renderCtx, m_mpv, params) < 0) {
-        static const char* MSG = "HWVideoTextureDecoder: mpv_render_context_create (GL) failed";
-        LOG_ERROR("%s", MSG);
-        if (outError) *outError = MSG;
-        mpv_terminate_destroy(m_mpv);
-        m_mpv = nullptr;
-        cleanupGL();
-        cleanupEGL();
-        return false;
-    }
-
-    mpv_render_context_set_update_callback(m_renderCtx, onMpvRenderUpdate, this);
-
-    // Hardware decoding now that the GL context is available, on the node's own
-    // decoder: VA-API, or nvdec where the node belongs to the NVIDIA driver.
-    mpv_set_property_string(m_mpv, "hwdec", hwDecodeHwdecFor(m_nodeDriver));
-
-    if (! loadFile(path)) {
-        if (outError) *outError = "HWVideoTextureDecoder: " + failureMessage();
-        mpv_render_context_free(m_renderCtx);
-        m_renderCtx = nullptr;
-        mpv_terminate_destroy(m_mpv);
-        m_mpv = nullptr;
-        cleanupGL();
-        cleanupEGL();
-        return false;
-    }
-
+    // open() runs once on the scene-load thread (wek:main); release EGL TLS now
+    // that the context is unbound so no thread-local driver state lingers there.
+    eglReleaseThread();
     LOG_INFO("HWVideoTextureDecoder(GL): opened '%s' (%dx%d)", path.c_str(), m_width, m_height);
     return true;
 }
@@ -374,8 +478,14 @@ void HWVideoTextureDecoder::renderFrame() {
 
     std::lock_guard<std::mutex> lock(m_renderMutex);
 
-    // Make our EGL context current (may have been unset by another thread)
-    eglMakeCurrent(m_eglDisplay, EGL_NO_SURFACE, EGL_NO_SURFACE, m_eglContext);
+    // Bind for this render call only and unbind on every exit path so another
+    // thread (e.g. wek:reaper on teardown) can always claim the context.
+    ScopedEglContext guard(m_eglDisplay, m_eglContext);
+    if (! guard.bound()) {
+        LOG_ERROR("HWVideoTextureDecoder: eglMakeCurrent failed in renderFrame (%s)",
+                  eglErrorString(eglGetError()));
+        return;
+    }
 
     // Render into our FBO
     mpv_opengl_fbo mpv_fbo {

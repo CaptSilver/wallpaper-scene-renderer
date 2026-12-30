@@ -2,6 +2,7 @@
 #include "VideoTextureDecoder.hpp"
 
 #include <filesystem>
+#include <functional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -39,6 +40,62 @@ void sortHwDecodeRenderNodes(std::vector<HwDecodeRenderNode>& nodes);
 /// a list would let a failed VA-API on an iGPU wake the NVIDIA card for nvdec.
 const char* hwDecodeHwdecFor(std::string_view driver);
 
+/// mpv's `gpu-hwdec-interop` matching `driver`: "cuda" for NVIDIA, "vaapi"
+/// for everything else.  Pinning this stops libmpv's default "auto" (= "all")
+/// from probing drmprime-overlay against drm_params.fd == -1 or waking an idle
+/// NVIDIA GPU on a hybrid laptop.
+const char* hwDecodeInteropFor(std::string_view driver);
+
+/// True when `driver` needs `MPV_RENDER_PARAM_DRM_DISPLAY_V2` carrying a DRM
+/// render-node fd (VA-API); NVIDIA's CUDA/NVDEC interop does not.
+bool hwDecodeUsesDrmRenderNode(std::string_view driver);
+
+/// RAII scope guard that binds an EGL context on construction and unbinds
+/// (`EGL_NO_CONTEXT`) on destruction or `release()`.  Non-copyable,
+/// non-movable; skips unbinding when construction failed to bind.
+class ScopedEglContext {
+public:
+    using MakeCurrentFn = std::function<bool(EGLDisplay, EGLContext)>;
+
+    ScopedEglContext(EGLDisplay display, EGLContext context);
+    ScopedEglContext(EGLDisplay display, EGLContext context, MakeCurrentFn makeCurrent);
+    ~ScopedEglContext();
+
+    ScopedEglContext(const ScopedEglContext&)            = delete;
+    ScopedEglContext& operator=(const ScopedEglContext&) = delete;
+    ScopedEglContext(ScopedEglContext&&)                 = delete;
+    ScopedEglContext& operator=(ScopedEglContext&&)      = delete;
+
+    bool bound() const noexcept { return m_bound; }
+    void release() noexcept;
+
+private:
+    EGLDisplay    m_display { nullptr };
+    MakeCurrentFn m_makeCurrent;
+    bool          m_bound { false };
+};
+
+/// Ordered hooks for tearing down an HWVideoTextureDecoder's GL/mpv/EGL/GBM/FD
+/// resources on any thread (e.g. `wek:reaper`).
+struct HwVideoTeardownOps {
+    ScopedEglContext::MakeCurrentFn             makeCurrent;
+    std::function<void()>                       freeMpvRenderCtx;
+    std::function<void()>                       cleanupGL;
+    std::function<void()>                       terminateMpv;
+    std::function<void(EGLDisplay, EGLContext)> destroyContext;
+    std::function<void(EGLDisplay)>             terminateDisplay;
+    std::function<void()>                       releaseThread;
+    std::function<void()>                       destroyGbm;
+    std::function<void()>                       closeFds;
+};
+
+/// Tears down HW video decoder resources in the required EGL/mpv order:
+/// bind EGL -> freeMpvRenderCtx -> cleanupGL (if bound) -> unbind ->
+/// terminateMpv -> destroyContext -> terminateDisplay -> releaseThread ->
+/// destroyGbm -> closeFds.
+void teardownHwVideoDecoder(EGLDisplay& display, EGLContext& context,
+                            const HwVideoTeardownOps& ops);
+
 /// The renderD* entries of `driRoot`, in the order they are tried.
 std::vector<HwDecodeRenderNode>
 listHwDecodeRenderNodes(const std::filesystem::path& driRoot,
@@ -60,7 +117,7 @@ protected:
 
 private:
     bool initEGL(std::string* outError = nullptr);
-    void cleanupEGL();
+    void teardown();
     void cleanupGL();
 
     EGLDisplay    m_eglDisplay { nullptr };
