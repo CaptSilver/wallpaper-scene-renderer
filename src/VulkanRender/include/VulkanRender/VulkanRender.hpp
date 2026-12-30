@@ -49,6 +49,12 @@ public:
 
     void clearLastRenderGraph(Scene* scene = nullptr);
     void compileRenderGraph(Scene&, rg::RenderGraph&);
+    // Release all resident managed render targets and drain retired images once
+    // the device is idle, freeing VRAM during sustained pause.  No-op when
+    // residency release is disabled (WEKDE_RT_RESIDENCY=0), uninitialised, or
+    // no managed targets are resident.  Render thread only; the next drawFrame()
+    // recreates every needed slot transparently through residencyStep().
+    void releaseManagedRenderTargets();
     // Logs VMA block/allocation statistics; no-op before the device exists.
     void logMemoryStats(const char* when) const;
     void UpdateCameraFillMode(Scene&, wallpaper::FillMode);

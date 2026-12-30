@@ -1,11 +1,21 @@
 #include <doctest.h>
 
+#include "Vulkan/TextureCache.hpp"
+#include "Vulkan/TextureCacheDetail.hpp"
+#include "VulkanRender/CustomShaderPass.hpp"
+#include "VulkanRender/PassCacheAlias.hpp"
+#include "VulkanRender/PauseEvictPolicy.hpp"
 #include "VulkanRender/RtResidency.hpp"
 
+#include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <string>
+#include <thread>
 #include <unordered_set>
+#include <vector>
 
 using namespace wallpaper::vulkan;
 
@@ -652,5 +662,445 @@ TEST_SUITE("RtResidency::walk buffer reuse") {
         CHECK(blocked.capacity() == cap);
         CHECK(ComputeBlockedPasses(s, f, std::vector<bool> { false }) ==
               std::vector<bool> { true });
+    }
+}
+
+TEST_SUITE("RtResidency::PauseEvictDelayMs") {
+    TEST_CASE("WEKDE_PAUSE_EVICT_MS: null, empty, signed, or malformed falls back to 15000 ms") {
+        CHECK(kDefaultPauseEvictMs == 15000u);
+        CHECK(ParsePauseEvictDelayMs(nullptr) == kDefaultPauseEvictMs);
+        CHECK(ParsePauseEvictDelayMs("") == kDefaultPauseEvictMs);
+        CHECK(ParsePauseEvictDelayMs("abc") == kDefaultPauseEvictMs);
+        CHECK(ParsePauseEvictDelayMs("100ms") == kDefaultPauseEvictMs);
+        CHECK(ParsePauseEvictDelayMs("100 ") == kDefaultPauseEvictMs);
+        CHECK(ParsePauseEvictDelayMs("-1") == kDefaultPauseEvictMs);
+        CHECK(ParsePauseEvictDelayMs("+500") == kDefaultPauseEvictMs);
+        CHECK(ParsePauseEvictDelayMs(" 500") == kDefaultPauseEvictMs);
+        CHECK(ParsePauseEvictDelayMs("\t500") == kDefaultPauseEvictMs);
+    }
+
+    TEST_CASE("WEKDE_PAUSE_EVICT_MS: zero disables, positive values honour bounds and cap") {
+        CHECK(ParsePauseEvictDelayMs("0") == 0u);
+        CHECK(ParsePauseEvictDelayMs("00") == 0u);
+        CHECK(ParsePauseEvictDelayMs("1") == 1u);
+        CHECK(ParsePauseEvictDelayMs("500") == 500u);
+        CHECK(ParsePauseEvictDelayMs("15000") == 15000u);
+        CHECK(ParsePauseEvictDelayMs("3600000") == kMaxPauseEvictMs);
+        CHECK(ParsePauseEvictDelayMs("99999999") == kMaxPauseEvictMs);
+        CHECK(ParsePauseEvictDelayMs("99999999999999999999") == kMaxPauseEvictMs);
+    }
+}
+
+TEST_SUITE("RtResidency::PauseEvictSchedule") {
+    TEST_CASE("pause arms a non-zero generation token that fires once while still stopped") {
+        PauseEvictSchedule s(15000);
+        CHECK(s.enabled());
+        CHECK(s.delayMs() == 15000u);
+        CHECK_FALSE(s.paused());
+        CHECK_FALSE(s.pending());
+
+        auto tok = s.onPause();
+        REQUIRE(tok.has_value());
+        CHECK(*tok != 0u);
+        CHECK(s.paused());
+        CHECK(s.pending());
+
+        // Redundant pause while already paused does not reset or double-schedule.
+        CHECK_FALSE(s.onPause().has_value());
+        CHECK(s.generation() == *tok);
+
+        // Fires once when stopped and generation matches; second delivery is ignored.
+        CHECK(s.shouldEvict(*tok, /*stopped=*/true));
+        CHECK_FALSE(s.pending());
+        CHECK_FALSE(s.shouldEvict(*tok, /*stopped=*/true));
+    }
+
+    TEST_CASE("resume invalidates any in-flight eviction message") {
+        PauseEvictSchedule s(15000);
+        auto               tok = s.onPause();
+        REQUIRE(tok.has_value());
+
+        s.onResume();
+        CHECK_FALSE(s.paused());
+        CHECK_FALSE(s.pending());
+        CHECK_FALSE(s.shouldEvict(*tok, /*stopped=*/false));
+        CHECK_FALSE(s.shouldEvict(*tok, /*stopped=*/true));
+    }
+
+    TEST_CASE("rapid pause-resume-pause rejects stale token without cancelling the new pause") {
+        PauseEvictSchedule s(15000);
+        auto               tok1 = s.onPause();
+        REQUIRE(tok1.has_value());
+        s.onResume();
+        auto tok2 = s.onPause();
+        REQUIRE(tok2.has_value());
+        CHECK(*tok2 != *tok1);
+
+        // Stale delayed message from pause #1 arrives while pause #2 is stopped:
+        // must NOT evict and must leave pause #2 pending.
+        CHECK_FALSE(s.shouldEvict(*tok1, /*stopped=*/true));
+        CHECK(s.pending());
+
+        // Pause #2's own token still fires cleanly.
+        CHECK(s.shouldEvict(*tok2, /*stopped=*/true));
+        CHECK_FALSE(s.pending());
+    }
+
+    TEST_CASE("scene invalidation rejects stale tokens and rearmIfPaused respects pause state") {
+        PauseEvictSchedule s(15000);
+        auto               tok1 = s.onPause();
+        REQUIRE(tok1.has_value());
+
+        s.onInvalidate();
+        CHECK(s.paused());
+        CHECK_FALSE(s.pending());
+        CHECK_FALSE(s.shouldEvict(*tok1, /*stopped=*/true));
+
+        auto tok2 = s.rearmIfPaused();
+        REQUIRE(tok2.has_value());
+        CHECK(*tok2 != *tok1);
+        CHECK(s.shouldEvict(*tok2, /*stopped=*/true));
+
+        s.onResume();
+        s.onInvalidate();
+        CHECK_FALSE(s.rearmIfPaused().has_value());
+    }
+
+    TEST_CASE("delay zero disables eviction completely and token zero never fires") {
+        PauseEvictSchedule disabled(0);
+        CHECK_FALSE(disabled.enabled());
+        CHECK_FALSE(disabled.onPause().has_value());
+        CHECK(disabled.paused());
+        CHECK_FALSE(disabled.pending());
+        CHECK_FALSE(disabled.rearmIfPaused().has_value());
+        CHECK_FALSE(disabled.shouldEvict(disabled.generation(), /*stopped=*/true));
+
+        PauseEvictSchedule enabled(5000);
+        CHECK_FALSE(enabled.shouldEvict(0u, /*stopped=*/true));
+        auto tok = enabled.onPause();
+        REQUIRE(tok.has_value());
+        CHECK_FALSE(enabled.shouldEvict(0u, /*stopped=*/true));
+        CHECK(enabled.pending());
+    }
+}
+
+TEST_SUITE("RtResidency::PauseEvictTimer") {
+    TEST_CASE("fires once after its delay") {
+        using namespace std::chrono_literals;
+        std::atomic<int> fired { 0 };
+        PauseEvictTimer  timer;
+        timer.arm(15ms, [&] {
+            fired.fetch_add(1, std::memory_order_release);
+        });
+        const auto deadline = std::chrono::steady_clock::now() + 2000ms;
+        while (fired.load(std::memory_order_acquire) == 0 &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(2ms);
+        }
+        timer.cancel();
+        CHECK(fired.load() == 1);
+    }
+
+    TEST_CASE("cancel before deadline suppresses callback and returns promptly") {
+        using namespace std::chrono_literals;
+        std::atomic<int> fired { 0 };
+        PauseEvictTimer  timer;
+        timer.arm(5000ms, [&] {
+            fired.fetch_add(1, std::memory_order_release);
+        });
+        const auto t0 = std::chrono::steady_clock::now();
+        timer.cancel();
+        const auto elapsed = std::chrono::steady_clock::now() - t0;
+        CHECK(elapsed < 1000ms);
+        CHECK(fired.load() == 0);
+    }
+
+    TEST_CASE("re-arming replaces prior timer without firing old callback") {
+        using namespace std::chrono_literals;
+        std::atomic<int> first { 0 };
+        std::atomic<int> second { 0 };
+        PauseEvictTimer  timer;
+        timer.arm(5000ms, [&] {
+            first.fetch_add(1, std::memory_order_release);
+        });
+        timer.arm(15ms, [&] {
+            second.fetch_add(1, std::memory_order_release);
+        });
+        const auto deadline = std::chrono::steady_clock::now() + 2000ms;
+        while (second.load(std::memory_order_acquire) == 0 &&
+               std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::sleep_for(2ms);
+        }
+        timer.cancel();
+        CHECK(first.load() == 0);
+        CHECK(second.load() == 1);
+    }
+}
+
+TEST_SUITE("RtResidency::ReleaseManagedSlots and resume recreate") {
+    struct FakeSlotFb {
+        VkFramebuffer handle { VK_NULL_HANDLE };
+        std::uint32_t generation { 0 };
+        VkFramebuffer operator*() const { return handle; }
+    };
+
+    static std::unique_ptr<RtSlot> makeSlot(SlotId id, bool persist, bool resident) {
+        auto s        = std::make_unique<RtSlot>();
+        s->id         = id;
+        s->persist    = persist;
+        s->key.width  = 1920;
+        s->key.height = 1080;
+        if (resident) {
+            VmaImageParameters img;
+            img.extent       = { 1920, 1080, 1 };
+            img.mipmap_level = 1;
+            detail::attachImage(*s, std::move(img));
+        }
+        return s;
+    }
+
+    TEST_CASE("no-op when release is disabled (WEKDE_RT_RESIDENCY=0)") {
+        auto                 managed = makeSlot(0, false, true);
+        std::vector<RtSlot*> slots { managed.get() };
+        RetireRing<SlotId>   ring;
+        int                  waits = 0;
+        const auto           res   = ReleaseManagedSlots(
+            /*release_enabled=*/false,
+            slots,
+            [&](RtSlot& s) {
+                s.image.reset();
+                ring.push(s.id, 10);
+            },
+            [&] {
+                ++waits;
+                return true;
+            },
+            [&] {
+                return ring.size();
+            },
+            [&] {
+                (void)ring.drain();
+            });
+        CHECK_FALSE(res.waited_idle);
+        CHECK(waits == 0);
+        CHECK(res.released == 0u);
+        CHECK(res.drained == 0u);
+        CHECK(managed->resident());
+    }
+
+    TEST_CASE("aborts without releasing or draining when device idle wait does not settle") {
+        auto                 managed = makeSlot(0, false, true);
+        std::vector<RtSlot*> slots { managed.get() };
+        RetireRing<SlotId>   ring;
+        ring.push(99, 5);
+        int        waits  = 0;
+        int        drains = 0;
+        const auto res    = ReleaseManagedSlots(
+            /*release_enabled=*/true,
+            slots,
+            [&](RtSlot& s) {
+                s.image.reset();
+                ring.push(s.id, 10);
+            },
+            [&] {
+                ++waits;
+                return false;
+            },
+            [&] {
+                return ring.size();
+            },
+            [&] {
+                ++drains;
+                (void)ring.drain();
+            });
+        CHECK(res.waited_idle);
+        CHECK_FALSE(res.settled);
+        CHECK(waits == 1);
+        CHECK(drains == 0);
+        CHECK(res.released == 0u);
+        CHECK(res.drained == 0u);
+        CHECK(managed->resident());
+        CHECK(ring.size() == 1u);
+    }
+
+    TEST_CASE("releases resident managed slots, preserves persistent slots, drains retired ring, "
+              "and skips idle wait on repeat call") {
+        auto                 persist_slot = makeSlot(0, true, true);
+        auto                 managed_a    = makeSlot(1, false, true);
+        auto                 managed_b    = makeSlot(2, false, false);
+        auto                 managed_c    = makeSlot(3, false, true);
+        std::vector<RtSlot*> slots {
+            persist_slot.get(), managed_a.get(), nullptr, managed_b.get(), managed_c.get()
+        };
+        RetireRing<SlotId> ring;
+        ring.push(77, 8); // pre-existing retired entry from prior frame
+
+        int        waits = 0;
+        const auto first = ReleaseManagedSlots(
+            /*release_enabled=*/true,
+            slots,
+            [&](RtSlot& s) {
+                s.image.reset();
+                s.idle_frames = 0;
+                ring.push(s.id, 10);
+            },
+            [&] {
+                ++waits;
+                return true;
+            },
+            [&] {
+                return ring.size();
+            },
+            [&] {
+                (void)ring.drain();
+            });
+        CHECK(first.waited_idle);
+        CHECK(first.settled);
+        CHECK(waits == 1);
+        CHECK(first.released == 2u);
+        CHECK(first.drained == 3u); // 2 newly released + 1 pre-existing
+        CHECK(persist_slot->resident());
+        CHECK(persist_slot->generation == 1u);
+        CHECK_FALSE(managed_a->resident());
+        CHECK_FALSE(managed_b->resident());
+        CHECK_FALSE(managed_c->resident());
+        CHECK(ring.size() == 0u);
+
+        // Second call when nothing is resident and ring is empty skips wait_idle.
+        const auto second = ReleaseManagedSlots(
+            /*release_enabled=*/true,
+            slots,
+            [&](RtSlot&) {
+                FAIL("must not release anything on second pass");
+            },
+            [&] {
+                ++waits;
+                return true;
+            },
+            [&] {
+                return ring.size();
+            },
+            [&] {
+                (void)ring.drain();
+            });
+        CHECK_FALSE(second.waited_idle);
+        CHECK(waits == 1);
+        CHECK(second.released == 0u);
+        CHECK(second.drained == 0u);
+    }
+
+    TEST_CASE("drains lingering retired entries even when no managed slot is resident") {
+        auto                 absent = makeSlot(0, false, false);
+        std::vector<RtSlot*> slots { absent.get() };
+        RetireRing<SlotId>   ring;
+        ring.push(0, 10);
+        int        waits = 0;
+        const auto res   = ReleaseManagedSlots(
+            /*release_enabled=*/true,
+            slots,
+            [&](RtSlot&) {
+                FAIL("no slot is resident");
+            },
+            [&] {
+                ++waits;
+                return true;
+            },
+            [&] {
+                return ring.size();
+            },
+            [&] {
+                (void)ring.drain();
+            });
+        CHECK(res.waited_idle);
+        CHECK(res.settled);
+        CHECK(waits == 1);
+        CHECK(res.released == 0u);
+        CHECK(res.drained == 1u);
+        CHECK(ring.size() == 0u);
+    }
+
+    TEST_CASE("evicted managed slot transparently recreates, rebinds, rebuilds framebuffer, and "
+              "invalidates pass cache on resume") {
+        auto slot = makeSlot(0, false, true);
+        REQUIRE(slot->generation == 1u);
+
+        // State held by a writer pass before pause eviction.
+        BoundImage bound_out { slot->generation, slot->resident() };
+        FakeSlotFb pass_fb { reinterpret_cast<VkFramebuffer>(std::uintptr_t { 0xCAFE }),
+                             slot->generation };
+        const auto cached_gen = slot->generation;
+
+        CHECK_FALSE(BoundImageStale(bound_out, *slot));
+        CHECK(DecideFramebufferStep(true, slot.get(), pass_fb, pass_fb.generation) ==
+              FbStep::Ready);
+
+        // Pause eviction strips the image and takes the writer's framebuffer.
+        std::vector<RtSlot*> slots { slot.get() };
+        RetireRing<SlotId>   ring;
+        const auto           evicted = ReleaseManagedSlots(
+            true,
+            slots,
+            [&](RtSlot& s) {
+                pass_fb.handle     = VK_NULL_HANDLE;
+                pass_fb.generation = 0;
+                s.image.reset();
+                s.idle_frames = 0;
+                ring.push(s.id, 10);
+            },
+            [] {
+                return true;
+            },
+            [&] {
+                return ring.size();
+            },
+            [&] {
+                (void)ring.drain();
+            });
+        REQUIRE(evicted.released == 1u);
+        CHECK_FALSE(slot->resident());
+        CHECK(BoundImageStale(bound_out, *slot));
+        CHECK_FALSE(FramebufferNeedsRebuild(false, 0, *slot));
+
+        // On resume: an unneeded slot stays absent; a needed slot requests Create.
+        CHECK(DecideSlotAction(
+                  slot->resident(), false, slot->idle_frames, kDefaultHoldFrames, true) ==
+              SlotAction::None);
+        CHECK(
+            DecideSlotAction(slot->resident(), true, slot->idle_frames, kDefaultHoldFrames, true) ==
+            SlotAction::Create);
+
+        // residencyStep attaches a fresh image, bumping generation 1 -> 2.
+        VmaImageParameters fresh;
+        fresh.extent       = { 1920, 1080, 1 };
+        fresh.mipmap_level = 1;
+        detail::attachImage(*slot, std::move(fresh));
+        CHECK(slot->resident());
+        CHECK(slot->generation == 2u);
+        CHECK(slot->idle_frames == 0u);
+        CHECK(slot->create_fail_streak == 0u);
+
+        // Writer and reader passes see stale bindings, rebuild the framebuffer,
+        // and invalidate any cached output tied to generation 1.
+        CHECK(BoundImageStale(bound_out, *slot));
+        CHECK(FramebufferNeedsRebuild(*pass_fb != VK_NULL_HANDLE, pass_fb.generation, *slot));
+        CHECK(DecideFramebufferStep(true, slot.get(), pass_fb, pass_fb.generation) ==
+              FbStep::Build);
+
+        const std::unordered_set<ResidencyKey> empty_rewritten;
+        const std::vector<ResidencyKey>        no_inputs;
+        const PassCacheDecision                cache = DecidePassCache<ResidencyKey>(
+            /*can_cache=*/true,
+            /*is_cached=*/true,
+            /*own_material_dirty=*/false,
+            /*visible_now=*/true,
+            /*visible_when_cached=*/true,
+            no_inputs,
+            no_inputs,
+            &empty_rewritten,
+            &empty_rewritten,
+            /*standalone=*/true,
+            /*output_generation_moved=*/slot->generation != cached_gen);
+        CHECK(cache.invalidate);
+        CHECK_FALSE(cache.skip);
     }
 }

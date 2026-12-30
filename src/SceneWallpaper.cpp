@@ -53,6 +53,7 @@
 #include "RenderGraph/RenderGraph.hpp"
 
 #include "VulkanRender/RecoveryBackoff.hpp"
+#include "VulkanRender/PauseEvictPolicy.hpp"
 #include "Vulkan/FenceWaitRetry.hpp"
 #include "VulkanRender/SceneToRenderGraph.hpp"
 #include "VulkanRender/VolumetricChain.hpp"
@@ -455,13 +456,21 @@ public:
         CMD_SET_PRESENT_MODE,
         CMD_SET_OUTPUT_REFRESH_MHZ,
         CMD_STOP,
+        CMD_PAUSE_EVICT,
         CMD_DRAW,
         CMD_NO
     };
     MainHandler& main_handler;
     RenderHandler(MainHandler& m)
-        : main_handler(m), m_render(std::make_unique<vulkan::VulkanRender>()) {}
+        : main_handler(m),
+          m_render(std::make_unique<vulkan::VulkanRender>()),
+          m_pause_evict(vulkan::ParsePauseEvictDelayMs(std::getenv("WEKDE_PAUSE_EVICT_MS"))) {
+        LOG_INFO("RT-RESIDENCY pause evict: %s (%u ms)",
+                 m_pause_evict.enabled() ? "on" : "off (WEKDE_PAUSE_EVICT_MS=0)",
+                 m_pause_evict.delayMs());
+    }
     virtual ~RenderHandler() {
+        cancelPauseEvict();
         frame_timer.Stop();
         // Release Scene GPU resources before destroying VMA allocator
         auto scene = m_scene.load();
@@ -479,6 +488,7 @@ public:
             switch (cmd) {
                 CASE_CMD(DRAW);
                 CASE_CMD(STOP);
+                CASE_CMD(PAUSE_EVICT);
                 CASE_CMD(SET_FILLMODE);
                 CASE_CMD(SET_SCENE);
                 CASE_CMD(SET_SPEED);
@@ -839,9 +849,23 @@ private:
                 // keeps decoding a wallpaper that is not being drawn.  The
                 // first DRAW after Run() resumes the visible ones.
                 pausePlayingVideoDecoders(m_video_decoders);
+                if (auto gen = m_pause_evict.onPause()) {
+                    armPauseEvict(*gen);
+                }
             } else {
+                m_pause_evict.onResume();
+                m_pause_evict_timer.cancel();
                 frame_timer.Run();
             }
+        }
+    }
+    MHANDLER_CMD(PAUSE_EVICT) {
+        int32_t gen_raw { 0 };
+        if (! msg->findInt32("gen", &gen_raw)) return;
+        const auto gen = static_cast<std::uint32_t>(gen_raw);
+        if (! m_pause_evict.shouldEvict(gen, m_stopped)) return;
+        if (m_render && m_render->inited()) {
+            m_render->releaseManagedRenderTargets();
         }
     }
     MHANDLER_CMD(DRAW) {
@@ -1760,6 +1784,7 @@ private:
         // pointer) on the render thread.
         std::shared_ptr<Scene> scene;
         if (msg->findObject("scene", &scene)) {
+            cancelPauseEvict();
             // Idle + release the OUTGOING scene's GPU resources BEFORE publishing
             // the new one.  Without this, store(scene) drops the render thread's
             // last ref to the previous scene and runs ~Scene() (freeing its VMA
@@ -1841,6 +1866,11 @@ private:
             }
             m_render->logMemoryStats("compiled");
             m_render->UpdateCameraFillMode(*scene, m_fillmode);
+            if (m_render->passLoaded()) {
+                if (auto gen = m_pause_evict.rearmIfPaused()) {
+                    armPauseEvict(*gen);
+                }
+            }
 
             // Deterministic mode (default OFF): seed the particle PRNG here,
             // on the RENDER THREAD, before any particle is spawned.  This is
@@ -1945,6 +1975,7 @@ private:
             m_init_info.hdr_output = value;
             // Requires full Vulkan reinit (ExSwapchain format change)
             LOG_INFO("HDR output changed to %s, reinitializing Vulkan", value ? "on" : "off");
+            cancelPauseEvict();
             frame_timer.Stop();
             if (auto scene = m_scene.load()) {
                 m_render->clearLastRenderGraph(scene.get());
@@ -2271,6 +2302,7 @@ private:
             "Recovering from %s (attempt %u)...", deviceLostCause(), m_recovery_backoff.attempts());
 
         // Stop the frame timer during recovery
+        cancelPauseEvict();
         frame_timer.Stop();
 
         // Release Scene GPU resources before destroying VMA allocator
@@ -2407,6 +2439,21 @@ private:
     }
     // Set by STOP.  DRAW keeps video textures paused while it is set.
     bool m_stopped { false };
+    // Delayed managed-RT eviction during sustained pause; render-thread only.
+    vulkan::PauseEvictSchedule m_pause_evict;
+    vulkan::PauseEvictTimer    m_pause_evict_timer;
+    void                       armPauseEvict(std::uint32_t gen) {
+        auto evict_msg = CreateMsgWithCmd(shared_from_this(), CMD::CMD_PAUSE_EVICT);
+        evict_msg->setInt32("gen", static_cast<int32_t>(gen));
+        m_pause_evict_timer.arm(std::chrono::milliseconds(m_pause_evict.delayMs()),
+                                [evict_msg = std::move(evict_msg)]() {
+                                    evict_msg->post();
+                                });
+    }
+    void cancelPauseEvict() {
+        m_pause_evict.onInvalidate();
+        m_pause_evict_timer.cancel();
+    }
     // Spaces out device rebuilds; render-thread only.
     vulkan::RecoveryBackoff m_recovery_backoff;
     bool                    m_recovery_deferral_logged { false };

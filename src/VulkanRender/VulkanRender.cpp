@@ -44,6 +44,7 @@
 #include "Resource.hpp"
 #include "VulkanRender/PassCacheAlias.hpp"
 #include "VulkanRender/PassMerge.hpp"
+#include "VulkanRender/PauseEvictPolicy.hpp"
 #include "Vulkan/FenceWaitRetry.hpp"
 #include "Vulkan/BoundedDeviceIdle.hpp"
 #include "FrameFenceCycle.hpp"
@@ -130,7 +131,8 @@ struct VulkanRender::Impl {
     bool CreateRenderFinishedSemaphores();
 
     void clearLastRenderGraph(Scene* scene);
-    void waitDeviceIdleBounded(const char* what);
+    void releaseManagedRenderTargets();
+    bool waitDeviceIdleBounded(const char* what);
     // The device was given up on and nothing known to be running needs the wait.
     // A stranded frame fence or re-upload copy sets m_device_lost too but
     // leaves the device healthy with work possibly still running.
@@ -841,6 +843,7 @@ void VulkanRender::clearLastRenderGraph(Scene* scene) { pImpl->clearLastRenderGr
 void VulkanRender::compileRenderGraph(Scene& scene, rg::RenderGraph& rg) {
     pImpl->compileRenderGraph(scene, rg);
 };
+void VulkanRender::releaseManagedRenderTargets() { pImpl->releaseManagedRenderTargets(); }
 void VulkanRender::logMemoryStats(const char* when) const {
     if (pImpl->m_device) pImpl->m_device->LogMemoryStats(when);
 }
@@ -1714,9 +1717,9 @@ void VulkanRender::Impl::UpdateCameraFillMode(wallpaper::Scene&   scene,
 // device healthy with the other slot's frame possibly still running, so that
 // case still waits.  Nothing is waited on, and nothing logged, for a device
 // already known lost.
-void VulkanRender::Impl::waitDeviceIdleBounded(const char* what) {
-    if (! m_device || ! m_device->handle()) return;
-    if (idleWaitSkippableNow()) return;
+bool VulkanRender::Impl::waitDeviceIdleBounded(const char* what) {
+    if (! m_device || ! m_device->handle()) return false;
+    if (idleWaitSkippableNow()) return false;
     auto res = vulkan::waitDeviceIdleBounded(m_device->handle(),
                                              m_device->graphics_queue().handle,
                                              m_device->present_queue().handle,
@@ -1726,6 +1729,33 @@ void VulkanRender::Impl::waitDeviceIdleBounded(const char* what) {
         LOG_ERROR("%s: GPU did not go idle (%s)", what, vvk::ToString(res.result));
     }
     if (res.device_lost) m_device_lost = true;
+    return res.settled;
+}
+
+void VulkanRender::Impl::releaseManagedRenderTargets() {
+    if (! m_inited || ! m_device || ! m_pass_loaded || m_device_lost) return;
+    auto&      cache = m_device->tex_cache();
+    const auto res   = ReleaseManagedSlots(
+        m_rt_release_enabled,
+        m_slot_by_id,
+        [this](RtSlot& s) {
+            releaseSlot(s);
+        },
+        [this]() {
+            return waitDeviceIdleBounded("pause RT eviction");
+        },
+        [&cache]() {
+            return cache.retiredCount();
+        },
+        [&cache]() {
+            cache.DrainRetired();
+        });
+    if (! res.settled) return;
+    m_rt_window.released += res.released;
+    LOG_INFO("RT-RESIDENCY pause evict: released %u managed render targets (drained %zu retired)",
+             res.released,
+             res.drained);
+    if (wallpaper::LogDebugEnabled()) m_device->LogMemoryStats("pause_evict");
 }
 
 void VulkanRender::Impl::clearLastRenderGraph(Scene* scene) {
@@ -2065,7 +2095,7 @@ void VulkanRender::Impl::compileRenderGraph(Scene& scene, rg::RenderGraph& rg) {
             // CustomShaderPass draw — PrePass, FinPass, CopyPass — stays a
             // hard boundary as well.
             if (csp != nullptr && csp->prepared() && ! csp->canCache()) {
-                const auto& d   = csp->desc();
+                const auto& d = csp->desc();
                 info.mergeable =
                     PassIsMergeable(csp->prepared(), csp->canCache(), csp->samplesLiveDepth());
                 info.color_view = csp->outputKey();
